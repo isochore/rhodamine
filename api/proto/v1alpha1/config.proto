@@ -27,7 +27,30 @@ message NodeReport {
     PublicKeys keys = 2;
     Event event = 3;
     Receipt receipt = 4;
+    PodState pod_state = 5; // from the wire proxy only
   }
+}
+
+// PodState tells the agent how the wire proxy uses a pod.
+message PodState {
+  enum State {
+    // The agent ignores this value, so that an empty message has no effect.
+    STATE_UNSPECIFIED = 0;
+    // The proxy applied the pod resource with this generation, and the listeners
+    // in the network namespace of the pod are open. For a governed host-network
+    // pod, these are the outbound and DNS listeners in the namespace of the
+    // node. The proxy sends this for each upsert of a governed pod. The agent
+    // waits for it before it registers the pod in Block mode, and before it
+    // changes the policy set of the pod in the kernel.
+    STATE_LISTENING = 1;
+    // The pod resource was removed, and the proxy has no more use for its label
+    // slot. The proxy sends this for each removed pod, also for one that it
+    // does not know. The agent does not use the slot again before this report.
+    STATE_RELEASED = 2;
+  }
+  string name = 1; // "pod/<uid>"
+  State state = 2;
+  uint64 generation = 3; // Pod.generation of the applied resource
 }
 
 message Hello {
@@ -196,9 +219,10 @@ message Pod {
   // Set by the agent for the wire proxy.
   uint64 cgroup_id = 12;
   uint32 slot = 13;
-  string netns_path = 14;
+  string netns_path = 14; // empty for a host-network pod
   bool attested = 15; // all image digests match the binding
   repeated string image_digests = 16;
+  uint64 generation = 17; // changes with each change of this resource
 }
 
 // Peer is an address of a governed pod in the cluster.

@@ -8,6 +8,10 @@
 #define ANY_PORT 0
 #define RULE_KEY_BITS 64 /* policy, port, protocol, and padding before the address */
 
+#define WIRE_PORT 15443
+#define WIRE_DNS_PORT 15053
+#define HEARTBEAT_TIMEOUT_NS 3000000000ULL /* the value in heartbeat is CLOCK_BOOTTIME */
+
 enum guard_kind {
 	GUARD_ENFORCE,
 	GUARD_AUDIT,
@@ -85,10 +89,16 @@ struct pod {
 };
 
 struct flow_key {
-	__u64 netns; /* network namespace cookie */
-	__u16 port;  /* source port, host byte order */
-	__u16 family;
-	__u32 pad;
+	__u64 netns;	/* network namespace cookie */
+	__u16 port;	/* source port of the initiator, host byte order */
+	__u16 family;	/* of the packet: AF_INET for an IPv4-mapped destination */
+	__u8 protocol;	/* IPPROTO_TCP or IPPROTO_UDP */
+	/*
+	 * 1 if the wire proxy opened the connection to the application. The
+	 * application and the proxy can use one source port at the same time.
+	 */
+	__u8 inbound;
+	__u8 pad[2];
 };
 
 struct flow {
@@ -98,7 +108,7 @@ struct flow {
 	__u32 policy;
 	__u64 cgroup_id;
 	__u32 rules[RULE_MATCHES]; /* rule indexes; 0 = no match */
-	struct label sender;	   /* TaskScope: written only by eBPF */
+	struct label sender;	   /* TaskScope: written only by eBPF. The map flow_labels has the other direction. */
 };
 
 struct volume_key {
@@ -112,6 +122,7 @@ enum event_kind {
 	EVENT_LABEL_CHANGE,
 	EVENT_UNREGISTERED,
 	EVENT_FAIL_OPEN,
+	EVENT_MAP_FULL, /* a map had no space, and the operation failed closed */
 };
 
 struct event {
