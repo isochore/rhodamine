@@ -1,0 +1,119 @@
+{{- with .Values.enforcer }}
+{{- if .enabled }}
+{{- if and (not .tlsSecret) (not .plainText) }}
+{{- fail "enforcer.tlsSecret is empty. Set it, or set enforcer.plainText to true if a service mesh has mutual TLS between Envoy and the enforcer." }}
+{{- end }}
+{{- $id := list $ "enforcer" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: enforcer
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: enforcer
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+spec:
+  selector: {{- include "laminar.selector" $id | nindent 4 }}
+  ports:
+    - {name: grpc, port: 9191, targetPort: grpc, appProtocol: grpc}
+    {{- if .bundleTokenSecret }}
+    - {name: bundle, port: 9192, targetPort: bundle}
+    {{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: enforcer
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: enforcer
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "laminar.labels" $id | nindent 8 }}
+    spec:
+      serviceAccountName: enforcer
+      enableServiceLinks: false
+      nodeSelector: {{- merge (dict "kubernetes.io/os" "linux") .nodeSelector | toYaml | nindent 8 }}
+      {{- with .tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "laminar.spread" $id | nindent 6 }}
+      {{- include "laminar.pullSecrets" $ | nindent 6 }}
+      containers:
+        - name: enforcer
+          {{- include "laminar.image" $id | nindent 10 }}
+          args:
+            {{- include "laminar.clientArgs" $ | nindent 12 }}
+            {{- if .tlsSecret }}
+            - --tls-cert-file=/etc/enforcer/tls/tls.crt
+            - --tls-key-file=/etc/enforcer/tls/tls.key
+            {{- end }}
+            {{- if .bundleTokenSecret }}
+            - --bundle-token-file=/etc/enforcer/bundle/token
+            {{- end }}
+            {{- if .policyConfigMap }}
+            - --policy-dir=/etc/enforcer/policies
+            {{- end }}
+            {{- with .extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: grpc, containerPort: 9191}
+            {{- if .bundleTokenSecret }}
+            - {name: bundle, containerPort: 9192}
+            {{- end }}
+            - {name: metrics, containerPort: 9467}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 2
+          {{- include "laminar.restricted" $ | nindent 10 }}
+          resources: {{- toYaml .resources | nindent 12 }}
+          volumeMounts:
+            {{- include "laminar.clientMounts" $ | nindent 12 }}
+            {{- if .tlsSecret }}
+            - {name: tls, mountPath: /etc/enforcer/tls, readOnly: true}
+            {{- end }}
+            {{- if .bundleTokenSecret }}
+            - {name: bundle, mountPath: /etc/enforcer/bundle, readOnly: true}
+            {{- end }}
+            {{- if .policyConfigMap }}
+            - {name: policies, mountPath: /etc/enforcer/policies, readOnly: true}
+            {{- end }}
+      volumes:
+        {{- include "laminar.clientVolumes" $ | nindent 8 }}
+        {{- with .tlsSecret }}
+        - name: tls
+          secret: {secretName: {{ . }}}
+        {{- end }}
+        {{- with .bundleTokenSecret }}
+        - name: bundle
+          secret: {secretName: {{ . }}}
+        {{- end }}
+        {{- with .policyConfigMap }}
+        - name: policies
+          configMap: {name: {{ . }}}
+        {{- end }}
+{{- end }}
+{{- end }}

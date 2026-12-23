@@ -1,14 +1,17 @@
 package controller
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"slices"
@@ -23,8 +26,10 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -98,13 +103,18 @@ func run(m *testing.M) (code int, err error) {
 	); err != nil {
 		return 0, err
 	}
+	refused := &refusals{}
+	config, err := controllerConfig(ctx, env, refused)
+	if err != nil {
+		return 0, err
+	}
 	for i := range cluster.replicas {
 		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 		if err != nil {
 			return 0, err
 		}
 		cluster.replicas[i] = listener.Addr().String()
-		mgr, err := New(ctx, cluster.config, testOptions(listener))
+		mgr, err := New(ctx, config, testOptions(listener))
 		if err != nil {
 			return 0, err
 		}
@@ -114,7 +124,74 @@ func run(m *testing.M) (code int, err error) {
 			}
 		})
 	}
-	return m.Run(), nil
+	return m.Run(), refused.err()
+}
+
+// controllerConfig has the permissions that the Helm chart gives to the controller.
+func controllerConfig(ctx context.Context, env *envtest.Environment, refused *refusals) (*rest.Config, error) {
+	chart, err := os.ReadFile("../../deploy/helm/laminar/templates/rbac.yaml")
+	if err != nil {
+		return nil, err
+	}
+	d := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(bytes.ReplaceAll(chart, []byte("{{ .Release.Namespace }}"), []byte(systemNamespace))), 4096)
+	for {
+		o := &unstructured.Unstructured{}
+		if err := d.Decode(o); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("reading the permissions: %w", err)
+		}
+		if err := cluster.client.Create(ctx, o); err != nil {
+			return nil, err
+		}
+	}
+	user, err := env.AddUser(envtest.User{Name: "system:serviceaccount:" + systemNamespace + ":controller"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	config := user.Config()
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTripper(func(req *http.Request) (*http.Response, error) { return refused.record(next.RoundTrip(req)) })
+	})
+	return config, nil
+}
+
+// refusals records the requests for which the controller has no permission. It would only
+// log some of them.
+type refusals struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func (r *refusals) record(res *http.Response, err error) (*http.Response, error) {
+	if err != nil || res.StatusCode != http.StatusForbidden {
+		return res, err
+	}
+	body, err := io.ReadAll(res.Body)
+	if err := errors.Join(err, res.Body.Close()); err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	// A namespace that ends also refuses new objects, but with a different text.
+	if bytes.Contains(body, []byte("cannot ")) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.messages = append(r.messages, string(body))
+	}
+	return res, nil
+}
+
+func (r *refusals) err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.messages) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the ClusterRole of the chart is not sufficient: %s", strings.Join(slices.Compact(r.messages), "\n"))
 }
 
 func testOptions(listener net.Listener) Options {

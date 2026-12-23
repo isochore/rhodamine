@@ -1,0 +1,5 @@
+Laminar {{ .Chart.AppVersion }} is in the namespace {{ .Release.Namespace }}.
+
+Examine the components and the nodes:
+
+  laminarctl status --system-namespace {{ .Release.Namespace }}

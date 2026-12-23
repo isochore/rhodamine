@@ -1,0 +1,118 @@
+image:
+  # Registry and path of the images `controller`, `agent`, `wire`, and `enforcer`.
+  repository: ghcr.io/isoyuki/laminar
+  # Tag of all images. The default is the version of the chart.
+  tag: ""
+  # Digests, for example `sha256:4a5e...`. A digest replaces the tag.
+  digests:
+    controller: ""
+    agent: ""
+    wire: ""
+    enforcer: ""
+  pullPolicy: IfNotPresent
+# Secrets for a private registry, for example `[{name: registry}]`.
+imagePullSecrets: []
+
+# Level of the log messages: `debug`, `info`, `warn`, or `error`.
+logLevel: info
+# DNS domain of the cluster.
+clusterDomain: cluster.local
+# Address blocks that do not get the default external label. If the list is empty, the
+# controller uses the private and link-local blocks. A list replaces these blocks. It must
+# include the ranges of the pods and the nodes, and before Kubernetes 1.33 also the range
+# of the Services.
+internalCIDRs: []
+
+keys:
+  # Time that the nodes accept the newest key of a different node while the controller does
+  # not operate.
+  emergencyValidity: 24h
+  # Time that the nodes accept a storage key after its rotation. It must be longer than the
+  # time that a message can stay in a broker.
+  storageRetention: 168h
+
+spiffe:
+  # Trust domain in the SPIFFE IDs of the workloads.
+  trustDomain: cluster.local
+  # Authenticate the components with X.509-SVIDs in place of ServiceAccount tokens. This
+  # needs SPIRE and the SPIFFE CSI driver.
+  enabled: false
+
+controller:
+  replicas: 2
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+# Settings of the DaemonSet with the agent and the wire proxy.
+node:
+  # Affinity, to exclude nodes that Laminar does not support. The pods tolerate all taints.
+  affinity: {}
+  # Number or percentage of the nodes that an update changes at the same time.
+  maxUnavailable: 1
+
+agent:
+  # Packets of a pod that is not registered yet: `Block` or `Allow`.
+  unregisteredPods: Block
+  # Add the labels to the Geneve packets of the CNI. This needs Linux 6.6 and a CNI with a
+  # Geneve device. Set the MTU of the pods 32 bytes lower before you enable it.
+  geneve: false
+  # Namespaces with pods that the controller or the pod network needs. After a restart of a
+  # node, these pods get a network before the agent has its configuration. The namespace of
+  # Laminar is always in the list.
+  bootstrapNamespaces: [kube-system]
+  # CRI socket of the container runtime.
+  runtimeSocket: /run/containerd/containerd.sock
+  # Root directory of the kubelet.
+  kubeletDir: /var/lib/kubelet
+  # Port for `/metrics`, `/healthz`, and `/readyz` on each node.
+  metricsPort: 9464
+  # Environment variables, for example `OTEL_EXPORTER_OTLP_ENDPOINT` for the export of events.
+  env: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+wire:
+  # Memory limit for the buffers of each pod, in MiB.
+  podMemoryMiB: 512
+  # Time that open connections get to end when the proxy stops.
+  drainSeconds: 25
+  # ConfigMap with the certificates of private CAs. The proxy trusts them in addition to the
+  # public CAs.
+  rootsConfigMap: ""
+  # Port for `/metrics`, `/healthz`, and `/readyz` on each node.
+  metricsPort: 9465
+  # A memory limit for the container ends the connections of all pods of the node when it is
+  # reached.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+enforcer:
+  # Install the Envoy `ext_authz` service for gateways.
+  enabled: false
+  replicas: 2
+  # Secret of the type `kubernetes.io/tls` with the certificate of the server.
+  tlsSecret: ""
+  # Permit plain text if `tlsSecret` is empty. This is safe only in a service mesh that has
+  # mutual TLS between Envoy and the enforcer.
+  plainText: false
+  # Secret with the bearer token of the Envoy filter in the key `token`. If it is empty, the
+  # server for the filter is off.
+  bundleTokenSecret: ""
+  # ConfigMap with the Cedar (`*.cedar`) and Rego (`*.rego`) policies.
+  policyConfigMap: ""
+  # More flags, for example `["-forward-label"]`.
+  extraArgs: []
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi

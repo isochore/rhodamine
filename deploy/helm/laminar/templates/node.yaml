@@ -1,0 +1,179 @@
+{{- $id := list . "node" }}
+{{- $runtimeDir := dir .Values.agent.runtimeSocket }}
+{{- $podsDir := printf "%s/pods" (clean .Values.agent.kubeletDir) }}
+{{- /* The field appArmorProfile exists since Kubernetes 1.30. */}}
+{{- $appArmorField := semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+automountServiceAccountToken: false
+---
+# GKE permits the critical priority classes outside kube-system only with a quota.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: critical-pods
+  namespace: {{ .Release.Namespace }}
+spec:
+  hard:
+    pods: 1G
+  scopeSelector:
+    matchExpressions:
+      - operator: In
+        scopeName: PriorityClass
+        values: [system-node-critical, system-cluster-critical]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: {{ .Values.node.maxUnavailable }}
+  template:
+    metadata:
+      labels: {{- include "laminar.labels" $id | nindent 8 }}
+      annotations:
+        kubectl.kubernetes.io/default-container: agent
+        {{- if not $appArmorField }}
+        container.apparmor.security.beta.kubernetes.io/agent: unconfined
+        {{- end }}
+    spec:
+      serviceAccountName: agent
+      priorityClassName: system-node-critical
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      enableServiceLinks: false
+      # The proxy drains, then it has 3 seconds for its last events. The agent then has 5
+      # seconds to export them.
+      terminationGracePeriodSeconds: {{ add .Values.wire.drainSeconds 10 }}
+      nodeSelector:
+        kubernetes.io/os: linux
+      {{- with .Values.node.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      tolerations:
+        - operator: Exists
+      {{- include "laminar.pullSecrets" . | nindent 6 }}
+      initContainers:
+        # A sidecar starts before the proxy and stops after it.
+        - name: agent
+          restartPolicy: Always
+          {{- include "laminar.image" (list . "agent") | nindent 10 }}
+          args:
+            - run
+            {{- include "laminar.clientArgs" . | nindent 12 }}
+            - --unregistered-pods={{ .Values.agent.unregisteredPods }}
+            - --bootstrap-namespaces={{ prepend .Values.agent.bootstrapNamespaces .Release.Namespace | uniq | join "," }}
+            - --geneve={{ .Values.agent.geneve }}
+            - --runtime-socket={{ .Values.agent.runtimeSocket }}
+            - --kubelet-dir={{ .Values.agent.kubeletDir }}
+            - --metrics-listen-address=:{{ .Values.agent.metricsPort }}
+            - --log-level={{ .Values.logLevel }}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - name: POD_UID
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+            {{- with .Values.agent.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: metrics, containerPort: {{ .Values.agent.metricsPort }}}
+          startupProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 1
+            failureThreshold: 120
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 2
+          securityContext:
+            readOnlyRootFilesystem: true
+            runAsUser: 0
+            capabilities: {drop: [ALL], add: [SYS_ADMIN, NET_ADMIN]}
+            seccompProfile: {type: RuntimeDefault}
+            # The default profile of containerd denies all writes below /sys/fs/bpf.
+            {{- if $appArmorField }}
+            appArmorProfile: {type: Unconfined}
+            {{- end }}
+            seLinuxOptions: {type: spc_t}
+          resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+          volumeMounts:
+            - {name: bpf, mountPath: /sys/fs/bpf}
+            - {name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true}
+            - {name: state, mountPath: /run/laminar}
+            # The runtime and the kubelet mount below these directories while the agent runs.
+            - {name: netns, mountPath: /run/netns, readOnly: true, mountPropagation: HostToContainer}
+            - {name: runtime, mountPath: {{ $runtimeDir }}, readOnly: true, mountPropagation: HostToContainer}
+            - {name: pods, mountPath: {{ $podsDir }}, readOnly: true, mountPropagation: HostToContainer}
+            {{- include "laminar.clientMounts" . | nindent 12 }}
+      containers:
+        - name: wire
+          {{- include "laminar.image" (list . "wire") | nindent 10 }}
+          args:
+            # The proxy sees only the pins of Laminar, and not those of the CNI.
+            - --pin-path=/sys/fs/bpf
+            - --metrics-listen-address=:{{ .Values.wire.metricsPort }}
+            - --pod-memory-mib={{ int .Values.wire.podMemoryMiB }}
+            - --drain-seconds={{ int .Values.wire.drainSeconds }}
+            - --log-level={{ .Values.logLevel }}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            {{- if .Values.wire.rootsConfigMap }}
+            # The image sets SSL_CERT_FILE to the public CAs.
+            - {name: SSL_CERT_DIR, value: /etc/laminar/roots}
+            {{- end }}
+          ports:
+            - {name: wire-metrics, containerPort: {{ .Values.wire.metricsPort }}}
+          livenessProbe:
+            httpGet: {path: /healthz, port: wire-metrics}
+          readinessProbe:
+            httpGet: {path: /readyz, port: wire-metrics}
+            periodSeconds: 2
+          securityContext:
+            readOnlyRootFilesystem: true
+            runAsUser: 0
+            capabilities: {drop: [ALL], add: [SYS_ADMIN]}
+            seccompProfile: {type: RuntimeDefault}
+            seLinuxOptions: {type: spc_t}
+          resources: {{- toYaml .Values.wire.resources | nindent 12 }}
+          volumeMounts:
+            - {name: pins, mountPath: /sys/fs/bpf}
+            - {name: state, mountPath: /run/laminar, readOnly: true}
+            - {name: netns, mountPath: /run/netns, readOnly: true, mountPropagation: HostToContainer}
+            {{- if .Values.wire.rootsConfigMap }}
+            - {name: roots, mountPath: /etc/laminar/roots, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: bpf
+          hostPath: {path: /sys/fs/bpf, type: Directory}
+        - name: pins
+          hostPath: {path: /sys/fs/bpf/laminar, type: DirectoryOrCreate}
+        - name: cgroup
+          hostPath: {path: /sys/fs/cgroup, type: Directory}
+        - name: state
+          hostPath: {path: /run/laminar, type: DirectoryOrCreate}
+        # The runtime makes this directory for the first pod with a network of its own.
+        - name: netns
+          hostPath: {path: /run/netns, type: DirectoryOrCreate}
+        # A restart of the runtime replaces the socket, so the mount is its directory.
+        - name: runtime
+          hostPath: {path: {{ $runtimeDir }}, type: Directory}
+        - name: pods
+          hostPath: {path: {{ $podsDir }}, type: Directory}
+        {{- include "laminar.clientVolumes" . | nindent 8 }}
+        {{- with .Values.wire.rootsConfigMap }}
+        - name: roots
+          configMap: {name: {{ . }}}
+        {{- end }}

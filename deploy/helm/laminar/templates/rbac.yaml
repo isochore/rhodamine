@@ -1,0 +1,98 @@
+# TestMain of pkg/controller runs the controller with these permissions. The test replaces
+# only the name of the namespace, so do not use other template functions here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: laminar-controller
+rules:
+  - apiGroups: [laminar.yukiku.me]
+    resources: [flowlatticepolicies, declassifierbindings, compartmentdictionaries]
+    verbs: [get, list, watch]
+  - apiGroups: [laminar.yukiku.me]
+    resources: [flowlatticepolicies/status, declassifierbindings/status, compartmentdictionaries/status]
+    verbs: [patch]
+  - apiGroups: [laminar.yukiku.me]
+    resources: [flownodes]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [laminar.yukiku.me]
+    resources: [flownodes/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [pods, nodes, services, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [servicecidrs]
+    verbs: [get, list, watch]
+  # The controller asks only for the metadata.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list, create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [laminar-interception-ca]
+    verbs: [patch, delete]
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: laminar-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: laminar-controller
+subjects:
+  - kind: ServiceAccount
+    name: controller
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: controller
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [controller-ca, geneve-key, interception-ca, dictionary-epochs]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [ca]
+    verbs: [patch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [controller]
+    verbs: [get, update]
+  # The election of the leader makes an event.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: controller
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: controller
+subjects:
+  - kind: ServiceAccount
+    name: controller
+    namespace: {{ .Release.Namespace }}

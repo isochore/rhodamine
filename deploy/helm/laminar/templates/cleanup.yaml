@@ -1,0 +1,71 @@
+{{- $id := list . "cleanup" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cleanup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cleanup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [node]
+    verbs: [get, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cleanup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cleanup
+subjects:
+  - kind: ServiceAccount
+    name: cleanup
+    namespace: {{ .Release.Namespace }}
+---
+# The kernel continues to enforce the rules without the agent. This job removes the programs
+# from each node, and then deletes the DaemonSet.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cleanup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {{- include "laminar.labels" $id | nindent 8 }}
+    spec:
+      serviceAccountName: cleanup
+      restartPolicy: Never
+      # Without an agent on its node, a pod with a network of its own is blocked.
+      hostNetwork: true
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - operator: Exists
+      {{- include "laminar.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: cleanup
+          {{- include "laminar.image" (list . "controller") | nindent 10 }}
+          # Helm waits 5 minutes for a hook.
+          command: [/laminarctl, cleanup, --timeout=4m, --system-namespace={{ .Release.Namespace }}]
+          {{- include "laminar.restricted" . | nindent 10 }}
