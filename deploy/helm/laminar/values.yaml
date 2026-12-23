@@ -1,7 +1,7 @@
 image:
   # Registry and path of the images `controller`, `agent`, `wire`, and `enforcer`.
   repository: ghcr.io/isoyuki/laminar
-  # Tag of all images. The default is the version of the chart.
+  # Tag of all images. The default is the `appVersion` of the chart.
   tag: ""
   # Digests, for example `sha256:4a5e...`. A digest replaces the tag.
   digests:
@@ -13,7 +13,8 @@ image:
 # Secrets for a private registry, for example `[{name: registry}]`.
 imagePullSecrets: []
 
-# Level of the log messages: `debug`, `info`, `warn`, or `error`.
+# Level of the log messages of the controller, the agent, and the wire proxy: `debug`, `info`,
+# `warn`, or `error`.
 logLevel: info
 # DNS domain of the cluster.
 clusterDomain: cluster.local
@@ -84,7 +85,9 @@ agent:
 wire:
   # Memory limit for the buffers of each pod, in MiB.
   podMemoryMiB: 512
-  # Time that open connections get to end when the proxy stops.
+  # Time that open connections get to end when the proxy stops. `helm uninstall` fails if a
+  # node needs more than 4 minutes, and its option `--timeout` does not change this limit.
+  # Start it again, or run `laminarctl cleanup --timeout` with a longer time before it.
   drainSeconds: 25
   # ConfigMap with the certificates of private CAs. The proxy trusts them in addition to the
   # public CAs.
