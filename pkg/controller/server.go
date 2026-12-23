@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/spiffegrpc/grpccredentials"
@@ -158,13 +160,15 @@ func (s *server) send(ctx context.Context, stream grpc.BidiStreamingServer[pb.No
 	for {
 		st, changed := s.store.get()
 		if st != nil {
-			if !id.gateway && st.known[id.node] == nil {
+			cur := st.view(id)
+			messages := deltas(prev, cur)
+			// The watch for nodes can be later than the watch for Secrets.
+			if !id.gateway && (st.known[id.node] == nil || slices.ContainsFunc(messages, hasPrivateKey)) {
 				if err := s.registry.checkNode(ctx, id.node); err != nil {
-					return err
+					return cmp.Or(context.Cause(ctx), err)
 				}
 			}
-			cur := st.view(id)
-			for _, d := range deltas(prev, cur) {
+			for _, d := range messages {
 				if err := stream.Send(d); err != nil {
 					return err
 				}
@@ -178,4 +182,10 @@ func (s *server) send(ctx context.Context, stream grpc.BidiStreamingServer[pb.No
 			return context.Cause(ctx)
 		}
 	}
+}
+
+func hasPrivateKey(d *pb.ConfigDelta) bool {
+	return slices.ContainsFunc(d.Upserts, func(r *pb.Resource) bool {
+		return r.GetGeneveKey() != nil || r.GetInterceptionCa() != nil
+	})
 }

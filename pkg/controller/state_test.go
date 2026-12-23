@@ -2,13 +2,17 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
@@ -188,5 +192,29 @@ func TestSlowClientGetsOnlyTheNewestState(t *testing.T) {
 	cancel(context.Canceled)
 	if err := <-done; err == nil {
 		t.Error("send returned no error after the end of the stream")
+	}
+}
+
+type rejectingStream struct {
+	grpc.BidiStreamingServer[pb.NodeReport, pb.ConfigDelta]
+}
+
+func (rejectingStream) Send(*pb.ConfigDelta) error { return errors.New("the server sent a message") }
+
+// The cache can have a node that an operator deleted before the Secret of a key.
+func TestPrivateKeyForDeletedNode(t *testing.T) {
+	for _, key := range []*pb.Resource{
+		{Name: "geneve/1", Kind: &pb.Resource_GeneveKey{GeneveKey: &pb.GeneveKey{Epoch: 1}}},
+		{Name: interceptionResource, Kind: &pb.Resource_InterceptionCa{InterceptionCa: &pb.InterceptionCA{}}},
+	} {
+		t.Run(key.Name, func(t *testing.T) {
+			st := states()(map[string]*pb.Resource{key.Name: key})
+			st.known = map[string]*corev1.Node{"deleted": {}}
+			srv := &server{store: newStore(), registry: &registry{live: cluster.client}}
+			srv.store.publish(st)
+			if err := srv.send(t.Context(), rejectingStream{}, identity{node: "deleted"}); status.Code(err) != codes.PermissionDenied {
+				t.Errorf("send = %v, want PermissionDenied", err)
+			}
+		})
 	}
 }
