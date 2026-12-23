@@ -75,7 +75,7 @@ type policyReport struct {
 	object     *v1alpha1.FlowLatticePolicy
 	selector   labels.Selector
 	selected   int32
-	privileged []string // names of selected pods, with the oldest first
+	unconfined []string // names of selected pods and the causes, with the oldest first
 	findings   []policy.Finding
 	err        error
 }
@@ -640,15 +640,15 @@ func (s *pass) addPods() {
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
 	}
 	uids := runtimeUIDs(s.in.pods, s.in.nodes)
-	geneve := map[string]bool{}
+	geneve, enforced := map[string]bool{}, map[string]*metav1.Time{}
 	for _, n := range s.in.flowNodes {
-		geneve[n.Name] = hasGeneve(n)
+		geneve[n.Name], enforced[n.Name] = hasGeneve(n), enforcedSince(n, s.in.nodes[n.Name])
 	}
 	candidates := map[types.NamespacedName]string{}
 	for name, r := range s.granted {
 		candidates[types.NamespacedName{Namespace: r.object.Namespace, Name: r.object.Spec.WorkloadSelector.ServiceAccountName}] = name
 	}
-	var governedPrivileged int
+	var unconfined int
 	for _, p := range s.in.pods {
 		if terminated(p) {
 			continue
@@ -674,18 +674,23 @@ func (s *pass) addPods() {
 			set:     set,
 			geneve:  geneve[p.Spec.NodeName],
 		})
-		if len(selected) > 0 && s.pods[p.UID].privileged {
-			governedPrivileged++
-			name := p.Name
-			if class := sandbox(p, s.b.opts.NodeKernelRuntimeClasses); class != "" {
-				name += " with the runtime class " + class
-			}
-			for _, r := range selected {
-				r.privileged = append(r.privileged, name)
-			}
+		if len(selected) == 0 {
+			continue
+		}
+		var cause string
+		if class := sandbox(p, s.b.opts.NodeKernelRuntimeClasses); class != "" {
+			cause = "has the runtime class " + class
+		} else if s.pods[p.UID].privileged {
+			cause = "has a privilege"
+		} else if cause = unenforced(p, enforced[p.Spec.NodeName]); cause == "" {
+			continue
+		}
+		unconfined++
+		for _, r := range selected {
+			r.unconfined = append(r.unconfined, p.Name+" "+cause)
 		}
 	}
-	privilegedPods.Set(float64(governedPrivileged))
+	unconfinedPods.Set(float64(unconfined))
 	for _, r := range s.peers {
 		s.global[r.Name] = r
 	}

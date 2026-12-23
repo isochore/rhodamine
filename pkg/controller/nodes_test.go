@@ -2,14 +2,23 @@ package controller
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/isoyuki/laminar/api/v1alpha1"
 )
@@ -88,22 +97,167 @@ func TestMergeKeys(t *testing.T) {
 	}
 }
 
-func TestRelevantFlowNode(t *testing.T) {
-	node := func(geneve bool, conditions ...metav1.Condition) *v1alpha1.FlowNode {
-		return &v1alpha1.FlowNode{Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: geneve}, Conditions: conditions}}
+func TestRelevant(t *testing.T) {
+	flowNode := func(change func(*v1alpha1.FlowNodeStatus)) *v1alpha1.FlowNode {
+		n := &v1alpha1.FlowNode{Status: v1alpha1.FlowNodeStatus{
+			Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}, BootID: "a", EnforcedSince: new(metav1.Unix(10, 0)),
+		}}
+		change(&n.Status)
+		return n
+	}
+	same := flowNode(func(*v1alpha1.FlowNodeStatus) {})
+	node := func(boot string, conditions ...corev1.NodeCondition) *corev1.Node {
+		return &corev1.Node{Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: boot}, Conditions: conditions}}
+	}
+	pod := func(phase corev1.PodPhase, starts ...int64) *corev1.Pod {
+		p := &corev1.Pod{Status: corev1.PodStatus{Phase: phase}}
+		for _, start := range starts {
+			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running(start))
+		}
+		return p
 	}
 	for name, tt := range map[string]struct {
-		old, new *v1alpha1.FlowNode
+		old, new client.Object
 		want     bool
 	}{
-		"first_report":   {&v1alpha1.FlowNode{}, node(true), true},
-		"geneve_ends":    {node(true), node(false), true},
-		"only_condition": {node(true), node(true, metav1.Condition{Type: v1alpha1.ConditionConnected}), false},
+		"first_report":      {&v1alpha1.FlowNode{}, same, true},
+		"geneve_ends":       {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.Capabilities.Geneve = false }), true},
+		"agent_in_new_boot": {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.BootID = "b" }), true},
+		"programs_again":    {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.EnforcedSince = new(metav1.Unix(11, 0)) }), true},
+		"only_condition": {same, flowNode(func(s *v1alpha1.FlowNodeStatus) {
+			s.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionConnected}}
+		}), false},
+		"node_restarted":     {node("a"), node("b"), true},
+		"node_heartbeat":     {node("a"), node("a", corev1.NodeCondition{LastHeartbeatTime: metav1.Unix(10, 0)}), false},
+		"container_starts":   {pod(corev1.PodPending), pod(corev1.PodPending, 10), true},
+		"container_restarts": {pod(corev1.PodRunning, 10), pod(corev1.PodRunning, 20), true},
+		"second_container":   {pod(corev1.PodRunning, 10), pod(corev1.PodRunning, 10, 20), false},
+		"pod_runs":           {pod(corev1.PodPending), pod(corev1.PodRunning), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := relevant(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
 				t.Errorf("relevant = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// The controllers of TestMain do not have the option, and refusals ends the run with an
+// error if they try to change a Node.
+func TestNodeTaint(t *testing.T) {
+	ctx := t.Context()
+	const restarted, stopped, ready = "taint-restarted", "taint-stopped", "taint-ready"
+	update := func(name string, change func(*corev1.Node)) {
+		t.Helper()
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := get(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		change(n)
+		status := n.Status
+		if err := cluster.client.Update(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		n.Status = status // the last write, because the controller can react to it
+		if err := cluster.client.Status().Update(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, waits bool, others ...string) error {
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := get(ctx, n); err != nil {
+			return err
+		}
+		// The API server adds this taint to each new node.
+		want := append([]string{"example.com/other NoSchedule", corev1.TaintNodeNotReady + " NoSchedule"}, others...)
+		if waits {
+			want = append(want, v1alpha1.TaintAgentNotReady+" NoExecute", v1alpha1.TaintAgentNotReady+" NoSchedule")
+		}
+		var got []string
+		for _, taint := range n.Spec.Taints {
+			got = append(got, taint.Key+" "+string(taint.Effect))
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("the taints of %s are %q, want %q", name, got, want)
+		}
+		return nil
+	}
+	for name, boot := range map[string]string{restarted: "next", stopped: "boot", ready: "boot"} {
+		createNode(t, name)
+		update(name, func(n *corev1.Node) {
+			n.Status.NodeInfo.BootID = boot
+			n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: "example.com/other", Effect: corev1.TaintEffectNoSchedule},
+				corev1.Taint{Key: v1alpha1.TaintAgentNotReady, Effect: corev1.TaintEffectNoSchedule},
+				corev1.Taint{Key: v1alpha1.TaintAgentNotReady, Effect: corev1.TaintEffectNoExecute})
+		})
+	}
+	for name, connected := range map[string]bool{restarted: true, stopped: false, ready: true} {
+		n := create(t, &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		n.Status.BootID, n.Status.EnforcedSince = "boot", new(metav1.Now())
+		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, connected, "Test", "")
+		if err := cluster.client.Status().Update(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The leader handles one object after the other, and it deletes this one.
+	last := create(t, &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "taint-last"}})
+	eventually(t, func() error {
+		if err := get(ctx, last); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading a FlowNode without a node: %w, want NotFound", err)
+		}
+		return nil
+	})
+	if err := errors.Join(check(restarted, true), check(stopped, true), check(ready, true)); err != nil {
+		t.Errorf("without the option: %v", err)
+	}
+
+	opts := testOptions(nil)
+	opts.RemoveNodeTaint = true
+	direct := &nodeReconciler{&registry{client: cluster.client, live: cluster.client, opts: opts}}
+	for _, name := range []string{restarted, stopped} {
+		if _, err := direct.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := check(name, true); err != nil {
+			t.Error(err)
+		}
+	}
+	stale := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: ready}}
+	if err := get(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	update(ready, func(n *corev1.Node) {
+		n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: "example.com/new", Effect: corev1.TaintEffectNoSchedule})
+	})
+	if err := errors.Join(direct.removeTaint(ctx, stale), check(ready, true, "example.com/new NoSchedule")); err != nil {
+		t.Errorf("with an old version of the node: %v", err)
+	}
+
+	if err := applyTemplate(ctx, "node-taint.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(cluster.controller, ctrl.Options{
+		Scheme: cluster.client.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := addNodeController(mgr, &nodeReconciler{&registry{client: mgr.GetClient(), live: mgr.GetAPIReader(), opts: opts}}); err != nil {
+		t.Fatal(err)
+	}
+	stoppedManager := make(chan error, 1)
+	go func() { stoppedManager <- mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		if err := <-stoppedManager; err != nil {
+			t.Error(err)
+		}
+	})
+	eventually(t, func() error { return check(ready, false, "example.com/new NoSchedule") })
+	update(restarted, func(n *corev1.Node) { n.Status.NodeInfo.BootID = "boot" })
+	eventually(t, func() error { return check(restarted, false) })
+	if err := check(stopped, true); err != nil {
+		t.Error(err)
 	}
 }

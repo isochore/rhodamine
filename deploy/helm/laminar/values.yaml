@@ -45,6 +45,10 @@ controller:
   # guard applies to a pod in a sandbox such as Kata Containers. The condition
   # `PodsConfined` of a policy is thus false if it selects a pod with a different class.
   nodeKernelRuntimeClasses: [nvidia, nvidia-cdi, nvidia-legacy]
+  # Remove the taint `laminar.yukiku.me/agent-not-ready` from a node after the start of the
+  # enforcement. Give this taint to the node pools, so that no other pod starts before the
+  # agent. The controller then gets the permission to change all Node objects.
+  removeNodeTaint: false
   nodeSelector: {}
   tolerations: []
   resources:

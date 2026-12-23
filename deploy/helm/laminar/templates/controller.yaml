@@ -65,6 +65,9 @@ spec:
             - --internal-cidrs={{ join "," . }}
             {{- end }}
             - --node-kernel-runtime-classes={{ join "," .Values.controller.nodeKernelRuntimeClasses }}
+            {{- if .Values.controller.removeNodeTaint }}
+            - --remove-node-taint
+            {{- end }}
             - --key-emergency-validity={{ .Values.keys.emergencyValidity }}
             - --storage-key-retention={{ .Values.keys.storageRetention }}
             - --log-level={{ .Values.logLevel }}

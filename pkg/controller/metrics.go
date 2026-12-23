@@ -28,9 +28,9 @@ var (
 		Name: "laminar_controller_rejected_policies",
 		Help: "Policies with the condition Accepted = False.",
 	})
-	privilegedPods = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "laminar_controller_privileged_pods",
-		Help: "Governed pods with a privilege or a runtime class that can let them avoid the guards.",
+	unconfinedPods = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "laminar_controller_unconfined_pods",
+		Help: "Governed pods that can avoid the guards, because of a privilege, a runtime class, or a node without enforcement.",
 	})
 	compileSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "laminar_controller_compile_seconds",
@@ -45,7 +45,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(streams, authenticationFailures, sentResources, policySets, rejectedPolicies, privilegedPods, compileSeconds, buildSeconds)
+	metrics.Registry.MustRegister(streams, authenticationFailures, sentResources, policySets, rejectedPolicies, unconfinedPods, compileSeconds, buildSeconds)
 }
 
 func observe(h prometheus.Histogram, start time.Time) { h.Observe(time.Since(start).Seconds()) }

@@ -19,6 +19,7 @@ import (
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/isoyuki/laminar/api/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/controller"
 	"github.com/isoyuki/laminar/pkg/policy"
 )
@@ -44,6 +45,7 @@ func run(ctx context.Context) error {
 	flag.StringVar(&opts.ClusterDomain, "cluster-domain", "cluster.local", "DNS domain of the cluster")
 	flag.StringVar(&internal, "internal-cidrs", strings.Join(policy.DefaultInternalCIDRs, ","), "address blocks that do not get the default external label; include the ranges of pods and nodes")
 	flag.StringVar(&runtimeClasses, "node-kernel-runtime-classes", "nvidia,nvidia-cdi,nvidia-legacy", "runtime classes whose containers use the kernel and the network stack of the node; the condition PodsConfined is false for a pod with a different class")
+	flag.BoolVar(&opts.RemoveNodeTaint, "remove-node-taint", false, "remove the taint "+v1alpha1.TaintAgentNotReady+" from a node after the start of the enforcement; this needs the permission to patch nodes")
 	flag.StringVar(&opts.AgentServiceAccount, "agent-service-account", "agent", "ServiceAccount of the agents")
 	flag.StringVar(&opts.EnforcerServiceAccount, "enforcer-service-account", "enforcer", "ServiceAccount of the enforcers")
 	flag.StringVar(&socket, "spiffe-endpoint-socket", "", "URL of the SPIFFE Workload API, such as unix:///run/spire/agent.sock; if it is set, clients must use an SVID")

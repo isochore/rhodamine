@@ -17,7 +17,7 @@ import (
 
 const (
 	maxMessage = 32768 // limit of a condition
-	maxNames   = 5     // in the message about privileged pods
+	maxNames   = 5     // in the message about unconfined pods
 )
 
 // statusReconciler writes the status of all policies, bindings, and dictionaries
@@ -92,16 +92,15 @@ func setPolicyConditions(next *v1alpha1.FlowLatticePolicy, p policyReport, bindi
 	}
 	set(v1alpha1.ConditionAccepted, "Accepted", p.faults(), warnings)
 	set(v1alpha1.ConditionResolvedRefs, "ResolvedRefs", unresolved, nil)
-	var privileged []policy.Finding
-	if n := len(p.privileged); n > 0 {
-		names := strings.Join(p.privileged[:min(n, maxNames)], ", ")
+	var unconfined []policy.Finding
+	if n := len(p.unconfined); n > 0 {
+		names := strings.Join(p.unconfined[:min(n, maxNames)], ", ")
 		if n > maxNames {
 			names += ", ..."
 		}
-		privileged = append(privileged, policy.Finding{Code: "PrivilegedPods", Message: fmt.Sprintf(
-			"selected pods that can avoid the guards, because of privileged, hostPID, hostIPC, a hostPath volume, an added capability, or a sandbox with its own network stack: %d (%s)", n, names)})
+		unconfined = append(unconfined, policy.Finding{Code: "UnconfinedPods", Message: fmt.Sprintf("selected pods that can avoid the guards: %d (%s)", n, names)})
 	}
-	set(v1alpha1.ConditionPodsConfined, "PodsConfined", privileged, nil)
+	set(v1alpha1.ConditionPodsConfined, "PodsConfined", unconfined, nil)
 }
 
 func message(findings []policy.Finding) string {

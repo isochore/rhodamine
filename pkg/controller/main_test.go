@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,9 +48,10 @@ const (
 
 // cluster is an API server and two replicas of the controller.
 var cluster struct {
-	config   *rest.Config
-	client   client.Client
-	replicas [2]string // gRPC addresses
+	config     *rest.Config
+	client     client.Client
+	controller *rest.Config // with the permissions of the controller
+	replicas   [2]string    // gRPC addresses
 }
 
 func TestMain(m *testing.M) {
@@ -104,8 +107,7 @@ func run(m *testing.M) (code int, err error) {
 		return 0, err
 	}
 	refused := &refusals{}
-	config, err := controllerConfig(ctx, env, refused)
-	if err != nil {
+	if cluster.controller, err = controllerConfig(ctx, env, refused); err != nil {
 		return 0, err
 	}
 	for i := range cluster.replicas {
@@ -114,7 +116,7 @@ func run(m *testing.M) (code int, err error) {
 			return 0, err
 		}
 		cluster.replicas[i] = listener.Addr().String()
-		mgr, err := New(ctx, config, testOptions(listener))
+		mgr, err := New(ctx, cluster.controller, testOptions(listener))
 		if err != nil {
 			return 0, err
 		}
@@ -129,21 +131,8 @@ func run(m *testing.M) (code int, err error) {
 
 // controllerConfig has the permissions that the Helm chart gives to the controller.
 func controllerConfig(ctx context.Context, env *envtest.Environment, refused *refusals) (*rest.Config, error) {
-	chart, err := os.ReadFile("../../deploy/helm/laminar/templates/rbac.yaml")
-	if err != nil {
+	if err := applyTemplate(ctx, "rbac.yaml"); err != nil {
 		return nil, err
-	}
-	d := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(bytes.ReplaceAll(chart, []byte("{{ .Release.Namespace }}"), []byte(systemNamespace))), 4096)
-	for {
-		o := &unstructured.Unstructured{}
-		if err := d.Decode(o); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("reading the permissions: %w", err)
-		}
-		if err := cluster.client.Create(ctx, o); err != nil {
-			return nil, err
-		}
 	}
 	user, err := env.AddUser(envtest.User{Name: "system:serviceaccount:" + systemNamespace + ":controller"}, nil)
 	if err != nil {
@@ -154,6 +143,28 @@ func controllerConfig(ctx context.Context, env *envtest.Environment, refused *re
 		return roundTripper(func(req *http.Request) (*http.Response, error) { return refused.record(next.RoundTrip(req)) })
 	})
 	return config, nil
+}
+
+// applyTemplate creates the objects of a template of the Helm chart. All its conditions
+// are true.
+func applyTemplate(ctx context.Context, name string) error {
+	chart, err := os.ReadFile("../../deploy/helm/laminar/templates/" + name)
+	if err != nil {
+		return err
+	}
+	chart = regexp.MustCompile(`(?m)^{{-.*}}$`).ReplaceAll(chart, nil)
+	d := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(bytes.ReplaceAll(chart, []byte("{{ .Release.Namespace }}"), []byte(systemNamespace))), 4096)
+	for {
+		o := &unstructured.Unstructured{}
+		if err := d.Decode(o); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("reading the objects of %s: %w", name, err)
+		}
+		if err := cluster.client.Create(ctx, o); err != nil {
+			return err
+		}
+	}
 }
 
 // refusals records the requests for which the controller has no permission. It would only
@@ -327,6 +338,7 @@ func dial(ctx context.Context, t *testing.T, replica int, token string) grpc.Bid
 func hello(role pb.Hello_Role) *pb.NodeReport {
 	return &pb.NodeReport{Report: &pb.NodeReport_Hello{Hello: &pb.Hello{
 		Role: role, Version: "test", Capabilities: &pb.Capabilities{Kernel: "6.8.0", Architecture: "arm64", Hooks: pb.Capabilities_HOOKS_FMOD_RET, Geneve: true},
+		BootId: "boot", EnforcedSince: timestamppb.New(time.Unix(1_800_000_000, 5e8)),
 	}}}
 }
 

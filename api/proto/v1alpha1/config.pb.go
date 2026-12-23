@@ -625,10 +625,15 @@ func (x *PodState) GetGeneration() uint64 {
 }
 
 type Hello struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Role          Hello_Role             `protobuf:"varint,1,opt,name=role,proto3,enum=laminar.v1alpha1.Hello_Role" json:"role,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Capabilities  *Capabilities          `protobuf:"bytes,3,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Role         Hello_Role             `protobuf:"varint,1,opt,name=role,proto3,enum=laminar.v1alpha1.Hello_Role" json:"role,omitempty"`
+	Version      string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Capabilities *Capabilities          `protobuf:"bytes,3,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// For ROLE_NODE only. The programs enforce without a break since this time and
+	// in this boot of the machine. The pinned programs stay after a restart of the
+	// agent, but not after a restart of the machine.
+	BootId        string                 `protobuf:"bytes,4,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
+	EnforcedSince *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=enforced_since,json=enforcedSince,proto3" json:"enforced_since,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -680,6 +685,20 @@ func (x *Hello) GetVersion() string {
 func (x *Hello) GetCapabilities() *Capabilities {
 	if x != nil {
 		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *Hello) GetBootId() string {
+	if x != nil {
+		return x.BootId
+	}
+	return ""
+}
+
+func (x *Hello) GetEnforcedSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EnforcedSince
 	}
 	return nil
 }
@@ -3029,11 +3048,13 @@ const file_config_proto_rawDesc = "" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fSTATE_LISTENING\x10\x01\x12\x12\n" +
-	"\x0eSTATE_RELEASED\x10\x02\"\xcf\x01\n" +
+	"\x0eSTATE_RELEASED\x10\x02\"\xab\x02\n" +
 	"\x05Hello\x120\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x1c.laminar.v1alpha1.Hello.RoleR\x04role\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12B\n" +
-	"\fcapabilities\x18\x03 \x01(\v2\x1e.laminar.v1alpha1.CapabilitiesR\fcapabilities\"6\n" +
+	"\fcapabilities\x18\x03 \x01(\v2\x1e.laminar.v1alpha1.CapabilitiesR\fcapabilities\x12\x17\n" +
+	"\aboot_id\x18\x04 \x01(\tR\x06bootId\x12A\n" +
+	"\x0eenforced_since\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\renforcedSince\"6\n" +
 	"\x04Role\x12\r\n" +
 	"\tROLE_NODE\x10\x00\x12\x10\n" +
 	"\fROLE_GATEWAY\x10\x01\x12\r\n" +
@@ -3339,9 +3360,9 @@ var file_config_proto_goTypes = []any{
 	(*Service_Port)(nil),           // 39: laminar.v1alpha1.Service.Port
 	(*Service_Endpoint)(nil),       // 40: laminar.v1alpha1.Service.Endpoint
 	(*ListPodsResponse_Entry)(nil), // 41: laminar.v1alpha1.ListPodsResponse.Entry
-	(*Label)(nil),                  // 42: laminar.v1alpha1.Label
-	(Usage)(0),                     // 43: laminar.v1alpha1.Usage
-	(*timestamppb.Timestamp)(nil),  // 44: google.protobuf.Timestamp
+	(*timestamppb.Timestamp)(nil),  // 42: google.protobuf.Timestamp
+	(*Label)(nil),                  // 43: laminar.v1alpha1.Label
+	(Usage)(0),                     // 44: laminar.v1alpha1.Usage
 }
 var file_config_proto_depIdxs = []int32{
 	10, // 0: laminar.v1alpha1.NodeReport.hello:type_name -> laminar.v1alpha1.Hello
@@ -3352,63 +3373,64 @@ var file_config_proto_depIdxs = []int32{
 	3,  // 5: laminar.v1alpha1.PodState.state:type_name -> laminar.v1alpha1.PodState.State
 	4,  // 6: laminar.v1alpha1.Hello.role:type_name -> laminar.v1alpha1.Hello.Role
 	11, // 7: laminar.v1alpha1.Hello.capabilities:type_name -> laminar.v1alpha1.Capabilities
-	5,  // 8: laminar.v1alpha1.Capabilities.hooks:type_name -> laminar.v1alpha1.Capabilities.Hooks
-	13, // 9: laminar.v1alpha1.ConfigDelta.upserts:type_name -> laminar.v1alpha1.Resource
-	15, // 10: laminar.v1alpha1.Resource.dictionary:type_name -> laminar.v1alpha1.Dictionary
-	16, // 11: laminar.v1alpha1.Resource.policy_set:type_name -> laminar.v1alpha1.PolicySet
-	22, // 12: laminar.v1alpha1.Resource.pod:type_name -> laminar.v1alpha1.Pod
-	23, // 13: laminar.v1alpha1.Resource.peer:type_name -> laminar.v1alpha1.Peer
-	24, // 14: laminar.v1alpha1.Resource.service:type_name -> laminar.v1alpha1.Service
-	26, // 15: laminar.v1alpha1.Resource.public_key:type_name -> laminar.v1alpha1.PublicKey
-	27, // 16: laminar.v1alpha1.Resource.binding:type_name -> laminar.v1alpha1.DeclassifierBinding
-	28, // 17: laminar.v1alpha1.Resource.namespace_default:type_name -> laminar.v1alpha1.NamespaceDefault
-	29, // 18: laminar.v1alpha1.Resource.geneve_key:type_name -> laminar.v1alpha1.GeneveKey
-	30, // 19: laminar.v1alpha1.Resource.interception_ca:type_name -> laminar.v1alpha1.InterceptionCA
-	14, // 20: laminar.v1alpha1.Resource.settings:type_name -> laminar.v1alpha1.Settings
-	36, // 21: laminar.v1alpha1.Dictionary.bits:type_name -> laminar.v1alpha1.Dictionary.BitsEntry
-	37, // 22: laminar.v1alpha1.Dictionary.previous_bits:type_name -> laminar.v1alpha1.Dictionary.PreviousBitsEntry
-	0,  // 23: laminar.v1alpha1.PolicySet.granularity:type_name -> laminar.v1alpha1.Granularity
-	18, // 24: laminar.v1alpha1.PolicySet.rules:type_name -> laminar.v1alpha1.Rule
-	20, // 25: laminar.v1alpha1.PolicySet.prefixes:type_name -> laminar.v1alpha1.Prefix
-	21, // 26: laminar.v1alpha1.PolicySet.fqdns:type_name -> laminar.v1alpha1.FqdnRule
-	42, // 27: laminar.v1alpha1.Rule.source:type_name -> laminar.v1alpha1.Label
-	17, // 28: laminar.v1alpha1.Rule.enforce:type_name -> laminar.v1alpha1.Guard
-	17, // 29: laminar.v1alpha1.Rule.audit:type_name -> laminar.v1alpha1.Guard
-	17, // 30: laminar.v1alpha1.Rule.opaque_enforce:type_name -> laminar.v1alpha1.Guard
-	17, // 31: laminar.v1alpha1.Rule.opaque_audit:type_name -> laminar.v1alpha1.Guard
-	1,  // 32: laminar.v1alpha1.Rule.protocol:type_name -> laminar.v1alpha1.Protocol
-	2,  // 33: laminar.v1alpha1.Rule.tls:type_name -> laminar.v1alpha1.TlsMode
-	19, // 34: laminar.v1alpha1.Rule.sink_guards:type_name -> laminar.v1alpha1.SinkGuard
-	17, // 35: laminar.v1alpha1.SinkGuard.bounds:type_name -> laminar.v1alpha1.Guard
-	6,  // 36: laminar.v1alpha1.SinkGuard.action:type_name -> laminar.v1alpha1.SinkGuard.Action
-	42, // 37: laminar.v1alpha1.Pod.initial:type_name -> laminar.v1alpha1.Label
-	38, // 38: laminar.v1alpha1.Pod.volumes:type_name -> laminar.v1alpha1.Pod.VolumesEntry
-	39, // 39: laminar.v1alpha1.Service.ports:type_name -> laminar.v1alpha1.Service.Port
-	26, // 40: laminar.v1alpha1.PublicKeys.keys:type_name -> laminar.v1alpha1.PublicKey
-	43, // 41: laminar.v1alpha1.PublicKey.usage:type_name -> laminar.v1alpha1.Usage
-	42, // 42: laminar.v1alpha1.NamespaceDefault.initial:type_name -> laminar.v1alpha1.Label
-	44, // 43: laminar.v1alpha1.Event.time:type_name -> google.protobuf.Timestamp
-	7,  // 44: laminar.v1alpha1.Event.kind:type_name -> laminar.v1alpha1.Event.Kind
-	42, // 45: laminar.v1alpha1.Event.label:type_name -> laminar.v1alpha1.Label
-	41, // 46: laminar.v1alpha1.ListPodsResponse.pods:type_name -> laminar.v1alpha1.ListPodsResponse.Entry
-	11, // 47: laminar.v1alpha1.ListPodsResponse.capabilities:type_name -> laminar.v1alpha1.Capabilities
-	42, // 48: laminar.v1alpha1.Pod.VolumesEntry.value:type_name -> laminar.v1alpha1.Label
-	40, // 49: laminar.v1alpha1.Service.Port.endpoints:type_name -> laminar.v1alpha1.Service.Endpoint
-	22, // 50: laminar.v1alpha1.ListPodsResponse.Entry.pod:type_name -> laminar.v1alpha1.Pod
-	42, // 51: laminar.v1alpha1.ListPodsResponse.Entry.label:type_name -> laminar.v1alpha1.Label
-	8,  // 52: laminar.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> laminar.v1alpha1.NodeReport
-	8,  // 53: laminar.v1alpha1.NodeLocal.Attach:input_type -> laminar.v1alpha1.NodeReport
-	33, // 54: laminar.v1alpha1.NodeLocal.Observe:input_type -> laminar.v1alpha1.ObserveRequest
-	34, // 55: laminar.v1alpha1.NodeLocal.ListPods:input_type -> laminar.v1alpha1.ListPodsRequest
-	12, // 56: laminar.v1alpha1.ControlPlane.StreamNodeConfig:output_type -> laminar.v1alpha1.ConfigDelta
-	12, // 57: laminar.v1alpha1.NodeLocal.Attach:output_type -> laminar.v1alpha1.ConfigDelta
-	31, // 58: laminar.v1alpha1.NodeLocal.Observe:output_type -> laminar.v1alpha1.Event
-	35, // 59: laminar.v1alpha1.NodeLocal.ListPods:output_type -> laminar.v1alpha1.ListPodsResponse
-	56, // [56:60] is the sub-list for method output_type
-	52, // [52:56] is the sub-list for method input_type
-	52, // [52:52] is the sub-list for extension type_name
-	52, // [52:52] is the sub-list for extension extendee
-	0,  // [0:52] is the sub-list for field type_name
+	42, // 8: laminar.v1alpha1.Hello.enforced_since:type_name -> google.protobuf.Timestamp
+	5,  // 9: laminar.v1alpha1.Capabilities.hooks:type_name -> laminar.v1alpha1.Capabilities.Hooks
+	13, // 10: laminar.v1alpha1.ConfigDelta.upserts:type_name -> laminar.v1alpha1.Resource
+	15, // 11: laminar.v1alpha1.Resource.dictionary:type_name -> laminar.v1alpha1.Dictionary
+	16, // 12: laminar.v1alpha1.Resource.policy_set:type_name -> laminar.v1alpha1.PolicySet
+	22, // 13: laminar.v1alpha1.Resource.pod:type_name -> laminar.v1alpha1.Pod
+	23, // 14: laminar.v1alpha1.Resource.peer:type_name -> laminar.v1alpha1.Peer
+	24, // 15: laminar.v1alpha1.Resource.service:type_name -> laminar.v1alpha1.Service
+	26, // 16: laminar.v1alpha1.Resource.public_key:type_name -> laminar.v1alpha1.PublicKey
+	27, // 17: laminar.v1alpha1.Resource.binding:type_name -> laminar.v1alpha1.DeclassifierBinding
+	28, // 18: laminar.v1alpha1.Resource.namespace_default:type_name -> laminar.v1alpha1.NamespaceDefault
+	29, // 19: laminar.v1alpha1.Resource.geneve_key:type_name -> laminar.v1alpha1.GeneveKey
+	30, // 20: laminar.v1alpha1.Resource.interception_ca:type_name -> laminar.v1alpha1.InterceptionCA
+	14, // 21: laminar.v1alpha1.Resource.settings:type_name -> laminar.v1alpha1.Settings
+	36, // 22: laminar.v1alpha1.Dictionary.bits:type_name -> laminar.v1alpha1.Dictionary.BitsEntry
+	37, // 23: laminar.v1alpha1.Dictionary.previous_bits:type_name -> laminar.v1alpha1.Dictionary.PreviousBitsEntry
+	0,  // 24: laminar.v1alpha1.PolicySet.granularity:type_name -> laminar.v1alpha1.Granularity
+	18, // 25: laminar.v1alpha1.PolicySet.rules:type_name -> laminar.v1alpha1.Rule
+	20, // 26: laminar.v1alpha1.PolicySet.prefixes:type_name -> laminar.v1alpha1.Prefix
+	21, // 27: laminar.v1alpha1.PolicySet.fqdns:type_name -> laminar.v1alpha1.FqdnRule
+	43, // 28: laminar.v1alpha1.Rule.source:type_name -> laminar.v1alpha1.Label
+	17, // 29: laminar.v1alpha1.Rule.enforce:type_name -> laminar.v1alpha1.Guard
+	17, // 30: laminar.v1alpha1.Rule.audit:type_name -> laminar.v1alpha1.Guard
+	17, // 31: laminar.v1alpha1.Rule.opaque_enforce:type_name -> laminar.v1alpha1.Guard
+	17, // 32: laminar.v1alpha1.Rule.opaque_audit:type_name -> laminar.v1alpha1.Guard
+	1,  // 33: laminar.v1alpha1.Rule.protocol:type_name -> laminar.v1alpha1.Protocol
+	2,  // 34: laminar.v1alpha1.Rule.tls:type_name -> laminar.v1alpha1.TlsMode
+	19, // 35: laminar.v1alpha1.Rule.sink_guards:type_name -> laminar.v1alpha1.SinkGuard
+	17, // 36: laminar.v1alpha1.SinkGuard.bounds:type_name -> laminar.v1alpha1.Guard
+	6,  // 37: laminar.v1alpha1.SinkGuard.action:type_name -> laminar.v1alpha1.SinkGuard.Action
+	43, // 38: laminar.v1alpha1.Pod.initial:type_name -> laminar.v1alpha1.Label
+	38, // 39: laminar.v1alpha1.Pod.volumes:type_name -> laminar.v1alpha1.Pod.VolumesEntry
+	39, // 40: laminar.v1alpha1.Service.ports:type_name -> laminar.v1alpha1.Service.Port
+	26, // 41: laminar.v1alpha1.PublicKeys.keys:type_name -> laminar.v1alpha1.PublicKey
+	44, // 42: laminar.v1alpha1.PublicKey.usage:type_name -> laminar.v1alpha1.Usage
+	43, // 43: laminar.v1alpha1.NamespaceDefault.initial:type_name -> laminar.v1alpha1.Label
+	42, // 44: laminar.v1alpha1.Event.time:type_name -> google.protobuf.Timestamp
+	7,  // 45: laminar.v1alpha1.Event.kind:type_name -> laminar.v1alpha1.Event.Kind
+	43, // 46: laminar.v1alpha1.Event.label:type_name -> laminar.v1alpha1.Label
+	41, // 47: laminar.v1alpha1.ListPodsResponse.pods:type_name -> laminar.v1alpha1.ListPodsResponse.Entry
+	11, // 48: laminar.v1alpha1.ListPodsResponse.capabilities:type_name -> laminar.v1alpha1.Capabilities
+	43, // 49: laminar.v1alpha1.Pod.VolumesEntry.value:type_name -> laminar.v1alpha1.Label
+	40, // 50: laminar.v1alpha1.Service.Port.endpoints:type_name -> laminar.v1alpha1.Service.Endpoint
+	22, // 51: laminar.v1alpha1.ListPodsResponse.Entry.pod:type_name -> laminar.v1alpha1.Pod
+	43, // 52: laminar.v1alpha1.ListPodsResponse.Entry.label:type_name -> laminar.v1alpha1.Label
+	8,  // 53: laminar.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> laminar.v1alpha1.NodeReport
+	8,  // 54: laminar.v1alpha1.NodeLocal.Attach:input_type -> laminar.v1alpha1.NodeReport
+	33, // 55: laminar.v1alpha1.NodeLocal.Observe:input_type -> laminar.v1alpha1.ObserveRequest
+	34, // 56: laminar.v1alpha1.NodeLocal.ListPods:input_type -> laminar.v1alpha1.ListPodsRequest
+	12, // 57: laminar.v1alpha1.ControlPlane.StreamNodeConfig:output_type -> laminar.v1alpha1.ConfigDelta
+	12, // 58: laminar.v1alpha1.NodeLocal.Attach:output_type -> laminar.v1alpha1.ConfigDelta
+	31, // 59: laminar.v1alpha1.NodeLocal.Observe:output_type -> laminar.v1alpha1.Event
+	35, // 60: laminar.v1alpha1.NodeLocal.ListPods:output_type -> laminar.v1alpha1.ListPodsResponse
+	57, // [57:61] is the sub-list for method output_type
+	53, // [53:57] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_config_proto_init() }

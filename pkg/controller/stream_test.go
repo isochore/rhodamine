@@ -249,6 +249,11 @@ func TestAuthentication(t *testing.T) {
 	keys := func(k *pb.PublicKey) *pb.NodeReport {
 		return &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: []*pb.PublicKey{k}}}}
 	}
+	badHello := func(change func(*pb.Hello)) []*pb.NodeReport {
+		h := hello(pb.Hello_ROLE_NODE)
+		change(h.GetHello())
+		return []*pb.NodeReport{h}
+	}
 	foreign := newKey(t, pb.Usage_USAGE_LIVE, 1)
 	foreign.Node = "auth-2"
 	short := newKey(t, pb.Usage_USAGE_LIVE, 1)
@@ -269,6 +274,8 @@ func TestAuthentication(t *testing.T) {
 		{"other_service_account", token(t, "other", TokenAudience, other), nil, codes.PermissionDenied},
 		{"gateway_role_for_agent", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_GATEWAY)}, codes.PermissionDenied},
 		{"no_hello", valid, []*pb.NodeReport{keys(newKey(t, pb.Usage_USAGE_LIVE, 1))}, codes.InvalidArgument},
+		{"long_boot_id", valid, badHello(func(h *pb.Hello) { h.BootId = strings.Repeat("a", 257) }), codes.InvalidArgument},
+		{"invalid_start_of_enforcement", valid, badHello(func(h *pb.Hello) { h.EnforcedSince.Nanos = -1 }), codes.InvalidArgument},
 		{"key_of_other_node", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(foreign)}, codes.PermissionDenied},
 		{"short_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(short)}, codes.InvalidArgument},
 		{"response_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(newKey(t, pb.Usage_USAGE_RESPONSE, 1))}, codes.InvalidArgument},
@@ -344,6 +351,9 @@ func TestKeys(t *testing.T) {
 	}
 	if c := flowNode.Status.Capabilities; c == nil || c.Hooks != v1alpha1.HooksFmodRet || c.Kernel != "6.8.0" || !c.Geneve {
 		t.Errorf("capabilities = %+v, want those of the hello message", c)
+	}
+	if s := flowNode.Status; s.BootID != "boot" || s.EnforcedSince == nil || s.EnforcedSince.Unix() != 1_800_000_000 {
+		t.Errorf("boot %q with the enforcement since %v, want the values of the hello message", s.BootID, s.EnforcedSince)
 	}
 	if err := condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionTrue, "StreamOpen"); err != nil {
 		t.Error(err)

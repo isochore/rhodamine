@@ -63,6 +63,9 @@ type Options struct {
 	// NodeKernelRuntimeClasses are the runtime classes whose containers use the kernel
 	// and the network stack of the node. No guard applies to the pods of other classes.
 	NodeKernelRuntimeClasses []string
+	// RemoveNodeTaint removes the taint TaintAgentNotReady from a node after the start of
+	// the enforcement. It needs the permission to patch nodes.
+	RemoveNodeTaint bool
 
 	AgentServiceAccount    string
 	EnforcerServiceAccount string
@@ -247,15 +250,17 @@ func relevant(e event.UpdateEvent) bool {
 	switch old := e.ObjectOld.(type) {
 	case *corev1.Pod:
 		o, ok := e.ObjectNew.(*corev1.Pod)
-		return !ok || old.UID != o.UID || old.Spec.NodeName != o.Spec.NodeName || terminated(old) != terminated(o) ||
+		return !ok || old.UID != o.UID || old.Spec.NodeName != o.Spec.NodeName || old.Status.Phase != o.Status.Phase || oldestStart(old) != oldestStart(o) ||
 			!maps.Equal(old.Labels, o.Labels) || !equality.Semantic.DeepEqual(old.Status.PodIPs, o.Status.PodIPs) ||
 			!equality.Semantic.DeepEqual(old.Spec.EphemeralContainers, o.Spec.EphemeralContainers)
 	case *corev1.Node:
 		o, ok := e.ObjectNew.(*corev1.Node)
-		return !ok || old.UID != o.UID || !equality.Semantic.DeepEqual(old.Status.Addresses, o.Status.Addresses)
+		return !ok || old.UID != o.UID || old.Status.NodeInfo.BootID != o.Status.NodeInfo.BootID ||
+			!equality.Semantic.DeepEqual(old.Status.Addresses, o.Status.Addresses)
 	case *v1alpha1.FlowNode:
 		o, ok := e.ObjectNew.(*v1alpha1.FlowNode)
-		return !ok || hasGeneve(old) != hasGeneve(o) || !equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
+		return !ok || hasGeneve(old) != hasGeneve(o) || old.Status.BootID != o.Status.BootID ||
+			!old.Status.EnforcedSince.Equal(o.Status.EnforcedSince) || !equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
 	default:
 		return true
 	}
@@ -292,7 +297,10 @@ func addNodeController(mgr manager.Manager, r *nodeReconciler) error {
 		For(&v1alpha1.FlowNode{}).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
 			return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: o.GetName()}}}
-		}), onlyDeletion(func(client.Object) bool { return true })).
+		}), builder.WithPredicates(predicate.Funcs{
+			CreateFunc: func(e event.CreateEvent) bool { return r.waitsForAgent(e.Object) },
+			UpdateFunc: func(e event.UpdateEvent) bool { return r.waitsForAgent(e.ObjectNew) },
+		})).
 		Complete(r)
 }
 

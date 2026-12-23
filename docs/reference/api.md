@@ -438,6 +438,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `agentVersion` _string_ | AgentVersion is the version of the agent. |  | Optional: \{\} <br /> |
 | `capabilities` _[NodeCapabilities](#nodecapabilities)_ | Capabilities are the results of the feature probes on the node. |  | Optional: \{\} <br /> |
+| `bootID` _string_ | BootID identifies the boot of the machine in which the agent started. If it is<br />different from the boot ID in the status of the Node, the node has no enforcement<br />until the agent starts again. |  | Optional: \{\} <br /> |
+| `enforcedSince` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | EnforcedSince is the start of the enforcement in this boot. A restart or an upgrade<br />of the agent does not change it. The labels of a container that started before this<br />time are not complete. |  | Optional: \{\} <br /> |
 | `keys` _[NodeKey](#nodekey) array_ | Keys are the public keys of the wire proxy. |  | Optional: \{\} <br /> |
 | `stream` _string_ | Stream identifies the stream that wrote the Connected condition. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions has the Connected condition. |  | Optional: \{\} <br /> |

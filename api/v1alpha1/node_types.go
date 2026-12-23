@@ -47,6 +47,20 @@ type FlowNodeStatus struct {
 	// +optional
 	Capabilities *NodeCapabilities `json:"capabilities,omitempty"`
 
+	// BootID identifies the boot of the machine in which the agent started. If it is
+	// different from the boot ID in the status of the Node, the node has no enforcement
+	// until the agent starts again.
+	//
+	// +optional
+	BootID string `json:"bootID,omitempty"`
+
+	// EnforcedSince is the start of the enforcement in this boot. A restart or an upgrade
+	// of the agent does not change it. The labels of a container that started before this
+	// time are not complete.
+	//
+	// +optional
+	EnforcedSince *metav1.Time `json:"enforcedSince,omitempty"`
+
 	// Keys are the public keys of the wire proxy.
 	//
 	// +listType=map

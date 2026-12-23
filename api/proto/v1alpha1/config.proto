@@ -62,6 +62,11 @@ message Hello {
   Role role = 1;
   string version = 2;
   Capabilities capabilities = 3;
+  // For ROLE_NODE only. The programs enforce without a break since this time and
+  // in this boot of the machine. The pinned programs stay after a restart of the
+  // agent, but not after a restart of the machine.
+  string boot_id = 4;
+  google.protobuf.Timestamp enforced_since = 5;
 }
 
 message Capabilities {

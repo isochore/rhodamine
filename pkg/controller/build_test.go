@@ -365,7 +365,7 @@ func TestServices(t *testing.T) {
 
 func TestPodsConfinedCondition(t *testing.T) {
 	m := newMemoryCache(t)
-	m.put(t, egressPolicy("ns", "app", "app", nil), egressPolicy("ns", "other", "other", nil),
+	m.put(t, enforcedNode("n", "boot"), enforcedFlowNode("n", "boot", 0), egressPolicy("ns", "app", "app", nil), egressPolicy("ns", "other", "other", nil),
 		egressPolicy("ns", "invalid", "invalid", func(p *v1alpha1.FlowLatticePolicy) { p.Spec.SinkGuards[0].Target.CIDRBlocks[0] = "10.0.0.0/99" }))
 	hostPID := func(app string) func(*corev1.Pod) {
 		return func(p *corev1.Pod) { p.Labels["app"], p.Spec.HostPID = app, true }
@@ -385,7 +385,7 @@ func TestPodsConfinedCondition(t *testing.T) {
 			next := p.object.DeepCopy()
 			setPolicyConditions(next, p, nil)
 			c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionPodsConfined)
-			_, count, _ := strings.Cut(c.Message, "stack: ")
+			_, count, _ := strings.Cut(c.Message, "guards: ")
 			got[p.object.Name] = fmt.Sprintln(c.Status, c.Reason, count)
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
@@ -393,22 +393,91 @@ func TestPodsConfinedCondition(t *testing.T) {
 		}
 		eventually(t, func() error { // the replicas set the same metric
 			build(t, b)
-			if got := testutil.ToFloat64(privilegedPods); got != pods {
-				return fmt.Errorf("laminar_controller_privileged_pods = %v, want %v", got, pods)
+			if got := testutil.ToFloat64(unconfinedPods); got != pods {
+				return fmt.Errorf("laminar_controller_unconfined_pods = %v, want %v", got, pods)
 			}
 			return nil
 		})
 	}
 	want := map[string]string{
-		"app":     "False PrivilegedPods 6 (p0, p1, p2, p3, p4, ...)\n",
-		"invalid": "False PrivilegedPods 1 (invalid)\n",
+		"app":     "False UnconfinedPods 6 (p0 has a privilege, p1 has a privilege, p2 has a privilege, p3 has a privilege, p4 has a privilege, ...)\n",
+		"invalid": "False UnconfinedPods 1 (invalid has a privilege)\n",
 		"other":   "True PodsConfined \n",
 	}
 	check(want, 7)
 	m.put(t, testPod("p0", "2", nil))
 	m.put(t, testPod("p1", "2", func(p *corev1.Pod) { p.Spec.RuntimeClassName = new("kata") }))
-	want["app"] = "False PrivilegedPods 5 (p1 with the runtime class kata, p2, p3, p4, p5)\n"
+	m.put(t, testPod("p2", "2", func(p *corev1.Pod) { p.Status.ContainerStatuses = []corev1.ContainerStatus{running(-1)} }))
+	m.put(t, testPod("p3", "2", func(p *corev1.Pod) { p.Spec.NodeName = "without-agent" }))
+	m.put(t, testPod("other", "1", func(p *corev1.Pod) { p.Spec.NodeName, p.Labels["app"] = "without-agent", "" }))
+	want["app"] = "False UnconfinedPods 5 (p1 has the runtime class kata, p2 started before the agent, p3 is on a node without an agent, p4 has a privilege, p5 has a privilege)\n"
 	check(want, 6)
+}
+
+func enforcedNode(name, boot string) *corev1.Node {
+	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: boot}}}
+}
+
+func enforcedFlowNode(name, boot string, since float64) *v1alpha1.FlowNode {
+	return &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.FlowNodeStatus{
+		BootID: boot, EnforcedSince: new(metav1.NewTime(time.UnixMilli(int64(since * 1000)))),
+	}}
+}
+
+// running has the status of a container that started at a time in seconds.
+func running(start int64) corev1.ContainerStatus {
+	return corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Unix(start, 0)}}}
+}
+
+func TestPodWithoutEnforcement(t *testing.T) {
+	const before, without = "started before the agent", "is on a node without an agent"
+	exited := corev1.ContainerStatus{State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: metav1.Unix(9, 0)}}}
+	flowNode := enforcedFlowNode("n", "a", 10.5)
+	ended := flowNode.DeepCopy()
+	setCondition(&ended.Status.Conditions, 1, v1alpha1.ConditionConnected, false, "StreamClosed", "")
+	noTime := enforcedFlowNode("n", "a", 0)
+	noTime.Status.EnforcedSince = nil
+	tests := []struct {
+		name     string
+		boot     string // of the Node
+		flowNode *v1alpha1.FlowNode
+		phase    corev1.PodPhase
+		init     []corev1.ContainerStatus
+		main     []corev1.ContainerStatus
+		want     string
+	}{
+		{"new_container", "a", flowNode, corev1.PodRunning, nil, []corev1.ContainerStatus{running(11)}, ""},
+		{"same_second", "a", flowNode, corev1.PodRunning, nil, []corev1.ContainerStatus{running(10)}, ""},
+		{"older_container", "a", flowNode, corev1.PodRunning, nil, []corev1.ContainerStatus{running(20), running(9)}, before},
+		{"older_sidecar", "a", flowNode, corev1.PodRunning, []corev1.ContainerStatus{running(9)}, []corev1.ContainerStatus{running(20)}, before},
+		{"older_container_ended", "a", flowNode, corev1.PodRunning, []corev1.ContainerStatus{exited}, []corev1.ContainerStatus{running(20)}, ""},
+		{"stream_ended", "a", ended, corev1.PodRunning, nil, []corev1.ContainerStatus{running(11)}, ""},
+		{"no_agent", "a", nil, corev1.PodRunning, nil, []corev1.ContainerStatus{running(11)}, without},
+		{"no_agent_and_init_container", "a", nil, corev1.PodPending, []corev1.ContainerStatus{running(11)}, nil, without},
+		{"no_agent_and_crash", "a", nil, corev1.PodRunning, nil, []corev1.ContainerStatus{exited}, without},
+		{"no_agent_and_no_container", "a", nil, corev1.PodPending, nil, []corev1.ContainerStatus{{}}, ""},
+		{"machine_restarted", "b", flowNode, corev1.PodRunning, nil, []corev1.ContainerStatus{running(11)}, without},
+		{"no_boot_id", "", enforcedFlowNode("n", "", 10), corev1.PodRunning, nil, []corev1.ContainerStatus{running(11)}, without},
+		{"no_time", "a", noTime, corev1.PodRunning, nil, []corev1.ContainerStatus{running(11)}, without},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMemoryCache(t)
+			m.put(t, egressPolicy("ns", "app", "app", nil), enforcedNode("n", tt.boot), testPod("p", "1", func(p *corev1.Pod) {
+				p.Status.Phase, p.Status.InitContainerStatuses, p.Status.ContainerStatuses = tt.phase, tt.init, tt.main
+			}))
+			if tt.flowNode != nil {
+				m.put(t, tt.flowNode)
+			}
+			var want []string
+			if tt.want != "" {
+				want = []string{"p " + tt.want}
+			}
+			if got := build(t, newBuilder(m)).report.policies[0].unconfined; !slices.Equal(got, want) {
+				t.Errorf("unconfined pods = %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // The metric and the condition must agree, also if a build uses earlier results.

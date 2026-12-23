@@ -198,6 +198,34 @@ func terminated(p *corev1.Pod) bool {
 	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
 }
 
+// oldestStart returns the start of the oldest container that runs now, in seconds.
+// It is 0 if no container runs.
+func oldestStart(p *corev1.Pod) int64 {
+	var oldest int64
+	for _, containers := range [][]corev1.ContainerStatus{p.Status.InitContainerStatuses, p.Status.ContainerStatuses, p.Status.EphemeralContainerStatuses} {
+		for i := range containers {
+			if r := containers[i].State.Running; r != nil && (oldest == 0 || r.StartedAt.Unix() < oldest) {
+				oldest = r.StartedAt.Unix()
+			}
+		}
+	}
+	return oldest
+}
+
+// unenforced returns the reason why the kernel did not see all traffic of a pod that
+// runs. since is the start of the enforcement on its node, or nil.
+func unenforced(p *corev1.Pod, since *metav1.Time) string {
+	start := oldestStart(p)
+	switch {
+	case since == nil && (start != 0 || p.Status.Phase == corev1.PodRunning):
+		return "is on a node without an agent"
+	// The start of a container has no fraction of a second.
+	case since != nil && start != 0 && start < since.Unix():
+		return "started before the agent"
+	}
+	return ""
+}
+
 func podAddrs(p *corev1.Pod) []netip.Addr {
 	addrs := make([]netip.Addr, 0, len(p.Status.PodIPs))
 	for _, ip := range p.Status.PodIPs {

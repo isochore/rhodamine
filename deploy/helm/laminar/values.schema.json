@@ -121,6 +121,9 @@
             "maxLength": 253
           }
         },
+        "removeNodeTaint": {
+          "type": "boolean"
+        },
         "nodeSelector": {
           "type": "object"
         },

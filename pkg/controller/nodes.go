@@ -56,10 +56,10 @@ func (r *registry) checkNode(ctx context.Context, node string) error {
 	return nil
 }
 
-// connect stores the capabilities of a node at the start of a stream.
+// connect stores the report of a node at the start of a stream.
 func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.Hello) error {
 	reported := hello.GetCapabilities()
-	if len(hello.GetVersion()) > maxReportText || len(reported.GetKernel()) > maxReportText || len(reported.GetArchitecture()) > maxReportText {
+	if len(hello.GetVersion()) > maxReportText || len(hello.GetBootId()) > maxReportText || len(reported.GetKernel()) > maxReportText || len(reported.GetArchitecture()) > maxReportText {
 		return status.Error(codes.InvalidArgument, "the hello message has text that is too long")
 	}
 	var hooks v1alpha1.ProcessHooks
@@ -72,6 +72,13 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 		hooks = v1alpha1.HooksLSM
 	default:
 		return status.Errorf(codes.InvalidArgument, "the value %d for hooks is not known", reported.GetHooks())
+	}
+	var since *metav1.Time
+	if t := hello.GetEnforcedSince(); t != nil {
+		if err := t.CheckValid(); err != nil {
+			return status.Errorf(codes.InvalidArgument, "the start of the enforcement: %v", err)
+		}
+		since = new(metav1.NewTime(t.AsTime()))
 	}
 	if err := r.checkNode(ctx, node); err != nil {
 		return err
@@ -89,6 +96,7 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 			TaskScope:    reported.GetTaskScope(),
 			Geneve:       reported.GetGeneve(),
 		}
+		n.Status.BootID, n.Status.EnforcedSince = hello.GetBootId(), since
 		n.Status.Stream = stream
 		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, true, "StreamOpen", "")
 	})
@@ -98,6 +106,16 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 // stays after the end of the stream, because the programs continue to run.
 func hasGeneve(n *v1alpha1.FlowNode) bool {
 	return n.Status.Capabilities != nil && n.Status.Capabilities.Geneve
+}
+
+// enforcedSince returns the start of the enforcement on a node, or nil if the node has no
+// enforcement. The end of the stream has no effect, because the programs continue to run
+// until the machine stops.
+func enforcedSince(n *v1alpha1.FlowNode, node *corev1.Node) *metav1.Time {
+	if node == nil || n.Status.BootID == "" || n.Status.BootID != node.Status.NodeInfo.BootID {
+		return nil
+	}
+	return n.Status.EnforcedSince
 }
 
 // disconnect reports the end of a stream, if the node has no newer stream.
@@ -278,7 +296,8 @@ func keyResource(node string, k v1alpha1.NodeKey) *pb.Resource {
 
 // nodeReconciler removes keys that ended, and the FlowNode of a node that went away.
 // It keeps the FlowNode until the last storage key ends, because brokers still have
-// messages with its signature. Only the leader runs it.
+// messages with its signature. It can also remove the taint of a node that waited for
+// its agent. Only the leader runs it.
 type nodeReconciler struct {
 	*registry
 }
@@ -288,14 +307,20 @@ func (r *nodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.client.Get(ctx, req.NamespacedName, n); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	err := r.client.Get(ctx, req.NamespacedName, &corev1.Node{})
+	node := &corev1.Node{}
+	err := r.client.Get(ctx, req.NamespacedName, node)
 	if apierrors.IsNotFound(err) { // the cache can be older than the FlowNode
-		err = r.live.Get(ctx, req.NamespacedName, &corev1.Node{})
+		err = r.live.Get(ctx, req.NamespacedName, node)
 	}
 	if client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("reading the node %s: %w", req.Name, err)
 	}
 	gone := err != nil
+	if r.waitsForAgent(node) && enforcedSince(n, node) != nil && meta.IsStatusConditionTrue(n.Status.Conditions, v1alpha1.ConditionConnected) {
+		if err := r.removeTaint(ctx, node); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	now := time.Now()
 	old := n.DeepCopy()
@@ -321,6 +346,30 @@ func (r *nodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		}
 	}
 	return next, nil
+}
+
+func isAgentTaint(t corev1.Taint) bool { return t.Key == v1alpha1.TaintAgentNotReady }
+
+// waitsForAgent reports whether the controller must remove a taint of the node later.
+func (r *nodeReconciler) waitsForAgent(o client.Object) bool {
+	node, ok := o.(*corev1.Node)
+	return ok && r.opts.RemoveNodeTaint && slices.ContainsFunc(node.Spec.Taints, isAgentTaint)
+}
+
+// removeTaint does not write over a change of a different client. The event of that
+// change starts the next attempt.
+func (r *nodeReconciler) removeTaint(ctx context.Context, node *corev1.Node) error {
+	old := node.DeepCopy()
+	node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, isAgentTaint)
+	err := r.client.Patch(ctx, node, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("removing the taint of the node %s: %w", node.Name, err)
+	}
+	slog.InfoContext(ctx, "the node has enforcement, so the controller removed its taint", "node", node.Name, "taint", v1alpha1.TaintAgentNotReady)
+	return nil
 }
 
 func setCondition(conditions *[]metav1.Condition, generation int64, name string, ok bool, reason, message string) {

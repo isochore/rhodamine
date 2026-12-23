@@ -23,6 +23,10 @@ const (
 	AnnotationCompartments = "laminar.yukiku.me/compartments"
 )
 
+// TaintAgentNotReady is the key of the taint that the controller can remove from a
+// node after the start of the enforcement.
+const TaintAgentNotReady = "laminar.yukiku.me/agent-not-ready"
+
 var schemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,
 		&FlowLatticePolicy{}, &FlowLatticePolicyList{},

@@ -71,6 +71,12 @@ spec:
               agentVersion:
                 description: AgentVersion is the version of the agent.
                 type: string
+              bootID:
+                description: |-
+                  BootID identifies the boot of the machine in which the agent started. If it is
+                  different from the boot ID in the status of the Node, the node has no enforcement
+                  until the agent starts again.
+                type: string
               capabilities:
                 description: Capabilities are the results of the feature probes on
                   the node.
@@ -161,6 +167,13 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              enforcedSince:
+                description: |-
+                  EnforcedSince is the start of the enforcement in this boot. A restart or an upgrade
+                  of the agent does not change it. The labels of a container that started before this
+                  time are not complete.
+                format: date-time
+                type: string
               keys:
                 description: Keys are the public keys of the wire proxy.
                 items:
