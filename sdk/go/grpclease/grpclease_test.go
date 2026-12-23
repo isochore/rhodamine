@@ -80,7 +80,7 @@ func TestConcurrentCallsKeepTheirLeases(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			upstream := dial(t, serve(t, service{answer: func(ctx context.Context) error {
 				return fmt.Errorf("leases %q", metadata.ValueFromIncomingContext(ctx, lease.Header))
-			}}), grpc.WithUnaryInterceptor(grpclease.UnaryClientInterceptor), grpc.WithStreamInterceptor(grpclease.StreamClientInterceptor))
+			}}), grpc.WithChainUnaryInterceptor(grpclease.UnaryClientInterceptor), grpc.WithChainStreamInterceptor(grpclease.StreamClientInterceptor))
 
 			const calls = 64
 			var together sync.WaitGroup
@@ -93,7 +93,7 @@ func TestConcurrentCallsKeepTheirLeases(t *testing.T) {
 					ctx = metadata.AppendToOutgoingContext(ctx, lease.Header, "old")
 				}
 				return call(ctx, upstream)
-			}}, grpc.UnaryInterceptor(grpclease.UnaryServerInterceptor), grpc.StreamInterceptor(grpclease.StreamServerInterceptor)))
+			}}, grpc.ChainUnaryInterceptor(grpclease.UnaryServerInterceptor), grpc.ChainStreamInterceptor(grpclease.StreamServerInterceptor)))
 
 			var wg sync.WaitGroup
 			for i := range calls {

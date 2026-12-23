@@ -19,11 +19,14 @@ requests = ["requests>=2.32"]
 Repository = "https://github.com/isoyuki/laminar"
 
 [dependency-groups]
-dev = ["mypy>=1.18", "pytest>=8.4", "ruff>=0.14", "types-requests>=2.32"]
+dev = ["mypy>=1.18", "pytest>=8.4", "ruff>=0.14", "starlette>=0.48", "types-requests>=2.32"]
+
+[tool.pytest.ini_options]
+pythonpath = ["examples"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "examples"]
 
 [tool.ruff]
 line-length = 100

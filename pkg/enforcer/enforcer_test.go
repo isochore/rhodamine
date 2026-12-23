@@ -1,6 +1,7 @@
 package enforcer
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -394,11 +395,22 @@ func TestCheckHeaders(t *testing.T) {
 	}
 }
 
-// TestPolicyExamples has the examples of RFC section 6.
+// TestPolicyExamples has the examples of RFC section 6 and of the gateway guide.
 func TestPolicyExamples(t *testing.T) {
+	guide, err := os.ReadFile("../../docs/guides/gateways.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	const egress = "external-internet-egress"
 	trusted := lattice.Label{Secrecy: 64, Integrity: 128}
 	for _, language := range []string{"cedar", "rego"} {
+		example, err := os.ReadFile("testdata/" + language + "/gateway." + language)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(guide, example) {
+			t.Errorf("docs/guides/gateways.md has a different %s example", language)
+		}
 		_, client := newServer(t, func(s *Server) {
 			var err error
 			if s.Policies, err = NewPolicyDir(t.Context(), "testdata/"+language); err != nil {

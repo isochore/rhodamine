@@ -5,12 +5,14 @@ import threading
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import httpx
 import pytest
+import quote
 import requests
 
 from laminar_sdk import HEADER, ASGIMiddleware, WSGIMiddleware, current_lease
@@ -168,3 +170,19 @@ def test_clients_replace_the_lease_and_keep_it_in_a_redirect(upstream: str) -> N
     scope = {"type": "http", "headers": [(b"x-laminar-lease", b"new")]}
     asyncio.run(ASGIMiddleware(app)(scope, unused, unused))
     assert answers == ["new", "new"]
+
+
+def test_example_sends_the_lease(upstream: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(quote, "PRICES", upstream)
+
+    async def run() -> str:
+        transport = httpx.ASGITransport(quote.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://app") as client:
+            return (await client.get("/", headers=headers("a"))).text
+
+    assert asyncio.run(run()) == "a"
+
+
+def test_guide_has_the_example() -> None:
+    guide = Path(__file__).parents[3] / "docs/guides/context-leases.md"
+    assert Path(quote.__file__).read_text() in guide.read_text()

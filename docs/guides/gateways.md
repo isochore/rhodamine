@@ -1,0 +1,402 @@
+# Gateways
+
+A gateway check applies sink guards in front of a sink. The check verifies the signed envelope that the wire proxy of the source attached to the request. It then compares the label in the envelope with the bounds of the guard.
+
+The wire proxy of a governed pod also applies the guards of the pod, before a request leaves the pod. Add a gateway check in these conditions:
+
+* Clients that no policy governs also send requests to the sink.
+* A Cedar or Rego policy must make the decision.
+* The team that owns the sink does not control the policies of the clients.
+
+## Select a component
+
+Two components do the check in Envoy. The enforcer is an `ext_authz` gRPC service. The Envoy filter is a WebAssembly module that runs in the Envoy process.
+
+| | Enforcer | Envoy filter |
+| :--- | :--- | :--- |
+| Checks | Sink guards, then Cedar and Rego policies | Sink guards |
+| Network calls | One gRPC call for each request | None for a request. It reads its configuration from the enforcer every 5 seconds. |
+| Configuration | For each route | For each filter in a filter chain |
+| Body of an MCP request | Needs `with_request_body` in Envoy | The filter reads the body |
+| Label for the upstream | Optional `x-laminar-label-*` headers | None |
+| If the enforcer stops | Envoy denies each request, if `failure_mode_allow` is not set | The last configuration stays active |
+
+Use the enforcer if you need custom policies, or if the routes of one listener need different guards. Use the filter if a gRPC call for each request takes too much time. The filter also needs an enforcer, because the enforcer gives it the public keys and the guards.
+
+## Order of the checks
+
+1. Envoy sends the request headers, and the body if the configuration requires it.
+2. The component verifies the envelope: the signature of the node, the time, the method, the authority, the path, and the nonce. The [mode](#modes-of-a-route) of the route can change this step.
+3. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests.
+4. The enforcer evaluates its Cedar and Rego policies, if it has a policy directory.
+5. The component removes all `x-laminar-*` headers, and Envoy sends the request to the upstream.
+
+| Status | Condition |
+| :--- | :--- |
+| 403 | The envelope is absent or not valid, a guard or a policy denies the request, or the route names a guard that does not exist |
+| 428 | A guard with `onViolation: RedirectToDeclassifier` denies the request. The header `x-laminar-declassifier-uri` has the URL of the declassifier, or the Kubernetes API path of the `DeclassifierBinding` if the binding has no endpoint. |
+| 503 | The component has no configuration yet |
+
+The body of the response has the reason. If one guard denies a request and a different guard permits declassification, the status is 403. A guard of a policy with `enforcementMode: Audit` only counts and logs the violation.
+
+An application must not trust the address in `x-laminar-declassifier-uri` more than the rest of the response, because each upstream can send this header. The guards of the pod also check each request that the application sends to that address.
+
+## Modes of a route
+
+| Mode | Envelope | Use for |
+| :--- | :--- | :--- |
+| `internal` (default) | Necessary. A request without an envelope is denied. | Routes that only governed pods use |
+| `optional` | Verified if the request has one. Otherwise the request gets the external label. | Routes that governed pods and other pods use |
+| `ingress` | Ignored. Each request gets the external label. | Traffic from outside the cluster |
+
+The enforcer denies a request on a route with an unknown mode. The filter rejects the configuration.
+
+The external label of a gateway has secrecy 0, integrity 0, and no compartments. The flags `-external-secrecy-tier` and `-external-integrity-tier` of the enforcer change the tiers for all routes. The field `defaultExternalLabel` of a policy has no effect at a gateway.
+
+> [!WARNING]
+> In the modes `optional` and `ingress`, a governed pod can get the external label. The mode `ingress` ignores its envelope. In the mode `optional`, an application that starts TLS to the gateway has no envelope, and its request looks the same as one from a pod without a policy. Put a sink guard on the Service of the gateway in the policy of each governed pod. The wire proxy and the kernel then stop the data at its source.
+
+## Write the guard
+
+A route refers to a guard as `<namespace>/<policy>/<guard>`. This policy has the guard `prod/ledger/changes`:
+
+```yaml
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: ledger
+  namespace: prod
+spec:
+  workloadSelector:
+    matchLabels:
+      app: agent
+  sinkGuards:
+    - name: changes
+      target:
+        kubernetesService:
+          name: gateway
+        httpMethods: [POST, PUT, PATCH, DELETE]
+      bounds:
+        maxSecrecyTier: 64
+        minIntegrityTier: 128
+```
+
+At the source, the guard applies to the pods that the policy selects, and to the addresses in `target`. At the gateway, only `httpMethods`, `mcpTools`, `bounds`, `onViolation`, and the enforcement mode apply. The gateway does not compare the address of the upstream with `target`, and it applies the guard to all clients of the route. The policy does not need to select a pod.
+
+The gateway cannot find a guard, and thus denies the request, in these conditions:
+
+* The policy or the guard does not exist, or it has a different name.
+* A Service or an MCP server in `target` does not exist, so the guard has no address.
+* A policy in the same namespace is not valid. The controller omits each set of policies that contains it. The `Accepted` condition of the policy reports the error.
+
+A route that names no guard has only the check of the envelope and the policies of the enforcer.
+
+## Configure the enforcer
+
+The enforcer needs a connection to the controller. The defaults of its flags agree with an installation in the namespace `laminar-system`. The controller accepts the token of the ServiceAccount `enforcer` in its own namespace, with the audience `laminar-controller`. The [command reference](../reference/cli.md) has all flags.
+
+```sh
+enforcer -tls-cert-file /etc/enforcer/tls/tls.crt -tls-key-file /etc/enforcer/tls/tls.key
+```
+
+The port 9191 has the `ext_authz` service. The port 9467 has `/metrics`, `/healthz`, and `/readyz`. `/readyz` gives 503 until the enforcer receives its first configuration.
+
+### TLS
+
+With `-tls-cert-file` and `-tls-key-file`, the `ext_authz` server and the bundle server accept only TLS 1.3. The enforcer reads the files for each handshake, so a new certificate needs no restart. Envoy uses TLS 1.2 as its default maximum for upstream connections. Set `tls_maximum_protocol_version`, as in the example.
+
+Without these flags, the servers use plain text. This is safe only in a service mesh that has mutual TLS between Envoy and the enforcer. An attacker on the network path can otherwise change a denial into a permission.
+
+The enforcer does not authenticate the clients of the `ext_authz` service. A client that can connect to the port 9191 can use a copied envelope there, and the gateway then rejects the original as a replay. Use a NetworkPolicy that permits only the gateway.
+
+### Envoy
+
+This configuration sends each request of the listener to the enforcer:
+
+```yaml
+static_resources:
+  listeners:
+    - name: ledger
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 8080}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ledger
+                route_config:
+                  virtual_hosts:
+                    - name: ledger
+                      domains: ["*"]
+                      routes:
+                        - match: {prefix: /}
+                          route: {cluster: ledger}
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              check_settings:
+                                context_extensions:
+                                  laminar.route: ledger
+                                  laminar.sink: prod/ledger/changes
+                                  laminar.mode: internal
+                http_filters:
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      transport_api_version: V3
+                      grpc_service:
+                        envoy_grpc: {cluster_name: enforcer}
+                        timeout: 2s
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: ledger
+      type: STRICT_DNS
+      load_assignment:
+        cluster_name: ledger
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: ledger.prod.svc, port_value: 8080}
+    - name: enforcer
+      type: STRICT_DNS
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: enforcer.laminar-system.svc
+          common_tls_context:
+            tls_params:
+              tls_maximum_protocol_version: TLSv1_3
+            validation_context:
+              trusted_ca: {filename: /etc/envoy/enforcer-ca.crt}
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: {exact: enforcer.laminar-system.svc}
+      load_assignment:
+        cluster_name: enforcer
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: enforcer.laminar-system.svc, port_value: 9191}
+```
+
+| Context extension | Value |
+| :--- | :--- |
+| `laminar.sink` | The names of the guards, with a comma between them. All guards apply. |
+| `laminar.route` | The name of the route for Cedar and Rego. It is necessary if the enforcer has a policy directory. |
+| `laminar.mode` | `internal`, `optional`, or `ingress` |
+
+Obey these rules for the Envoy configuration:
+
+* Do not set `failure_mode_allow: true`. Envoy then permits each request while the enforcer does not answer.
+* Do not remove the `x-laminar-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
+* Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change if a client sends a path or an authority that is not in the normal form.
+* Do not put a second gateway check behind the first. The first check removes the envelope.
+
+> [!NOTE]
+> The tests of this repository use the static configuration of Envoy 1.40.2. They do not use Envoy Gateway or Istio. Those products can configure the same Envoy filters, but this guide has no configuration for them, because no test verifies one.
+
+### Send the label to the upstream
+
+With `-forward-label`, the enforcer adds these headers to a permitted request. A header without a value is absent.
+
+| Header | Value |
+| :--- | :--- |
+| `x-laminar-label-secrecy` | 0 to 255 |
+| `x-laminar-label-integrity` | 0 to 255 |
+| `x-laminar-label-compartments` | The names of the compartments, with a comma between them |
+| `x-laminar-label-workload` | The SPIFFE ID of the source |
+| `x-laminar-label-declassified` | `true` or `false` |
+
+The enforcer removes headers with these names that the client sent. The upstream can trust them only if it accepts connections from the gateway alone.
+
+## Write a Cedar or Rego policy
+
+Set `-policy-dir` to a directory with `.cedar` files, `.rego` files, or both, for example a mounted ConfigMap. Each request must pass the sink guards and then the policies. If the directory has both languages, both must permit the request.
+
+These two examples have the same function. They deny a change when the integrity is low, and they deny external egress after the source reads customer data. The tests of the enforcer run both.
+
+```cedar
+permit (principal, action, resource);
+
+// Block changes when integrity is low. GET and HEAD stay available.
+forbid (
+    principal,
+    action in [Action::"http:POST", Action::"http:PUT", Action::"http:PATCH", Action::"http:DELETE"],
+    resource
+)
+when { context.laminar.integrity_tier < 128 };
+
+// Block external egress after the workload reads customer data.
+forbid (
+    principal,
+    action,
+    resource in GatewayRoute::"external-internet-egress"
+)
+when {
+    context.laminar.secrecy_tier > 64 ||
+    context.laminar.compartments.contains("CustomerPII")
+};
+```
+
+```rego
+package laminar
+
+default allow := false
+
+allow if not forbidden
+
+# Block changes when integrity is low. GET and HEAD stay available.
+forbidden if {
+	input.action in {"http:POST", "http:PUT", "http:PATCH", "http:DELETE"}
+	input.context.laminar.integrity_tier < 128
+}
+
+# Block external egress after the workload reads customer data.
+forbidden if {
+	input.resource == "external-internet-egress"
+	input.context.laminar.secrecy_tier > 64
+}
+
+forbidden if {
+	input.resource == "external-internet-egress"
+	"CustomerPII" in input.context.laminar.compartments
+}
+```
+
+| Value | Cedar | Rego |
+| :--- | :--- | :--- |
+| SPIFFE ID of the source | `principal == Workload::"<id>"` | `input.principal` |
+| Method | `action == Action::"http:POST"` | `input.action == "http:POST"` |
+| `laminar.route` | `resource == GatewayRoute::"<name>"` | `input.resource` |
+| Secrecy and integrity | `context.laminar.secrecy_tier`, `context.laminar.integrity_tier` | `input.context.laminar.secrecy_tier`, `input.context.laminar.integrity_tier` |
+| Names of the compartments | `context.laminar.compartments` | `input.context.laminar.compartments` |
+| Result of a declassifier | `context.laminar.declassified` | `input.context.laminar.declassified` |
+
+The Cedar principal is empty for a request without an envelope. The enforcer gives no entity hierarchy to Cedar, so `in` finds only an equal entity. The Rego rule is `data.laminar.allow`, in Rego v1 syntax.
+
+Cedar and Rego deny a request that no rule permits. An error in the evaluation of a policy also denies the request.
+
+The enforcer reads the directory every 5 seconds. If a new file is not valid, the last valid policies stay active, `enforcer_policies_valid` becomes 0, and the log has the error. At the start, an empty directory or a policy that is not valid stops the enforcer.
+
+## Check MCP tools
+
+A guard with `mcpTools` needs the body of the request. For the enforcer, add this field to the `ExtAuthz` configuration:
+
+```yaml
+with_request_body:
+  max_request_bytes: 65536
+  allow_partial_message: true
+```
+
+Set `max_request_bytes` to more than the largest correct MCP request. The wire proxy adds an envelope of about 300 bytes to the `_meta` field of each MCP call. If the body is larger, Envoy sends a part of it. The enforcer then cannot know the tool, and each guard with `mcpTools` applies. With `allow_partial_message: false`, Envoy itself answers 413.
+
+The guards also apply if the component cannot read the body as one JSON-RPC message or a batch.
+
+Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` counts as a request without a body, because an MCP client opens an event stream with it. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
+
+The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. The upstream can receive the headers of a request that the filter then denies, but it does not receive a byte of the body.
+
+## Configure the Envoy filter
+
+Build the module:
+
+```sh
+cargo build --release --package envoy-filter --target wasm32-wasip1
+```
+
+Start the enforcer with `-bundle-token-file`. The enforcer then serves the configuration of the filter on the port 9192. The file has a bearer token that you make. Put the same token in the environment variable `ENFORCER_TOKEN` of Envoy.
+
+Replace the filter `envoy.filters.http.ext_authz` with this one:
+
+```yaml
+name: laminar
+typed_config:
+  "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+  config:
+    configuration:
+      "@type": type.googleapis.com/google.protobuf.StringValue
+      value: |
+        {"cluster": "bundle", "mode": "internal", "sinks": ["prod/ledger/changes"]}
+    vm_config:
+      runtime: envoy.wasm.runtime.v8
+      code:
+        local: {filename: /etc/envoy/envoy_filter.wasm}
+      environment_variables:
+        host_env_keys: [ENFORCER_TOKEN]
+```
+
+The cluster `bundle` is the same as the cluster `enforcer` in the example, but with the port 9192 and without `typed_extension_protocol_options`.
+
+| Field | Value |
+| :--- | :--- |
+| `cluster` | The Envoy cluster of the bundle server. Necessary. |
+| `sinks` | A list with the names of the guards |
+| `mode` | `internal` (default), `optional`, or `ingress` |
+| `external_label` | `secrecy_tier` and `integrity_tier` for the modes `optional` and `ingress`. The default is 0 for both. |
+
+The filter rejects a configuration with an unknown field or without a token. With a static configuration, Envoy then does not start. The filter reads the token one time, so a new token needs a restart of Envoy. Until the restart, the enforcer answers 401, and the last configuration stays active.
+
+The filter has no configuration for a route. Use a different listener or filter chain for routes that need different guards.
+
+## Replay protection
+
+An envelope is valid for 5 seconds before and after the time in its signature. A component accepts each envelope one time and keeps its nonce for 10 to 20 seconds.
+
+| | Scope of the cache | Capacity |
+| :--- | :--- | :--- |
+| Enforcer | One enforcer process | 1,048,576 envelopes (`-max-nonces`), for about 52,000 requests per second |
+| Envoy filter | One Envoy process, with all its workers | 262,144 envelopes, for about 13,000 requests per second |
+
+A component with a full cache denies each new envelope with the reason `replay_cache_full`.
+
+The replicas do not share their caches. A person who copies an envelope can thus use it one time at each replica that has not received it, until it becomes too old. The copy is valid only for the same method, authority, and path. It is valid for a different body, because the envelope does not contain a hash of the body. To prevent a copy, use TLS between the client and the gateway, with the TLS mode `Originate` or `Intercept` in the policy of the client. The listener of the gateway then needs a certificate, which the example does not show.
+
+## Behavior during a failure
+
+| Failure | Enforcer | Envoy filter |
+| :--- | :--- | :--- |
+| No first configuration | 503 | 503 |
+| The enforcer does not answer | Envoy answers 403 | The last configuration stays active |
+| No connection to the controller | The last configuration stays active | The last configuration stays active |
+| The replay cache is full | 403 | 403 |
+| The clock differs by more than 5 seconds | 403 | 403 |
+
+While the last configuration stays active, a change of a policy has no effect. The component also does not learn new node keys, so it denies the envelopes of a new node, and of each node after its next key change.
+
+Monitor these metrics:
+
+* `enforcer_controller_connected` is 0 if the enforcer has no stream to the controller.
+* `enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack.
+* `enforcer_guard_violations_total` has the name of the guard and the mode `audit` or `enforce`.
+* `sink_filter.bundle_error` in the statistics of Envoy counts each unsuccessful read of the bundle.
+
+The [metrics reference](../reference/metrics.md) has all metrics.
+
+## Protect the path to the sink
+
+A gateway check protects only the requests that pass through the gateway. A client that connects directly to the sink skips the envelope, the guards, and the policies.
+
+* Permit connections to the sink only from the gateway. Use a NetworkPolicy, or mutual TLS with the identity of the gateway.
+* Put a guard on the Service of the sink in the policy of each governed pod. The kernel and the wire proxy of the pod apply this guard on the direct path too.
+* If the upstream reads the `x-laminar-label-*` headers, a direct client can send false ones. Do not enable `-forward-label` before the first rule is in effect.
+
+A person who can change the Envoy configuration, the policies in the cluster, or the policy directory of the enforcer can remove a check. Limit this access with RBAC.
+
+## Related documents
+
+* [Policies](../concepts/policies.md)
+* [Context leases](context-leases.md)
+* [Declassification](declassification.md)
+* [TLS interception](tls-interception.md)
+* [Security](../operations/security.md)

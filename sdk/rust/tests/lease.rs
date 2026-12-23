@@ -13,6 +13,10 @@ use tokio::net::TcpListener;
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 
+#[expect(dead_code, reason = "a test does not call main")]
+#[path = "../examples/quote.rs"]
+mod quote;
+
 const REQUESTS: usize = 64;
 
 async fn serve(app: Router) -> String {
@@ -98,4 +102,18 @@ async fn a_request_without_a_lease_does_not_change() {
             .headers()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn example_sends_the_lease() {
+    let prices = serve(Router::new().fallback(echo)).await;
+    let server = serve(quote::app(prices.parse().unwrap())).await;
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    assert_eq!(get(&client, &server, "a").await, "a");
+}
+
+#[test]
+fn guide_has_the_example() {
+    let guide = include_str!("../../../docs/guides/context-leases.md");
+    assert!(guide.contains(include_str!("../examples/quote.rs")));
 }
