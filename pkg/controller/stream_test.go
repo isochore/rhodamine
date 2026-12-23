@@ -1,0 +1,601 @@
+package controller
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/api/v1alpha1"
+)
+
+func egressPolicy(namespace, name, app string, change func(*v1alpha1.FlowLatticePolicy)) *v1alpha1.FlowLatticePolicy {
+	p := &v1alpha1.FlowLatticePolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: v1alpha1.FlowLatticePolicySpec{
+			WorkloadSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": app}},
+			SinkGuards: []v1alpha1.SinkGuard{{
+				Name:   "egress",
+				Target: v1alpha1.Destination{CIDRBlocks: []v1alpha1.CIDR{"0.0.0.0/0"}},
+				Bounds: v1alpha1.LatticeBounds{MaxSecrecyTier: 64},
+			}},
+		},
+	}
+	if change != nil {
+		change(p)
+	}
+	return p
+}
+
+func annotated(secrecy, compartments string) map[string]string {
+	return map[string]string{v1alpha1.AnnotationSecrecy: secrecy, v1alpha1.AnnotationCompartments: compartments}
+}
+
+// condition returns an error if an object does not have a condition for its
+// generation.
+func condition(o client.Object, conditions []metav1.Condition, name string, want metav1.ConditionStatus, reason string) error {
+	c := meta.FindStatusCondition(conditions, name)
+	if c == nil || c.Status != want || c.Reason != reason || c.ObservedGeneration != o.GetGeneration() {
+		return fmt.Errorf("condition %s of %s = %+v, want %s with the reason %s", name, o.GetName(), c, want, reason)
+	}
+	return nil
+}
+
+func get(ctx context.Context, o client.Object) error {
+	return cluster.client.Get(ctx, client.ObjectKeyFromObject(o), o)
+}
+
+func TestStream(t *testing.T) {
+	ctx := t.Context()
+	createNode(t, "stream-1")
+	createNode(t, "stream-2")
+	ns := createNamespace(t, "stream")
+
+	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "env", Annotations: annotated("128", "PII")}})
+	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "file", Annotations: annotated("192", "Card")}})
+	pvc := create(t, &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data", Annotations: annotated("255", "")},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		},
+	})
+	service := create(t, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "db"},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 5432, Protocol: corev1.ProtocolTCP}}},
+	})
+	port := int32(15432)
+	create(t, &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: ns, Name: "db-1", Labels: map[string]string{discoveryv1.LabelServiceName: "db"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{{Name: new(""), Port: &port, Protocol: new(corev1.ProtocolTCP)}},
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.1.2.1"}}},
+	})
+	p := create(t, egressPolicy(ns, "db-client", "client", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.Sources = []v1alpha1.Source{{
+			Name: "db", Match: v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "db"}},
+			ApplyLabel: v1alpha1.LatticeLabel{SecrecyTier: 192, IntegrityTier: 128, Compartments: []v1alpha1.CompartmentName{"PII"}},
+		}}
+	}))
+	create(t, egressPolicy(ns, "db-server", "db", nil))
+
+	workload := createPod(t, ns, "client", "stream-1", "10.1.1.1", func(p *corev1.Pod) {
+		p.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "image", EnvFrom: []corev1.EnvFromSource{
+			{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "env"}}},
+		}}}
+		p.Spec.Volumes = []corev1.Volume{
+			{Name: "secret", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "file"}}},
+			{Name: "claim", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}},
+		}
+	})
+	createPod(t, ns, "db", "stream-2", "10.1.2.1", nil)
+	ungoverned := createPod(t, ns, "other", "stream-1", "10.1.1.2", nil)
+
+	first := startAgent(t, 0, "stream-1")
+	second := startAgent(t, 1, "stream-2")
+
+	podOf := func(resources map[string]*pb.Resource, uid types.UID) *pb.Pod {
+		return resources["pod/"+string(uid)].GetPod()
+	}
+	first.check(t, func(resources map[string]*pb.Resource) error {
+		pod := podOf(resources, workload.UID)
+		set := resources[pod.GetPolicySet()].GetPolicySet()
+		if set == nil || !slices.Equal(set.Policies, []string{"stream/db-client"}) {
+			return fmt.Errorf("policy set of the pod = %v, want stream/db-client", set)
+		}
+		// The claim is not bound, so its label applies from the start.
+		if pod.Initial.Secrecy != 255 || pod.Initial.Compartments != 1 {
+			return fmt.Errorf("initial label = %v, want secrecy 255 and compartments 1", pod.Initial)
+		}
+		if v := pod.Volumes["secret"]; len(pod.Volumes) != 1 || v.GetSecrecy() != 192 || v.GetCompartments() != 2 {
+			return fmt.Errorf("volumes = %v, want secret with secrecy 192 and compartments 2", pod.Volumes)
+		}
+		if other := podOf(resources, ungoverned.UID); other == nil || other.PolicySet != "" {
+			return fmt.Errorf("pod without a policy = %v, want an empty policy set", other)
+		}
+		if got := resources["peer/10.1.2.1"].GetPeer(); got.GetNode() != "stream-2" {
+			return fmt.Errorf("peer = %v, want the node stream-2", got)
+		}
+		if resources["peer/10.1.1.2"] != nil {
+			return errors.New("a pod without a policy is a peer")
+		}
+		governed := resources["service/stream/db"].GetService()
+		if governed == nil || !slices.Equal(governed.ClusterIps, []string{service.Spec.ClusterIP}) || len(governed.Ports) != 1 ||
+			governed.Ports[0].Port != 5432 || len(governed.Ports[0].Endpoints) != 1 || governed.Ports[0].Endpoints[0].Port != 15432 {
+			return fmt.Errorf("service = %v, want port 5432 of %s to 10.1.2.1:15432", governed, service.Spec.ClusterIP)
+		}
+		def := resources["namespace/stream"].GetNamespaceDefault()
+		if set := resources[def.GetPolicySet()].GetPolicySet(); len(set.GetPolicies()) != 2 || def.Initial.Secrecy != 255 || def.Initial.Compartments != 3 {
+			return fmt.Errorf("namespace default = %v with %v, want both policies and the join of all labels", def, set.GetPolicies())
+		}
+		if resources["settings"].GetSettings().GetTrustDomain() != "example.org" || resources["dictionary"].GetDictionary().GetBits()["PII"] != 0 {
+			return errors.New("the settings or the dictionary are not correct")
+		}
+		if len(names(resources, "geneve/")) == 0 {
+			return errors.New("a node with Geneve has no key")
+		}
+		return nil
+	})
+	second.check(t, func(resources map[string]*pb.Resource) error {
+		if podOf(resources, workload.UID) != nil {
+			return errors.New("a node received the pod of a different node")
+		}
+		for _, name := range names(resources, "policyset/") {
+			if policies := resources[name].GetPolicySet().Policies; slices.Equal(policies, []string{"stream/db-client"}) {
+				return errors.New("a node received a policy set that it does not need")
+			}
+		}
+		return nil
+	})
+
+	// When the claim is bound, the key of its label is the name of the PersistentVolume.
+	pvc.Spec.VolumeName = "pv-1"
+	if err := cluster.client.Update(ctx, pvc); err != nil {
+		t.Fatal(err)
+	}
+	first.check(t, func(resources map[string]*pb.Resource) error {
+		pod := podOf(resources, workload.UID)
+		if pod.Initial.Secrecy != 128 || pod.Volumes["pv-1"].GetSecrecy() != 255 {
+			return fmt.Errorf("initial = %v, volumes = %v, want secrecy 128 and the volume pv-1", pod.Initial, pod.Volumes)
+		}
+		return nil
+	})
+
+	eventually(t, func() error {
+		if err := get(ctx, p); err != nil {
+			return err
+		}
+		if p.Status.SelectedPods != 1 {
+			return fmt.Errorf("selectedPods = %d, want 1", p.Status.SelectedPods)
+		}
+		return errors.Join(
+			condition(p, p.Status.Conditions, v1alpha1.ConditionAccepted, metav1.ConditionTrue, "Accepted"),
+			condition(p, p.Status.Conditions, v1alpha1.ConditionResolvedRefs, metav1.ConditionTrue, "ResolvedRefs"),
+		)
+	})
+
+	if err := cluster.client.Delete(ctx, workload, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	first.check(t, func(resources map[string]*pb.Resource) error {
+		if podOf(resources, workload.UID) != nil || resources["peer/10.1.1.1"] != nil {
+			return errors.New("the resources of a deleted pod are still there")
+		}
+		return nil
+	})
+}
+
+func TestGateway(t *testing.T) {
+	createNode(t, "gateway-1")
+	ns := createNamespace(t, "gateway")
+	create(t, egressPolicy(ns, "p", "app", nil))
+	createPod(t, ns, "app", "gateway-1", "10.2.1.1", nil)
+	pod := createPod(t, systemNamespace, "enforcer-1", "gateway-1", "10.2.1.2", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "enforcer" })
+	r := start(t, 1, token(t, "enforcer", TokenAudience, pod), pb.Hello_ROLE_GATEWAY)
+	r.check(t, func(resources map[string]*pb.Resource) error {
+		for name := range resources {
+			kind, _, _ := strings.Cut(name, "/")
+			if !slices.Contains([]string{"dictionary", "key", "policyset", "binding"}, kind) {
+				return fmt.Errorf("a gateway received %s", name)
+			}
+		}
+		for _, name := range names(resources, "policyset/") {
+			if slices.Equal(resources[name].GetPolicySet().Policies, []string{"gateway/p"}) {
+				return nil
+			}
+		}
+		return errors.New("the policy set gateway/p is absent")
+	})
+
+	key := &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: []*pb.PublicKey{newKey(t, pb.Usage_USAGE_LIVE, 1)}}}}
+	if err := r.stream.Send(key); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if status.Code(r.err) != codes.PermissionDenied {
+			return fmt.Errorf("error of a gateway that publishes a key = %w, want PermissionDenied", r.err)
+		}
+		return nil
+	})
+}
+
+func TestAuthentication(t *testing.T) {
+	createNode(t, "auth-1")
+	agent := createPod(t, systemNamespace, "agent-auth", "auth-1", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
+	other := createPod(t, systemNamespace, "other-auth", "auth-1", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "other" })
+	deleted := createPod(t, systemNamespace, "agent-deleted", "auth-1", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
+	deletedToken := token(t, "agent", TokenAudience, deleted)
+	if err := cluster.client.Delete(t.Context(), deleted, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	unscheduled := createPod(t, systemNamespace, "agent-unscheduled", "", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
+	valid := token(t, "agent", TokenAudience, agent)
+	keys := func(k *pb.PublicKey) *pb.NodeReport {
+		return &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: []*pb.PublicKey{k}}}}
+	}
+	foreign := newKey(t, pb.Usage_USAGE_LIVE, 1)
+	foreign.Node = "auth-2"
+	short := newKey(t, pb.Usage_USAGE_LIVE, 1)
+	short.Key = short.Key[:31]
+
+	tests := []struct {
+		name     string
+		token    string
+		messages []*pb.NodeReport
+		want     codes.Code
+	}{
+		{"no_token", "", nil, codes.Unauthenticated},
+		{"not_a_token", "abc", nil, codes.Unauthenticated},
+		{"other_audience", token(t, "agent", "https://kubernetes.default.svc", agent), nil, codes.Unauthenticated},
+		{"not_bound_to_pod", token(t, "agent", TokenAudience, nil), nil, codes.Unauthenticated},
+		{"deleted_pod", deletedToken, nil, codes.Unauthenticated},
+		{"pod_without_node", token(t, "agent", TokenAudience, unscheduled), nil, codes.Unauthenticated},
+		{"other_service_account", token(t, "other", TokenAudience, other), nil, codes.PermissionDenied},
+		{"gateway_role_for_agent", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_GATEWAY)}, codes.PermissionDenied},
+		{"no_hello", valid, []*pb.NodeReport{keys(newKey(t, pb.Usage_USAGE_LIVE, 1))}, codes.InvalidArgument},
+		{"key_of_other_node", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(foreign)}, codes.PermissionDenied},
+		{"short_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(short)}, codes.InvalidArgument},
+		{"response_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(newKey(t, pb.Usage_USAGE_RESPONSE, 1))}, codes.InvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			stream := dial(ctx, t, 0, tt.token)
+			for _, m := range tt.messages {
+				if err := stream.Send(m); err != nil {
+					break // Recv returns the status
+				}
+			}
+			var err error
+			for err == nil {
+				_, err = stream.Recv()
+			}
+			if got := status.Code(err); got != tt.want {
+				t.Errorf("status = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func newKey(t *testing.T, usage pb.Usage, epoch uint32) *pb.PublicKey {
+	t.Helper()
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &pb.PublicKey{Usage: usage, Epoch: epoch, Key: public}
+}
+
+func (r *receiver) publish(t *testing.T, keys ...*pb.PublicKey) {
+	t.Helper()
+	if err := r.stream.Send(&pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: keys}}}); err != nil {
+		t.Fatalf("sending keys: %v", err)
+	}
+}
+
+func TestKeys(t *testing.T) {
+	ctx := t.Context()
+	node := createNode(t, "keys-1")
+	createNode(t, "keys-2")
+	first, second := startAgent(t, 0, "keys-1"), startAgent(t, 1, "keys-2")
+	flowNode := &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "keys-1"}}
+	t.Cleanup(func() {
+		if err := client.IgnoreNotFound(cluster.client.Delete(context.Background(), flowNode)); err != nil {
+			t.Error(err)
+		}
+	})
+
+	live, stored := newKey(t, pb.Usage_USAGE_LIVE, 1), newKey(t, pb.Usage_USAGE_STORED, 1)
+	first.publish(t, live, stored)
+	// The stream of the other node is on the other replica.
+	second.check(t, func(resources map[string]*pb.Resource) error {
+		got := resources["key/keys-1/live/1"].GetPublicKey()
+		if got.GetNode() != "keys-1" || string(got.GetKey()) != string(live.Key) {
+			return fmt.Errorf("live key = %v, want the key of keys-1", got)
+		}
+		return validFor(got, 23*time.Hour, 25*time.Hour)
+	})
+
+	first.publish(t, newKey(t, pb.Usage_USAGE_LIVE, 2))
+	second.check(t, func(resources map[string]*pb.Resource) error {
+		if resources["key/keys-1/live/2"] == nil {
+			return errors.New("the new live key is absent")
+		}
+		return errors.Join(
+			validFor(resources["key/keys-1/live/1"].GetPublicKey(), 9*time.Minute, 11*time.Minute),
+			validFor(resources["key/keys-1/stored/1"].GetPublicKey(), 7*24*time.Hour, 9*24*time.Hour),
+		)
+	})
+
+	if err := get(ctx, flowNode); err != nil {
+		t.Fatal(err)
+	}
+	if c := flowNode.Status.Capabilities; c == nil || c.Hooks != v1alpha1.HooksFmodRet || c.Kernel != "6.8.0" || !c.Geneve {
+		t.Errorf("capabilities = %+v, want those of the hello message", c)
+	}
+	if err := condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionTrue, "StreamOpen"); err != nil {
+		t.Error(err)
+	}
+
+	// A node cannot take the key of a different node.
+	second.publish(t, &pb.PublicKey{Usage: pb.Usage_USAGE_LIVE, Epoch: 1, Key: live.Key})
+	eventually(t, func() error {
+		second.mu.Lock()
+		defer second.mu.Unlock()
+		if status.Code(second.err) != codes.PermissionDenied {
+			return fmt.Errorf("error = %w, want PermissionDenied", second.err)
+		}
+		return nil
+	})
+
+	// The storage key stays after the node, because brokers have its messages.
+	if err := cluster.client.Delete(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		if err := get(ctx, flowNode); err != nil {
+			return err
+		}
+		for _, k := range flowNode.Status.Keys {
+			if !k.Retired {
+				return fmt.Errorf("the key %s %d is not retired", k.Usage, k.Epoch)
+			}
+		}
+		return condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionFalse, "NodeDeleted")
+	})
+	for i := range flowNode.Status.Keys {
+		flowNode.Status.Keys[i].NotAfter = metav1.NewTime(time.Now().Add(-time.Second))
+	}
+	if err := cluster.client.Status().Update(ctx, flowNode); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		if err := get(ctx, flowNode); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading the FlowNode after its last key ended: %w, want NotFound", err)
+		}
+		return nil
+	})
+}
+
+func validFor(k *pb.PublicKey, low, high time.Duration) error {
+	if left := time.Until(time.UnixMilli(k.GetNotAfterUnixMs())); left < low || left > high {
+		return fmt.Errorf("the key %v %d is valid for %v, want %v to %v", k.GetUsage(), k.GetEpoch(), left, low, high)
+	}
+	return nil
+}
+
+func TestDictionaryEpoch(t *testing.T) {
+	ctx := t.Context()
+	createNode(t, "epoch-1")
+	r := startAgent(t, 0, "epoch-1")
+	d := &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DictionaryName}}
+	eventually(t, func() error { // the leader stores the first epoch
+		if err := get(ctx, d); err != nil {
+			return err
+		}
+		if d.Status.Current == nil || d.Status.Current.Epoch != d.Spec.Epoch {
+			return fmt.Errorf("current epoch = %v, want %d", d.Status.Current, d.Spec.Epoch)
+		}
+		return nil
+	})
+	for i, bit := range []int32{40, 41} {
+		eventually(t, func() error {
+			if err := get(ctx, d); err != nil {
+				return err
+			}
+			d.Spec.Epoch = int32(i) + 2
+			d.Spec.Compartments[2].BitIndex = bit
+			return cluster.client.Update(ctx, d)
+		})
+		want := &pb.Dictionary{Epoch: uint32(i) + 2, PreviousEpoch: uint32(i) + 1}
+		r.check(t, func(resources map[string]*pb.Resource) error {
+			got := resources["dictionary"].GetDictionary()
+			previous := uint32(2)
+			if i > 0 {
+				previous = 40
+			}
+			if got.Epoch != want.Epoch || got.PreviousEpoch != want.PreviousEpoch || got.Bits["Moved"] != uint32(bit) || got.PreviousBits["Moved"] != previous {
+				return fmt.Errorf("dictionary = %v, want epoch %d with the bit %d, and epoch %d with the bit %d", got, want.Epoch, bit, want.PreviousEpoch, previous)
+			}
+			return nil
+		})
+	}
+}
+
+func TestGrant(t *testing.T) {
+	ctx := t.Context()
+	createNode(t, "grant-1")
+	granted, denied := createNamespace(t, "granted"), createNamespace(t, "denied")
+	newBinding := func(namespace, name string) *v1alpha1.DeclassifierBinding {
+		return create(t, &v1alpha1.DeclassifierBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Spec: v1alpha1.DeclassifierBindingSpec{
+				WorkloadSelector: v1alpha1.DeclassifierSelector{
+					ServiceAccountName:   "declassifier",
+					RequiredImageDigests: []v1alpha1.ImageDigest{v1alpha1.ImageDigest("sha256:" + strings.Repeat("a", 64))},
+				},
+				Endpoint:            &v1alpha1.DeclassifierEndpoint{ServiceName: "validator", Port: 8080, Path: "/v1"},
+				PermittedTransforms: v1alpha1.Transform{MaxIntegrityUpgradeTo: 255, MinSecrecyFloor: 0, RemovableCompartments: []v1alpha1.CompartmentName{"PII", "Card"}},
+			},
+		})
+	}
+	redirect := func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.SinkGuards[0].OnViolation = v1alpha1.ViolationResponse{Action: v1alpha1.RedirectToDeclassifier, DeclassifierBindingRef: "b"}
+	}
+	limited, second, without := newBinding(granted, "b"), newBinding(granted, "c"), newBinding(denied, "b")
+	create(t, egressPolicy(granted, "p", "app", redirect))
+	unresolved := create(t, egressPolicy(denied, "p", "app", redirect))
+	pod := createPod(t, granted, "declassifier", "grant-1", "10.3.1.1", func(p *corev1.Pod) {
+		p.Spec.ServiceAccountName = "declassifier"
+		p.Spec.Containers[0].Args = []string{"--mode"}
+	})
+	r := startAgent(t, 1, "grant-1")
+	r.check(t, func(resources map[string]*pb.Resource) error {
+		b := resources["binding/granted/b"].GetBinding()
+		if b.GetMaxIntegrity() != 128 || b.GetMinSecrecy() != 64 || b.GetRemovableCompartments() != 1 {
+			return fmt.Errorf("binding = %v, want the limits of the grant: 128, 64, 1", b)
+		}
+		if want := "http://validator.granted.svc.cluster.local:8080/v1"; b.Endpoint != want {
+			return fmt.Errorf("endpoint = %q, want %q", b.Endpoint, want)
+		}
+		if got := names(resources, "binding/"); len(got) != 1 {
+			return fmt.Errorf("bindings = %v, want only granted/b", got)
+		}
+		if p := resources["pod/"+string(pod.UID)].GetPod(); p.GetBinding() != "granted/b" || !p.GetCommandOverridden() {
+			return fmt.Errorf("pod = %v, want the binding granted/b and commandOverridden", p)
+		}
+		return nil
+	})
+	eventually(t, func() error {
+		if err := errors.Join(get(ctx, limited), get(ctx, second), get(ctx, without), get(ctx, unresolved)); err != nil {
+			return err
+		}
+		return errors.Join(
+			condition(limited, limited.Status.Conditions, v1alpha1.ConditionAccepted, metav1.ConditionTrue, "Granted"),
+			condition(second, second.Status.Conditions, v1alpha1.ConditionAccepted, metav1.ConditionFalse, "ServiceAccountConflict"),
+			condition(without, without.Status.Conditions, v1alpha1.ConditionAccepted, metav1.ConditionFalse, "NoGrant"),
+			condition(unresolved, unresolved.Status.Conditions, v1alpha1.ConditionResolvedRefs, metav1.ConditionFalse, "UnresolvedBinding"),
+		)
+	})
+}
+
+func TestInterceptionCA(t *testing.T) {
+	ctx := t.Context()
+	createNode(t, "intercept-1")
+	createNode(t, "intercept-2")
+	ns := createNamespace(t, "intercept")
+	p := create(t, egressPolicy(ns, "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.SinkGuards[0].Target.TLS = &v1alpha1.TLSOptions{Mode: v1alpha1.TLSIntercept}
+	}))
+	createPod(t, ns, "app", "intercept-1", "10.4.1.1", nil)
+	with, without := startAgent(t, 0, "intercept-1"), startAgent(t, 1, "intercept-2")
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "laminar-interception-ca"}}
+	with.check(t, func(resources map[string]*pb.Resource) error {
+		if err := get(ctx, config); err != nil {
+			return err
+		}
+		ca := resources["interception-ca"].GetInterceptionCa()
+		if len(ca.GetKeyPem()) == 0 || string(ca.GetCertificatePem()) != config.Data["ca.crt"] {
+			return errors.New("the CA of the node and the CA in the ConfigMap are not the same")
+		}
+		return nil
+	})
+	without.check(t, func(resources map[string]*pb.Resource) error {
+		if resources["interception-ca"] != nil {
+			return errors.New("a node without a pod for this mode has the key of the CA")
+		}
+		return nil
+	})
+	if err := cluster.client.Delete(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		if err := get(ctx, config); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading the ConfigMap without a policy: %w, want NotFound", err)
+		}
+		return nil
+	})
+}
+
+// A selector that the API server accepts but that is not valid selects all pods.
+func TestInvalidSelectorFailsClosed(t *testing.T) {
+	createNode(t, "selector-1")
+	ns := createNamespace(t, "selector")
+	p := create(t, egressPolicy(ns, "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.WorkloadSelector = metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "in", Values: []string{"x"}}}}
+	}))
+	pod := createPod(t, ns, "any", "selector-1", "10.5.1.1", nil)
+	startAgent(t, 0, "selector-1").check(t, func(resources map[string]*pb.Resource) error {
+		if resources["pod/"+string(pod.UID)].GetPod().GetPolicySet() == "" {
+			return errors.New("the pod has no policy set")
+		}
+		return nil
+	})
+	eventually(t, func() error {
+		if err := get(t.Context(), p); err != nil {
+			return err
+		}
+		return condition(p, p.Status.Conditions, v1alpha1.ConditionAccepted, metav1.ConditionFalse, "InvalidSelector")
+	})
+}
+
+func TestMirrorPod(t *testing.T) {
+	node := createNode(t, "mirror-1")
+	ns := createNamespace(t, "mirror")
+	const static = "0123456789abcdef0123456789abcdef"
+	mirror := func(uid string, owner types.UID) func(*corev1.Pod) {
+		return func(p *corev1.Pod) {
+			p.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: uid}
+			if owner != "" {
+				p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "mirror-1", UID: owner}}
+			}
+		}
+	}
+	create(t, egressPolicy(ns, "p", "victim", nil))
+	victim := createPod(t, ns, "victim", "mirror-1", "10.6.1.1", nil)
+	createPod(t, ns, "static", "mirror-1", "10.6.1.2", mirror(static, node.UID))
+	thief := createPod(t, ns, "thief", "mirror-1", "10.6.1.3", mirror(string(victim.UID), node.UID))
+	noOwner := createPod(t, ns, "no-owner", "mirror-1", "10.6.1.4", mirror("fedcba9876543210fedcba9876543210", ""))
+
+	r := startAgent(t, 0, "mirror-1")
+	r.check(t, func(resources map[string]*pb.Resource) error {
+		for uid, name := range map[string]string{static: "static", string(victim.UID): "victim", string(thief.UID): "thief", string(noOwner.UID): "no-owner"} {
+			if got := resources["pod/"+uid].GetPod(); got.GetName() != name || got.GetUid() != uid {
+				return fmt.Errorf("pod/%s = %v, want the pod %s", uid, got, name)
+			}
+		}
+		if resources["pod/"+string(victim.UID)].GetPod().PolicySet == "" {
+			return errors.New("the victim lost its policy set")
+		}
+		return nil
+	})
+
+	// If two pods have the UID, none of them gets it.
+	createPod(t, ns, "second", "mirror-1", "10.6.1.5", mirror(static, node.UID))
+	r.check(t, func(resources map[string]*pb.Resource) error {
+		if got := resources["pod/"+static]; got != nil {
+			return fmt.Errorf("pod/%s = %v, want no pod", static, got)
+		}
+		return nil
+	})
+}

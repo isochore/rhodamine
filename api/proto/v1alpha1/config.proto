@@ -197,6 +197,8 @@ message Prefix {
   uint32 rule = 5;
 }
 
+// For each name, port, and protocol, only the rule of the most specific pattern
+// applies. It contains the effect of each wider pattern.
 message FqdnRule {
   string pattern = 1; // exact name or "*.suffix", lower case, no final dot
   uint32 port = 2;

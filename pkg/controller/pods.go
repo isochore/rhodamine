@@ -1,0 +1,214 @@
+package controller
+
+import (
+	"fmt"
+	"math"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isoyuki/laminar/pkg/policy"
+)
+
+// objectLabels has the labels of the annotated Secrets and PersistentVolumeClaims.
+type objectLabels map[types.NamespacedName]lattice.Label
+
+// annotatedLabel reads the label annotations of an object. A value that is not
+// valid gives the strictest value, and an error.
+func annotatedLabel(o metav1.Object, dictionary *v1alpha1.CompartmentDictionary, source string) (label lattice.Label, found bool, err error) {
+	annotations := o.GetAnnotations()
+	label = lattice.Bottom
+	var faults []string
+	if v, ok := annotations[v1alpha1.AnnotationSecrecy]; ok {
+		found = true
+		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 8)
+		if err != nil {
+			n = math.MaxUint8
+			faults = append(faults, v1alpha1.AnnotationSecrecy)
+		}
+		label.Secrecy = uint8(n)
+	}
+	if v, ok := annotations[v1alpha1.AnnotationIntegrity]; ok {
+		found = true
+		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 8)
+		if err != nil {
+			n = 0
+			faults = append(faults, v1alpha1.AnnotationIntegrity)
+		}
+		label.Integrity = uint8(n)
+	}
+	if v, ok := annotations[v1alpha1.AnnotationCompartments]; ok {
+		found = true
+		var names []v1alpha1.CompartmentName
+		for name := range strings.SplitSeq(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, v1alpha1.CompartmentName(name))
+			}
+		}
+		mask, known := policy.Compartments(dictionary, names)
+		if !known {
+			mask = math.MaxUint64
+			faults = append(faults, v1alpha1.AnnotationCompartments)
+		}
+		label.Compartments = mask
+	}
+	if !found {
+		return lattice.Bottom, false, nil
+	}
+	label.Lineage = lattice.Lineage(source)
+	if len(faults) > 0 {
+		err = fmt.Errorf("%s has a value that is not valid in %s; the strictest value applies", source, strings.Join(faults, ", "))
+	}
+	return label, true, err
+}
+
+// claim is the part of a PersistentVolumeClaim that a pod needs.
+type claim struct {
+	volume string // name of the PersistentVolume; empty = not bound
+	label  *lattice.Label
+}
+
+// podLabels returns the label that a pod has at its start, and the labels of its
+// volumes. The key of a volume is the name of its directory in the kubelet.
+func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedName]claim) (initial lattice.Label, volumes map[string]*pb.Label) {
+	initial = lattice.Bottom
+	named := map[string]lattice.Label{}
+	addVolume := func(key string, l lattice.Label) {
+		if old, ok := named[key]; ok {
+			l = l.Join(old)
+		}
+		named[key] = l
+	}
+	secret := func(name string) (lattice.Label, bool) {
+		l, ok := secrets[types.NamespacedName{Namespace: p.Namespace, Name: name}]
+		return l, ok
+	}
+
+	environment := func(env []corev1.EnvVar, from []corev1.EnvFromSource) {
+		for _, e := range env {
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+				if l, ok := secret(e.ValueFrom.SecretKeyRef.Name); ok {
+					initial = initial.Join(l)
+				}
+			}
+		}
+		for _, f := range from {
+			if f.SecretRef != nil {
+				if l, ok := secret(f.SecretRef.Name); ok {
+					initial = initial.Join(l)
+				}
+			}
+		}
+	}
+	for _, c := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
+		environment(c.Env, c.EnvFrom)
+	}
+	for _, c := range p.Spec.EphemeralContainers {
+		environment(c.Env, c.EnvFrom)
+	}
+
+	for _, v := range p.Spec.Volumes {
+		switch {
+		case v.Secret != nil:
+			if l, ok := secret(v.Secret.SecretName); ok {
+				addVolume(v.Name, l)
+			}
+		case v.Projected != nil:
+			for _, s := range v.Projected.Sources {
+				if s.Secret != nil {
+					if l, ok := secret(s.Secret.Name); ok {
+						addVolume(v.Name, l)
+					}
+				}
+			}
+		case v.PersistentVolumeClaim != nil, v.Ephemeral != nil:
+			name := p.Name + "-" + v.Name
+			if v.PersistentVolumeClaim != nil {
+				name = v.PersistentVolumeClaim.ClaimName
+			}
+			c := claims[types.NamespacedName{Namespace: p.Namespace, Name: name}]
+			switch {
+			case c.label == nil:
+			case c.volume == "":
+				initial = initial.Join(*c.label)
+			default:
+				addVolume(c.volume, *c.label)
+			}
+		}
+	}
+	volumes = make(map[string]*pb.Label, len(named))
+	for key, l := range named {
+		volumes[key] = l.Proto()
+	}
+	return initial, volumes
+}
+
+// commandOverridden reports whether a container can run a program that its image
+// does not select.
+func commandOverridden(p *corev1.Pod) bool {
+	return len(p.Spec.EphemeralContainers) > 0 ||
+		slices.ContainsFunc(slices.Concat(p.Spec.InitContainers, p.Spec.Containers), func(c corev1.Container) bool {
+			return len(c.Command) > 0 || len(c.Args) > 0
+		})
+}
+
+// terminated reports whether the containers of a pod stopped, so that its address
+// can belong to a different pod.
+func terminated(p *corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
+func podAddrs(p *corev1.Pod) []netip.Addr {
+	addrs := make([]netip.Addr, 0, len(p.Status.PodIPs))
+	for _, ip := range p.Status.PodIPs {
+		if addr, err := netip.ParseAddr(ip.IP); err == nil {
+			addrs = append(addrs, addr.Unmap())
+		}
+	}
+	return addrs
+}
+
+// runtimeUIDs returns the UID that the container runtime uses for each static pod.
+// The kubelet writes it to an annotation of the mirror pod.
+//
+// A user who can make pods can also write this annotation. So the value has no
+// effect if it is the UID of a pod in the API, or if two pods have it. The agent
+// then does not know the static pod, and blocks it.
+func runtimeUIDs(pods []*corev1.Pod, nodes map[string]*corev1.Node) map[types.UID]types.UID {
+	uids := make(map[types.UID]struct{}, len(pods))
+	for _, p := range pods {
+		uids[p.UID] = struct{}{}
+	}
+	claims := map[types.UID]int{}
+	out := map[types.UID]types.UID{}
+	for _, p := range pods {
+		value := types.UID(p.Annotations[corev1.MirrorPodAnnotationKey])
+		if value == "" || strings.Trim(string(value), "0123456789abcdef-") != "" || !ownedByNode(p, nodes[p.Spec.NodeName]) {
+			continue
+		}
+		claims[value]++
+		if _, taken := uids[value]; !taken {
+			out[p.UID] = value
+		}
+	}
+	for pod, value := range out {
+		if claims[value] > 1 {
+			delete(out, pod)
+		}
+	}
+	return out
+}
+
+func ownedByNode(p *corev1.Pod, node *corev1.Node) bool {
+	return node != nil && slices.ContainsFunc(p.OwnerReferences, func(o metav1.OwnerReference) bool {
+		return o.APIVersion == "v1" && o.Kind == "Node" && o.Name == node.Name && o.UID == node.UID
+	})
+}

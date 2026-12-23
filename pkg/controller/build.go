@@ -1,0 +1,740 @@
+package controller
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isoyuki/laminar/pkg/policy"
+)
+
+// stateBuilder makes a state from the objects in the cache. It is not safe for
+// concurrent use.
+type stateBuilder struct {
+	cached   client.Reader
+	live     client.Reader // for the data of Secrets, which the cache does not have
+	opts     Options
+	settings policy.Settings
+
+	prev     *state
+	compiled map[string]*compiled
+	own      map[string]*corev1.Secret // own Secrets, by name
+	faults   map[string]string
+}
+
+// compiled is a policy set and the input that it depends on.
+type compiled struct {
+	inputs   []string
+	services map[types.NamespacedName]policy.Service
+
+	resource  *pb.Resource
+	bindings  []string
+	intercept bool
+	err       error
+}
+
+// report has the results that the status of the objects shows.
+type report struct {
+	policies   []policyReport
+	bindings   []bindingReport
+	dictionary *v1alpha1.CompartmentDictionary
+	services   map[types.NamespacedName]policy.Service
+}
+
+type policyReport struct {
+	object   *v1alpha1.FlowLatticePolicy
+	selector labels.Selector
+	selected int32
+	err      error
+}
+
+type bindingReport struct {
+	object    *v1alpha1.DeclassifierBinding
+	effective *v1alpha1.Transform // nil = no effect
+	resource  *pb.DeclassifierBinding
+	reason    string
+	message   string
+}
+
+func (r bindingReport) name() string { return r.object.Namespace + "/" + r.object.Name }
+
+// objects has the lists that a state depends on.
+type objects struct {
+	policies  []*v1alpha1.FlowLatticePolicy
+	bindings  []*v1alpha1.DeclassifierBinding
+	flowNodes []*v1alpha1.FlowNode
+	pods      []*corev1.Pod
+	services  []*corev1.Service
+	slices    map[types.NamespacedName][]*discoveryv1.EndpointSlice
+	nodes     map[string]*corev1.Node
+}
+
+// list returns pointers to the objects in the cache. Do not change them.
+func list[T any, L client.ObjectList](ctx context.Context, r client.Reader, l L, items func(L) []T) ([]*T, error) {
+	if err := r.List(ctx, l, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, fmt.Errorf("listing %T: %w", l, err)
+	}
+	values := items(l)
+	out := make([]*T, len(values))
+	for i := range values {
+		out[i] = &values[i]
+	}
+	return out, nil
+}
+
+func (b *stateBuilder) listObjects(ctx context.Context) (objects, error) {
+	var o objects
+	var errs [7]error
+	o.policies, errs[0] = list(ctx, b.cached, &v1alpha1.FlowLatticePolicyList{}, func(l *v1alpha1.FlowLatticePolicyList) []v1alpha1.FlowLatticePolicy { return l.Items })
+	o.bindings, errs[1] = list(ctx, b.cached, &v1alpha1.DeclassifierBindingList{}, func(l *v1alpha1.DeclassifierBindingList) []v1alpha1.DeclassifierBinding { return l.Items })
+	o.flowNodes, errs[2] = list(ctx, b.cached, &v1alpha1.FlowNodeList{}, func(l *v1alpha1.FlowNodeList) []v1alpha1.FlowNode { return l.Items })
+	o.pods, errs[3] = list(ctx, b.cached, &corev1.PodList{}, func(l *corev1.PodList) []corev1.Pod { return l.Items })
+	o.services, errs[4] = list(ctx, b.cached, &corev1.ServiceList{}, func(l *corev1.ServiceList) []corev1.Service { return l.Items })
+	nodes, err := list(ctx, b.cached, &corev1.NodeList{}, func(l *corev1.NodeList) []corev1.Node { return l.Items })
+	errs[5] = err
+	endpoints, err := list(ctx, b.cached, &discoveryv1.EndpointSliceList{}, func(l *discoveryv1.EndpointSliceList) []discoveryv1.EndpointSlice { return l.Items })
+	errs[6] = err
+
+	o.nodes = make(map[string]*corev1.Node, len(nodes))
+	for _, n := range nodes {
+		o.nodes[n.Name] = n
+	}
+	o.slices = map[types.NamespacedName][]*discoveryv1.EndpointSlice{}
+	for _, s := range endpoints {
+		name := types.NamespacedName{Namespace: s.Namespace, Name: s.Labels[discoveryv1.LabelServiceName]}
+		o.slices[name] = append(o.slices[name], s)
+	}
+	slices.SortFunc(o.policies, func(a, b *v1alpha1.FlowLatticePolicy) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	slices.SortFunc(o.bindings, func(a, b *v1alpha1.DeclassifierBinding) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	// The newest pod has an address that two pods report.
+	slices.SortFunc(o.pods, func(a, b *corev1.Pod) int {
+		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.UID, b.UID))
+	})
+	return o, errors.Join(errs[:]...)
+}
+
+// build returns the state for the objects in the cache.
+func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error) {
+	o, err := b.listObjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dictionary := &v1alpha1.CompartmentDictionary{}
+	if err := b.cached.Get(ctx, types.NamespacedName{Name: v1alpha1.DictionaryName}, dictionary); client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("reading the dictionary: %w", err)
+	} else if err != nil {
+		dictionary = nil
+	}
+	faults := map[string]string{}
+	secrets, err := b.listSecrets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := b.listClaims(ctx, dictionary, faults)
+	if err != nil {
+		return nil, err
+	}
+
+	next := &state{version: 1, nodes: map[string]*segment{}}
+	if b.prev != nil {
+		next.version = b.prev.version + 1
+	}
+	p := &pass{
+		b:          b,
+		in:         o,
+		dictionary: dictionary,
+		secrets:    secretLabels(secrets, dictionary, faults),
+		claims:     claims,
+		resolved:   b.resolve(o),
+		sets:       map[string]*compiled{},
+		peers:      map[netip.Addr]*pb.Resource{},
+		intercept:  map[string]struct{}{},
+		global:     map[string]*pb.Resource{},
+		gateway:    map[string]*pb.Resource{},
+		nodes:      map[string]map[string]*pb.Resource{},
+	}
+	p.addCommon(now)
+	p.addBindings()
+	p.addNamespaces()
+	p.addPods()
+	p.addServices()
+
+	own, err := b.readOwnSecrets(ctx, secrets)
+	if err != nil {
+		return nil, err
+	}
+	next.authorities = own.authorities
+	geneve := own.geneveResources()
+	if len(own.interception) > 0 {
+		ca := signer(own.interception, now)
+		for node := range p.intercept {
+			p.nodes[node][interceptionResource] = &pb.Resource{Name: interceptionResource, Kind: &pb.Resource_InterceptionCa{
+				InterceptionCa: &pb.InterceptionCA{CertificatePem: ca.certPEM, KeyPem: ca.keyPEM},
+			}}
+		}
+	}
+	next.report = p.report
+
+	if b.prev == nil {
+		b.prev = &state{}
+	}
+	segmentOf := func(prev *segment, resources map[string]*pb.Resource) *segment {
+		intern(prev.all(), resources)
+		return prev.next(next.version, resources)
+	}
+	next.global = segmentOf(b.prev.global, p.global)
+	next.gateway = segmentOf(b.prev.gateway, p.gateway)
+	next.geneve = segmentOf(b.prev.geneve, geneve)
+	for name, resources := range p.nodes {
+		next.nodes[name] = segmentOf(b.prev.nodes[name], resources)
+	}
+	b.prev, b.compiled = next, p.sets
+	b.logFaults(faults)
+	policySets.Set(float64(len(p.sets)))
+	return next, nil
+}
+
+func (b *stateBuilder) logFaults(faults map[string]string) {
+	for name, message := range faults {
+		if b.faults[name] != message {
+			slog.Warn(message)
+		}
+	}
+	b.faults = faults
+}
+
+func (b *stateBuilder) listSecrets(ctx context.Context) ([]metav1.PartialObjectMetadata, error) {
+	l := &metav1.PartialObjectMetadataList{}
+	l.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
+	if err := b.cached.List(ctx, l, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, fmt.Errorf("listing the metadata of Secrets: %w", err)
+	}
+	return l.Items, nil
+}
+
+func secretLabels(secrets []metav1.PartialObjectMetadata, d *v1alpha1.CompartmentDictionary, faults map[string]string) objectLabels {
+	out := objectLabels{}
+	for i := range secrets {
+		o := &secrets[i]
+		source := "secret/" + o.Namespace + "/" + o.Name
+		label, found, err := annotatedLabel(o, d, source)
+		if err != nil {
+			faults[source] = err.Error()
+		}
+		if found {
+			out[client.ObjectKeyFromObject(o)] = label
+		}
+	}
+	return out
+}
+
+func (b *stateBuilder) listClaims(ctx context.Context, d *v1alpha1.CompartmentDictionary, faults map[string]string) (map[types.NamespacedName]claim, error) {
+	items, err := list(ctx, b.cached, &corev1.PersistentVolumeClaimList{}, func(l *corev1.PersistentVolumeClaimList) []corev1.PersistentVolumeClaim { return l.Items })
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[types.NamespacedName]claim, len(items))
+	for _, o := range items {
+		source := "persistentvolumeclaim/" + o.Namespace + "/" + o.Name
+		label, found, err := annotatedLabel(o, d, source)
+		if err != nil {
+			faults[source] = err.Error()
+		}
+		if found {
+			out[client.ObjectKeyFromObject(o)] = claim{o.Spec.VolumeName, &label}
+		}
+	}
+	return out, nil
+}
+
+// resolve returns the addresses of the Services that policies refer to.
+func (b *stateBuilder) resolve(o objects) map[types.NamespacedName]policy.Service {
+	referenced := map[types.NamespacedName]struct{}{}
+	for _, p := range o.policies {
+		for _, name := range policy.References(p, b.settings.ClusterDomain) {
+			referenced[name] = struct{}{}
+		}
+	}
+	var nodes []netip.Addr
+	for _, n := range o.nodes {
+		for _, a := range n.Status.Addresses {
+			if addr, err := netip.ParseAddr(a.Address); err == nil {
+				nodes = append(nodes, addr.Unmap())
+			}
+		}
+	}
+	out := make(map[types.NamespacedName]policy.Service, len(referenced))
+	for _, s := range o.services {
+		name := client.ObjectKeyFromObject(s)
+		if _, ok := referenced[name]; ok {
+			out[name] = policy.ResolveService(s, o.slices[name], nodes)
+		}
+	}
+	return out
+}
+
+// pass has the data of one build.
+type pass struct {
+	b          *stateBuilder
+	in         objects
+	dictionary *v1alpha1.CompartmentDictionary
+	secrets    objectLabels
+	claims     map[types.NamespacedName]claim
+	resolved   map[types.NamespacedName]policy.Service
+
+	report    report
+	sets      map[string]*compiled
+	granted   map[string]*bindingReport
+	peers     map[netip.Addr]*pb.Resource
+	intercept map[string]struct{} // nodes that need the interception CA
+
+	global  map[string]*pb.Resource
+	gateway map[string]*pb.Resource
+	nodes   map[string]map[string]*pb.Resource
+}
+
+// addCommon adds the resources that do not depend on pods.
+func (s *pass) addCommon(now time.Time) {
+	add := func(gateway bool, r *pb.Resource) {
+		s.global[r.Name] = r
+		if gateway {
+			s.gateway[r.Name] = r
+		}
+	}
+	internal := make([]string, 0, len(s.b.settings.InternalCIDRs))
+	for _, block := range s.b.settings.InternalCIDRs {
+		internal = append(internal, block.String())
+	}
+	add(false, &pb.Resource{Name: "settings", Kind: &pb.Resource_Settings{Settings: &pb.Settings{
+		TrustDomain: s.b.opts.TrustDomain, ClusterDomain: s.b.settings.ClusterDomain, InternalCidrs: internal,
+	}}})
+	if s.dictionary != nil {
+		add(true, &pb.Resource{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: dictionaryResource(s.dictionary)}})
+	}
+	for _, n := range s.in.flowNodes {
+		for _, k := range n.Status.Keys {
+			if r := keyResource(n.Name, k); k.NotAfter.After(now) {
+				add(true, r)
+			}
+		}
+	}
+	s.report.dictionary, s.report.services = s.dictionary, s.resolved
+	for _, p := range s.in.policies {
+		r := policyReport{object: p}
+		if r.selector, r.err = metav1.LabelSelectorAsSelector(&p.Spec.WorkloadSelector); r.err != nil {
+			r.selector = labels.Everything()
+		}
+		s.report.policies = append(s.report.policies, r)
+	}
+}
+
+// dictionaryEpochs returns the current and the previous epoch. The status can be
+// older than the spec, because only the leader writes it.
+func dictionaryEpochs(d *v1alpha1.CompartmentDictionary) (current, previous *v1alpha1.DictionaryEpoch) {
+	current = &v1alpha1.DictionaryEpoch{Epoch: d.Spec.Epoch, Bits: make(map[string]int32, len(d.Spec.Compartments))}
+	for _, c := range d.Spec.Compartments {
+		current.Bits[string(c.Name)] = c.BitIndex
+	}
+	if d.Status.Current != nil && d.Status.Current.Epoch < d.Spec.Epoch {
+		return current, d.Status.Current
+	}
+	return current, d.Status.Previous
+}
+
+func dictionaryResource(d *v1alpha1.CompartmentDictionary) *pb.Dictionary {
+	bits := func(e *v1alpha1.DictionaryEpoch) map[string]uint32 {
+		out := make(map[string]uint32, len(e.Bits))
+		for name, bit := range e.Bits {
+			out[name] = uint32(bit)
+		}
+		return out
+	}
+	current, previous := dictionaryEpochs(d)
+	out := &pb.Dictionary{Epoch: uint32(current.Epoch), Bits: bits(current)}
+	if previous != nil {
+		out.PreviousEpoch, out.PreviousBits = uint32(previous.Epoch), bits(previous)
+	}
+	return out
+}
+
+// addBindings computes the effective transform of each binding.
+func (s *pass) addBindings() {
+	grants := map[string]v1alpha1.Transform{}
+	if s.dictionary != nil {
+		for _, g := range s.dictionary.Spec.DeclassifierGrants {
+			grants[g.Namespace] = g.Transform
+		}
+	}
+	accounts := map[types.NamespacedName]string{}
+	s.granted = map[string]*bindingReport{}
+	for _, b := range s.in.bindings {
+		r := bindingReport{object: b}
+		account := types.NamespacedName{Namespace: b.Namespace, Name: b.Spec.WorkloadSelector.ServiceAccountName}
+		grant, granted := grants[b.Namespace]
+		switch other, taken := accounts[account]; {
+		case taken:
+			r.reason = "ServiceAccountConflict"
+			r.message = fmt.Sprintf("the binding %s has the same serviceAccountName", other)
+		case !granted:
+			r.reason = "NoGrant"
+			r.message = "the CompartmentDictionary has no grant for this namespace"
+		default:
+			accounts[account] = b.Name
+			r.effective, r.resource = s.effective(b, grant)
+			r.reason = "Granted"
+		}
+		s.report.bindings = append(s.report.bindings, r)
+	}
+	for i := range s.report.bindings {
+		if r := &s.report.bindings[i]; r.effective != nil {
+			s.granted[r.name()] = r
+			resource := r.asResource()
+			s.gateway[resource.Name] = resource
+		}
+	}
+}
+
+func (r *bindingReport) asResource() *pb.Resource {
+	return &pb.Resource{Name: "binding/" + r.name(), Kind: &pb.Resource_Binding{Binding: r.resource}}
+}
+
+// effective is the intersection of a binding and a grant. A compartment that is not
+// in the dictionary cannot be removed.
+func (s *pass) effective(b *v1alpha1.DeclassifierBinding, grant v1alpha1.Transform) (*v1alpha1.Transform, *pb.DeclassifierBinding) {
+	transform := func(t v1alpha1.Transform) lattice.Transform {
+		mask, _ := policy.Compartments(s.dictionary, t.RemovableCompartments)
+		return lattice.Transform{MinSecrecy: uint8(t.MinSecrecyFloor), MaxIntegrity: uint8(t.MaxIntegrityUpgradeTo), Removable: mask}
+	}
+	limit := transform(b.Spec.PermittedTransforms).Meet(transform(grant))
+	out := &v1alpha1.Transform{MaxIntegrityUpgradeTo: int32(limit.MaxIntegrity), MinSecrecyFloor: int32(limit.MinSecrecy)}
+	for _, c := range s.dictionary.Spec.Compartments {
+		if limit.Removable&(1<<c.BitIndex) != 0 {
+			out.RemovableCompartments = append(out.RemovableCompartments, c.Name)
+		}
+	}
+	resource := &pb.DeclassifierBinding{
+		Namespace:             b.Namespace,
+		Name:                  b.Name,
+		ServiceAccount:        b.Spec.WorkloadSelector.ServiceAccountName,
+		SpiffeId:              b.Spec.WorkloadSelector.SPIFFEID,
+		MaxIntegrity:          uint32(limit.MaxIntegrity),
+		MinSecrecy:            uint32(limit.MinSecrecy),
+		RemovableCompartments: limit.Removable,
+	}
+	for _, digest := range b.Spec.WorkloadSelector.RequiredImageDigests {
+		resource.ImageDigests = append(resource.ImageDigests, string(digest))
+	}
+	if e := b.Spec.Endpoint; e != nil {
+		resource.Endpoint = fmt.Sprintf("http://%s.%s.svc.%s:%d%s", e.ServiceName, b.Namespace, s.b.settings.ClusterDomain, e.Port, e.Path)
+	}
+	return out, resource
+}
+
+// addNamespaces adds the default of each namespace that has a policy. A node uses it
+// for a new pod when the controller is not available.
+func (s *pass) addNamespaces() {
+	byNamespace := map[string][]*policyReport{}
+	for i := range s.report.policies {
+		r := &s.report.policies[i]
+		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
+	}
+	initial := map[string]lattice.Label{}
+	join := func(namespace string, l lattice.Label) {
+		if _, ok := byNamespace[namespace]; ok {
+			if old, ok := initial[namespace]; ok {
+				l = l.Join(old)
+			}
+			initial[namespace] = l
+		}
+	}
+	for name, l := range s.secrets {
+		join(name.Namespace, l)
+	}
+	for name, c := range s.claims {
+		join(name.Namespace, *c.label)
+	}
+	for namespace, policies := range byNamespace {
+		set := s.compile(policies)
+		if set.err != nil {
+			continue
+		}
+		s.addSet(s.global, set)
+		label, ok := initial[namespace]
+		if !ok {
+			label = lattice.Bottom
+		}
+		s.global["namespace/"+namespace] = &pb.Resource{
+			Name: "namespace/" + namespace,
+			Kind: &pb.Resource_NamespaceDefault{NamespaceDefault: &pb.NamespaceDefault{
+				Namespace: namespace, PolicySet: set.resource.Name, Initial: label.Proto(),
+			}},
+		}
+	}
+}
+
+// addSet adds a policy set and its bindings to the resources of a client.
+func (s *pass) addSet(resources map[string]*pb.Resource, set *compiled) {
+	resources[set.resource.Name] = set.resource
+	for _, name := range set.bindings {
+		s.addBinding(resources, name)
+	}
+}
+
+func (s *pass) addBinding(resources map[string]*pb.Resource, name string) {
+	if r := s.granted[name]; r != nil {
+		resources["binding/"+name] = r.asResource()
+	}
+}
+
+// compile returns the policy set for policies in one namespace. It uses the result
+// of the previous build if no input changed.
+func (s *pass) compile(policies []*policyReport) *compiled {
+	var key strings.Builder
+	for _, r := range policies {
+		key.WriteString(r.object.Namespace + "/" + r.object.Name + ",")
+	}
+	if c := s.sets[key.String()]; c != nil {
+		return c
+	}
+	in := policy.Input{Dictionary: s.dictionary, Services: map[types.NamespacedName]policy.Service{}, Settings: s.b.settings}
+	var inputs []string
+	if s.dictionary != nil {
+		inputs = append(inputs, version(s.dictionary))
+	}
+	for _, r := range policies {
+		inputs = append(inputs, version(r.object))
+		in.Policies = append(in.Policies, r.object)
+		for _, name := range policy.References(r.object, s.b.settings.ClusterDomain) {
+			if service, ok := s.resolved[name]; ok {
+				in.Services[name] = service
+			}
+		}
+	}
+	c := s.b.compiled[key.String()]
+	if c == nil || !slices.Equal(c.inputs, inputs) || !maps.EqualFunc(c.services, in.Services, func(a, b policy.Service) bool {
+		return slices.Equal(a.Addresses, b.Addresses) && slices.Equal(a.Names, b.Names)
+	}) {
+		c = compileSet(in)
+		c.inputs, c.services = inputs, in.Services
+	}
+	s.sets[key.String()] = c
+	for _, r := range policies {
+		if c.err != nil && r.err == nil {
+			r.err = c.err
+		}
+	}
+	if c.err == nil {
+		s.gateway[c.resource.Name] = c.resource
+	}
+	return c
+}
+
+func version(o metav1.Object) string {
+	return string(o.GetUID()) + "@" + strconv.FormatInt(o.GetGeneration(), 10)
+}
+
+func compileSet(in policy.Input) *compiled {
+	defer observe(compileSeconds, time.Now())
+	set, err := policy.Compile(in)
+	if err != nil {
+		slog.Error("a policy is not valid, so nodes do not register its pods", "error", err)
+		return &compiled{err: err}
+	}
+	name, err := policy.Name(set)
+	if err != nil {
+		return &compiled{err: err}
+	}
+	c := &compiled{resource: &pb.Resource{Name: name, Kind: &pb.Resource_PolicySet{PolicySet: set}}}
+	for _, rule := range set.Rules {
+		c.intercept = c.intercept || rule.Tls == pb.TlsMode_TLS_MODE_INTERCEPT
+		for _, g := range rule.SinkGuards {
+			if g.Binding != "" {
+				c.bindings = append(c.bindings, g.Binding)
+			}
+		}
+	}
+	slices.Sort(c.bindings)
+	c.bindings = slices.Compact(c.bindings)
+	return c
+}
+
+// addPods adds each pod to its node, and each governed address to the peers.
+func (s *pass) addPods() {
+	byNamespace := map[string][]*policyReport{}
+	for i := range s.report.policies {
+		r := &s.report.policies[i]
+		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
+	}
+	uids := runtimeUIDs(s.in.pods, s.in.nodes)
+	candidates := map[types.NamespacedName]string{}
+	for name, r := range s.granted {
+		candidates[types.NamespacedName{Namespace: r.object.Namespace, Name: r.object.Spec.WorkloadSelector.ServiceAccountName}] = name
+	}
+	for _, p := range s.in.pods {
+		if terminated(p) {
+			continue
+		}
+		var selected []*policyReport
+		for _, r := range byNamespace[p.Namespace] {
+			if r.selector.Matches(labels.Set(p.Labels)) {
+				r.selected++
+				selected = append(selected, r)
+			}
+		}
+		var set *compiled
+		if len(selected) > 0 {
+			// Without a pod resource, the agent blocks the pod.
+			if set = s.compile(selected); set.err != nil {
+				continue
+			}
+		}
+		if p.Spec.NodeName == "" {
+			continue
+		}
+		s.addPod(p, set, cmp.Or(uids[p.UID], p.UID), candidates[types.NamespacedName{Namespace: p.Namespace, Name: p.Spec.ServiceAccountName}])
+	}
+	for _, r := range s.peers {
+		s.global[r.Name] = r
+	}
+}
+
+func (s *pass) addPod(p *corev1.Pod, set *compiled, uid types.UID, binding string) {
+	resources := s.nodes[p.Spec.NodeName]
+	if resources == nil {
+		resources = map[string]*pb.Resource{}
+		s.nodes[p.Spec.NodeName] = resources
+	}
+	addrs := podAddrs(p)
+	initial, volumes := podLabels(p, s.secrets, s.claims)
+	pod := &pb.Pod{
+		Uid:               string(uid),
+		Namespace:         p.Namespace,
+		Name:              p.Name,
+		ServiceAccount:    p.Spec.ServiceAccountName,
+		HostNetwork:       p.Spec.HostNetwork,
+		Initial:           initial.Proto(),
+		Volumes:           volumes,
+		Binding:           binding,
+		CommandOverridden: commandOverridden(p),
+	}
+	for _, addr := range addrs {
+		pod.Ips = append(pod.Ips, addr.String())
+	}
+	if binding != "" {
+		s.addBinding(resources, binding)
+	}
+	if set != nil {
+		pod.PolicySet = set.resource.Name
+		s.addSet(resources, set)
+		if set.intercept {
+			s.intercept[p.Spec.NodeName] = struct{}{}
+		}
+		// The address of a host-network pod is the address of the node.
+		if !p.Spec.HostNetwork {
+			lease := set.resource.GetPolicySet().Granularity == pb.Granularity_GRANULARITY_LEASE
+			for _, addr := range addrs {
+				s.peers[addr] = &pb.Resource{Name: "peer/" + addr.String(), Kind: &pb.Resource_Peer{
+					Peer: &pb.Peer{Ip: addr.String(), Node: p.Spec.NodeName, LeaseScope: lease},
+				}}
+			}
+		}
+	}
+	resources["pod/"+string(uid)] = &pb.Resource{Name: "pod/" + string(uid), Kind: &pb.Resource_Pod{Pod: pod}}
+}
+
+// addServices adds each Service that has a governed endpoint. The proxy selects
+// the endpoint for these Services, because it needs the identity of the peer.
+func (s *pass) addServices() {
+	for _, svc := range s.in.services {
+		name := client.ObjectKeyFromObject(svc)
+		frontends := policy.Frontends(svc)
+		if len(frontends) == 0 || !slices.ContainsFunc(s.in.slices[name], s.governed) {
+			continue
+		}
+		out := &pb.Service{}
+		for _, addr := range frontends {
+			out.ClusterIps = append(out.ClusterIps, addr.String())
+		}
+		for _, port := range svc.Spec.Ports {
+			if port.Protocol == corev1.ProtocolTCP || port.Protocol == "" {
+				out.Ports = append(out.Ports, &pb.Service_Port{Port: uint32(port.Port), Endpoints: endpoints(s.in.slices[name], port.Name)})
+			}
+		}
+		if len(out.Ports) > 0 {
+			resource := "service/" + svc.Namespace + "/" + svc.Name
+			s.global[resource] = &pb.Resource{Name: resource, Kind: &pb.Resource_Service{Service: out}}
+		}
+	}
+}
+
+func (s *pass) governed(slice *discoveryv1.EndpointSlice) bool {
+	return slices.ContainsFunc(slice.Endpoints, func(e discoveryv1.Endpoint) bool {
+		return slices.ContainsFunc(e.Addresses, func(ip string) bool {
+			addr, err := netip.ParseAddr(ip)
+			return err == nil && s.peers[addr.Unmap()] != nil
+		})
+	})
+}
+
+// endpoints returns the ready endpoints of a TCP port. If there are none, it returns
+// those that terminate but serve, the same as kube-proxy.
+func endpoints(all []*discoveryv1.EndpointSlice, port string) []*pb.Service_Endpoint {
+	var ready, serving []*pb.Service_Endpoint
+	for _, slice := range all {
+		for _, p := range slice.Ports {
+			if p.Port == nil || value(p.Name, "") != port || value(p.Protocol, corev1.ProtocolTCP) != corev1.ProtocolTCP {
+				continue
+			}
+			for _, e := range slice.Endpoints {
+				for _, ip := range e.Addresses {
+					addr, err := netip.ParseAddr(ip)
+					if err != nil {
+						continue
+					}
+					endpoint := &pb.Service_Endpoint{Ip: addr.Unmap().String(), Port: uint32(*p.Port)}
+					if value(e.Conditions.Ready, true) {
+						ready = append(ready, endpoint)
+					} else if value(e.Conditions.Serving, false) {
+						serving = append(serving, endpoint)
+					}
+				}
+			}
+		}
+	}
+	if len(ready) == 0 {
+		ready = serving
+	}
+	slices.SortFunc(ready, func(a, b *pb.Service_Endpoint) int {
+		return cmp.Or(cmp.Compare(a.Ip, b.Ip), cmp.Compare(a.Port, b.Port))
+	})
+	return slices.CompactFunc(ready, func(a, b *pb.Service_Endpoint) bool { return a.Ip == b.Ip && a.Port == b.Port })
+}
+
+func value[T any](p *T, absent T) T {
+	if p == nil {
+		return absent
+	}
+	return *p
+}

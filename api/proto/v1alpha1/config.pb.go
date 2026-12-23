@@ -1661,6 +1661,8 @@ func (x *Prefix) GetRule() uint32 {
 	return 0
 }
 
+// For each name, port, and protocol, only the rule of the most specific pattern
+// applies. It contains the effect of each wider pattern.
 type FqdnRule struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Pattern       string                 `protobuf:"bytes,1,opt,name=pattern,proto3" json:"pattern,omitempty"` // exact name or "*.suffix", lower case, no final dot
