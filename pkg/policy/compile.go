@@ -141,7 +141,10 @@ func Compile(in Input) (*pb.PolicySet, error) {
 		rules:    map[string]uint32{},
 		set:      &pb.PolicySet{},
 	}
-	c.granularity()
+	for _, p := range in.Policies {
+		c.set.Policies = append(c.set.Policies, p.Namespace+"/"+p.Name)
+	}
+	c.set.Granularity, c.set.StrictHeapIsolation = Granularity(in.Policies)
 	if err := errors.Join(c.addItems(), c.addExternal()); err != nil {
 		return nil, err
 	}
@@ -149,13 +152,13 @@ func Compile(in Input) (*pb.PolicySet, error) {
 	return c.set, nil
 }
 
-func (c *compiler) granularity() {
+// Granularity returns the strictest mode of the policies that select a pod.
+func Granularity(policies []*v1alpha1.FlowLatticePolicy) (mode pb.Granularity, strictHeapIsolation bool) {
 	// The protobuf values are not in the order of strictness.
 	strictness := []pb.Granularity{pb.Granularity_GRANULARITY_SANDBOX, pb.Granularity_GRANULARITY_LEASE, pb.Granularity_GRANULARITY_TASK}
 	strictest := len(strictness) - 1
 	var leases, isolated int
-	for _, p := range c.in.Policies {
-		c.set.Policies = append(c.set.Policies, p.Namespace+"/"+p.Name)
+	for _, p := range policies {
 		mode := pb.Granularity_GRANULARITY_SANDBOX
 		switch p.Spec.GranularityMode {
 		case v1alpha1.TaskScope:
@@ -169,8 +172,7 @@ func (c *compiler) granularity() {
 		}
 		strictest = min(strictest, slices.Index(strictness, mode))
 	}
-	c.set.Granularity = strictness[strictest]
-	c.set.StrictHeapIsolation = leases == 0 || isolated < leases
+	return strictness[strictest], leases == 0 || isolated < leases
 }
 
 func (c *compiler) addItems() error {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -81,6 +82,10 @@ type SPIFFE struct {
 const (
 	// buildDelay puts the events of one change into one build.
 	buildDelay = 20 * time.Millisecond
+	// buildIdle is the time without a build after each build, as a multiple of the time
+	// of that build. So the builds of a large cluster use one fifth of a CPU core, and
+	// the garbage collection.
+	buildIdle = 4
 	// buildInterval applies changes that depend only on time.
 	buildInterval = 10 * time.Minute
 )
@@ -180,13 +185,21 @@ type stateReconciler struct {
 	builder *stateBuilder
 	store   *store
 	built   chan<- event.GenericEvent
+	next    time.Time // the earliest start of the next build
 }
 
 func (r *stateReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	now := time.Now()
+	if wait := r.next.Sub(now); wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
 	defer observe(buildSeconds, now)
 	st, err := r.builder.build(ctx, now)
-	if err != nil {
+	r.next = time.Now().Add(buildIdle * time.Since(now))
+	if errors.Is(err, errDictionaryNotStored) {
+		slog.InfoContext(ctx, "the configuration does not change now", "reason", err)
+		return ctrl.Result{RequeueAfter: buildInterval}, nil // the Secret of the leader starts a build
+	} else if err != nil {
 		return ctrl.Result{}, err
 	}
 	r.store.publish(st)
@@ -260,6 +273,7 @@ func addSecretController(mgr manager.Manager, r *secretReconciler) error {
 			return nil
 		})).
 		Watches(&v1alpha1.FlowLatticePolicy{}, enqueueAll(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha1.CompartmentDictionary{}, enqueueAll(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 }
 

@@ -1,0 +1,426 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/testing/protocmp"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
+	fcache "k8s.io/client-go/tools/cache/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/policy"
+)
+
+// memoryCache is the cache of the manager with a source in memory.
+type memoryCache struct {
+	cache.Cache
+	stores map[reflect.Type]toolscache.Store
+	live   secretReader
+}
+
+// secretReader has the data of one Secret.
+type secretReader struct {
+	client.Reader
+	secret *corev1.Secret
+}
+
+func (r *secretReader) Get(_ context.Context, key client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+	out, ok := o.(*corev1.Secret)
+	if !ok || key != client.ObjectKeyFromObject(r.secret) {
+		return fmt.Errorf("no data for %T %s", o, key)
+	}
+	r.secret.DeepCopyInto(out)
+	return nil
+}
+
+func newMemoryCache(tb testing.TB) *memoryCache {
+	tb.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		tb.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		tb.Fatal(err)
+	}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for gvk := range scheme.AllKnownTypes() {
+		mapper.Add(gvk, meta.RESTScopeNamespace)
+	}
+	secret := &metav1.PartialObjectMetadata{}
+	secret.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+	kinds := []client.Object{
+		&v1alpha1.FlowLatticePolicy{}, &v1alpha1.CompartmentDictionary{}, &v1alpha1.DeclassifierBinding{}, &v1alpha1.FlowNode{},
+		&corev1.Pod{}, &corev1.Service{}, &corev1.Node{}, &corev1.PersistentVolumeClaim{}, &discoveryv1.EndpointSlice{}, secret,
+	}
+	m := &memoryCache{stores: map[reflect.Type]toolscache.Store{}}
+	var err error
+	m.Cache, err = cache.New(&rest.Config{Host: "http://127.0.0.1:0"}, cache.Options{
+		Scheme: scheme, Mapper: mapper, HTTPClient: http.DefaultClient,
+		NewInformer: func(_ toolscache.ListerWatcher, o runtime.Object, resync time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
+			informer := toolscache.NewSharedIndexInformer(fcache.NewFakeControllerSource(), o, resync, indexers)
+			m.stores[reflect.TypeOf(o)] = informer.GetStore()
+			return informer
+		},
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- m.Start(ctx) }()
+	tb.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			tb.Error(err)
+		}
+	})
+	for _, o := range kinds {
+		if _, err := m.GetInformer(ctx, o); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	if !m.WaitForCacheSync(ctx) {
+		tb.Fatal("the cache did not start")
+	}
+	return m
+}
+
+// put adds or replaces objects.
+func (m *memoryCache) put(tb testing.TB, objects ...client.Object) {
+	tb.Helper()
+	for _, o := range objects {
+		if err := m.stores[reflect.TypeOf(o)].Update(o); err != nil {
+			tb.Fatal(err)
+		}
+	}
+}
+
+// storeEpoch does the work of the leader.
+func (m *memoryCache) storeEpoch(tb testing.TB, epoch int32, bits map[string]int32) {
+	tb.Helper()
+	data, err := json.Marshal(dictionaryRecord{Current: &v1alpha1.DictionaryEpoch{Epoch: epoch, Bits: bits}})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	o := metav1.ObjectMeta{Namespace: systemNamespace, Name: dictionarySecret, ResourceVersion: fmt.Sprint(epoch)}
+	m.live.secret = &corev1.Secret{ObjectMeta: o, Data: map[string][]byte{dictionaryFile: data}}
+	m.put(tb, &metav1.PartialObjectMetadata{ObjectMeta: o})
+}
+
+func newBuilder(m *memoryCache) *stateBuilder {
+	return &stateBuilder{
+		cached: m, live: &m.live, opts: Options{Namespace: systemNamespace},
+		settings: policy.Settings{InternalCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+	}
+}
+
+func newDictionary(epoch, bit int32) *v1alpha1.CompartmentDictionary {
+	return &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DictionaryName}, Spec: v1alpha1.CompartmentDictionarySpec{
+		Epoch: epoch, Compartments: []v1alpha1.Compartment{{Name: "PII", BitIndex: bit}}, DeclassifierGrants: []v1alpha1.DeclassifierGrant{{Namespace: "ns"}},
+	}}
+}
+
+func build(tb testing.TB, b *stateBuilder) *state {
+	tb.Helper()
+	st, err := b.build(tb.Context(), time.Now())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return st
+}
+
+func testPod(name, version string, change func(*corev1.Pod)) *corev1.Pod {
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: types.UID(name), ResourceVersion: version, Labels: map[string]string{"app": "app"}},
+		Spec: corev1.PodSpec{NodeName: "n", ServiceAccountName: "declassifier", Volumes: []corev1.Volume{
+			{Name: "token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "token"}}},
+			{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}},
+		}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}}},
+	}
+	if change != nil {
+		change(p)
+	}
+	return p
+}
+
+// A builder uses the results of the build before. After each change, its state must
+// be the same as the state of a builder that has no results.
+func TestBuildAfterChange(t *testing.T) {
+	m := newMemoryCache(t)
+	object := func(name, version string) metav1.ObjectMeta {
+		generation, err := strconv.ParseInt(version, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return metav1.ObjectMeta{Namespace: "ns", Name: name, UID: types.UID(name), ResourceVersion: version, Generation: generation}
+	}
+	secret := func(version, secrecy string) client.Object {
+		o := &metav1.PartialObjectMetadata{ObjectMeta: object("token", version)}
+		o.Annotations = annotated(secrecy, "PII")
+		return o
+	}
+	volume := func(version, name string) client.Object {
+		o := &corev1.PersistentVolumeClaim{ObjectMeta: object("data", version), Spec: corev1.PersistentVolumeClaimSpec{VolumeName: name}}
+		o.Annotations = annotated("200", "")
+		return o
+	}
+	flowPolicy := func(version string, mode v1alpha1.GranularityMode, block v1alpha1.CIDR) client.Object {
+		return egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+			p.ObjectMeta = object("p", version)
+			p.Spec.GranularityMode, p.Spec.SinkGuards[0].Target.CIDRBlocks[0] = mode, block
+			p.Spec.SinkGuards[0].Bounds.AllowedCompartments = []v1alpha1.CompartmentName{"PII"}
+		})
+	}
+	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
+	m.put(t, newDictionary(1, 0), testPod("a", "1", nil), testPod("b", "1", func(p *corev1.Pod) { p.Status.PodIPs[0].IP = "10.0.0.2" }))
+	reused := newBuilder(m)
+	last := build(t, reused)
+
+	for _, tt := range []struct {
+		name   string
+		object client.Object
+	}{
+		{"new_policy", flowPolicy("1", v1alpha1.SandboxScope, "0.0.0.0/0")},
+		{"secret_label", secret("1", "100")},
+		{"other_secret_label", secret("2", "101")},
+		{"claim_without_volume", volume("1", "")},
+		{"claim_with_volume", volume("2", "pv")},
+		{"binding", &v1alpha1.DeclassifierBinding{ObjectMeta: object("b", "1"), Spec: v1alpha1.DeclassifierBindingSpec{WorkloadSelector: v1alpha1.DeclassifierSelector{ServiceAccountName: "declassifier"}}}},
+		{"pod_address", testPod("a", "2", func(p *corev1.Pod) { p.Status.PodIPs[0].IP = "10.0.0.3" })},
+		{"pod_node", testPod("a", "3", func(p *corev1.Pod) { p.Spec.NodeName = "other" })},
+		{"policy_mode", flowPolicy("2", v1alpha1.ContextLeaseScope, "0.0.0.0/0")},
+		{"policy_that_does_not_compile", flowPolicy("3", v1alpha1.ContextLeaseScope, "10.0.0.0/99")},
+		{"policy_that_compiles_again", flowPolicy("4", v1alpha1.ContextLeaseScope, "0.0.0.0/0")},
+		{"dictionary", newDictionary(2, 5)},
+		{"pod_without_policy", testPod("a", "4", func(p *corev1.Pod) { p.Labels = nil })},
+		{"pod_that_stopped", testPod("b", "2", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m.put(t, tt.object)
+			if d, ok := tt.object.(*v1alpha1.CompartmentDictionary); ok {
+				m.storeEpoch(t, d.Spec.Epoch, map[string]int32{"PII": d.Spec.Compartments[0].BitIndex})
+			}
+			got, want := build(t, reused), build(t, newBuilder(m))
+			if got.global == last.global && len(got.nodes) == len(last.nodes) && got.nodes["n"] == last.nodes["n"] && got.nodes["other"] == last.nodes["other"] {
+				t.Error("the change has no effect on the state")
+			}
+			last = got
+			all := func(s *state) map[string]map[string]*pb.Resource {
+				out := map[string]map[string]*pb.Resource{"global": s.global.all(), "gateway": s.gateway.all()}
+				for name, segment := range s.nodes {
+					out["node/"+name] = segment.all()
+				}
+				return out
+			}
+			if diff := cmp.Diff(all(want), all(got), protocmp.Transform()); diff != "" {
+				t.Errorf("state (-new builder +builder with results):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Other nodes must not see the pod as a peer without a policy.
+func TestPeerWithInvalidPolicy(t *testing.T) {
+	m := newMemoryCache(t)
+	m.put(t, testPod("a", "1", nil), egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.GranularityMode = v1alpha1.ContextLeaseScope
+		p.Spec.SinkGuards[0].Target.CIDRBlocks = []v1alpha1.CIDR{"10.0.0.0/99"}
+	}))
+	st := build(t, newBuilder(m))
+	want := &pb.Peer{Ip: "10.0.0.1", Node: "n", LeaseScope: true}
+	if diff := cmp.Diff(want, st.global.resources["peer/10.0.0.1"].GetPeer(), protocmp.Transform()); diff != "" {
+		t.Errorf("peer (-want +got):\n%s", diff)
+	}
+	if got := names(st.nodes["n"].all(), "pod/"); len(got) != 0 {
+		t.Errorf("the node has %v, want no pod, so that the agent blocks it", got)
+	}
+}
+
+// A replica must not use an epoch that is not in the record.
+func TestEpochBeforeTheLeaderStoresIt(t *testing.T) {
+	m := newMemoryCache(t)
+	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
+	secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "token", Annotations: annotated("128", "PII")}}
+	m.put(t, newDictionary(2, 5), secret, testPod("a", "1", nil))
+	b := newBuilder(m)
+	for _, stored := range []bool{false, true} {
+		want := &pb.Dictionary{Epoch: 1, Bits: map[string]uint32{"PII": 0}}
+		if stored {
+			m.storeEpoch(t, 2, map[string]int32{"PII": 5})
+			want = &pb.Dictionary{Epoch: 2, Bits: map[string]uint32{"PII": 5}}
+		}
+		st := build(t, b)
+		if diff := cmp.Diff(want, st.global.resources["dictionary"].GetDictionary(), protocmp.Transform()); diff != "" {
+			t.Errorf("dictionary with stored = %v (-want +got):\n%s", stored, diff)
+		}
+		if got := st.nodes["n"].resources["pod/a"].GetPod().Volumes["token"].GetCompartments(); got != 1<<want.Bits["PII"] {
+			t.Errorf("compartments of the volume with stored = %v: %b, want the bit %d", stored, got, want.Bits["PII"])
+		}
+		if got := st.report.stored != nil; got != stored {
+			t.Errorf("the status gets a result = %v, want %v", got, stored)
+		}
+	}
+}
+
+func TestReconcileWaits(t *testing.T) {
+	m := newMemoryCache(t)
+	m.put(t, newDictionary(1, 0))
+	r := &stateReconciler{builder: newBuilder(m), store: newStore(), built: make(chan event.GenericEvent, 1)}
+	reconcile := func() (time.Duration, *state) {
+		t.Helper()
+		result, err := r.Reconcile(t.Context(), ctrl.Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, _ := r.store.get()
+		return result.RequeueAfter, st
+	}
+	if _, st := reconcile(); st != nil {
+		t.Error("the state does not wait for the epochs of the dictionary")
+	}
+
+	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
+	r.next = time.Time{}
+	start := time.Now()
+	_, st := reconcile()
+	end := time.Now()
+	if st == nil {
+		t.Fatal("no state")
+	}
+	if !r.next.After(start) || r.next.After(end.Add(buildIdle*end.Sub(start))) {
+		t.Errorf("the next build starts %v after a build of %v or less, want %d times the build", r.next.Sub(end), end.Sub(start), buildIdle)
+	}
+	r.next = time.Now().Add(time.Hour)
+	if wait, next := reconcile(); wait <= time.Hour-time.Minute || wait > time.Hour || next != st {
+		t.Errorf("the reconciler waits %v and has a new state = %v, want about 1 h and the same state", wait, next != st)
+	}
+}
+
+const (
+	benchNodes      = 1000
+	benchPods       = 30000
+	benchServices   = 2000
+	benchPolicies   = 200
+	benchNamespaces = benchPolicies
+)
+
+func benchMeta(namespace, name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID(namespace + "-" + name), ResourceVersion: "1", Generation: 1}
+}
+
+func benchPod(i, version int) *corev1.Pod {
+	p := &corev1.Pod{ObjectMeta: benchMeta(fmt.Sprintf("team-%d", i%benchNamespaces), fmt.Sprintf("app-%d-7d9c5b8f6d-%d", i%10, i))}
+	p.ResourceVersion = strconv.Itoa(version)
+	p.CreationTimestamp = metav1.Unix(int64(i), 0)
+	p.Labels = map[string]string{
+		"app.kubernetes.io/name": "app-" + strconv.Itoa(i/benchNamespaces%10), "app.kubernetes.io/part-of": "agents",
+		"pod-template-hash": "7d9c5b8f6d", "version": strconv.Itoa(version),
+	}
+	p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "app-7d9c5b8f6d", UID: "r"}}
+	p.Spec = corev1.PodSpec{
+		NodeName: fmt.Sprintf("node-%d", i%benchNodes), ServiceAccountName: "agent",
+		Containers: []corev1.Container{{
+			Name: "main", Image: "registry.example/app:1", Args: []string{"--serve"},
+			Env: []corev1.EnvVar{{Name: "MODE", Value: "a"}, {Name: "TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "secret-0"}, Key: "k"}}}},
+		}, {Name: "sidecar", Image: "registry.example/sidecar:1"}},
+		Volumes: []corev1.Volume{
+			{Name: "kube-api-access", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{}}}}}},
+			{Name: "credentials", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "secret-1"}}},
+		},
+	}
+	p.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIPs: []corev1.PodIP{{IP: benchAddr(10, i)}, {IP: fmt.Sprintf("fd00::%x", i+1)}}}
+	return p
+}
+
+func benchAddr(network, i int) string {
+	return fmt.Sprintf("%d.%d.%d.%d", network, i>>16, i>>8&255, i&255)
+}
+
+func benchObjects() []client.Object {
+	var out []client.Object
+	for i := range benchNodes {
+		n := &corev1.Node{ObjectMeta: benchMeta("", fmt.Sprintf("node-%d", i))}
+		n.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: benchAddr(172, i)}}
+		f := &v1alpha1.FlowNode{ObjectMeta: benchMeta("", n.Name)}
+		for epoch := range 4 {
+			f.Status.Keys = append(f.Status.Keys, v1alpha1.NodeKey{
+				Usage: v1alpha1.KeyLive, Epoch: int64(epoch), PublicKey: make([]byte, publicKeySize), NotAfter: metav1.NewTime(time.Now().Add(time.Hour)),
+			})
+		}
+		out = append(out, n, f)
+	}
+	for i := range benchPods {
+		out = append(out, benchPod(i, 1))
+	}
+	port := discoveryv1.EndpointPort{Name: new("http"), Port: new(int32(8080)), Protocol: new(corev1.ProtocolTCP)}
+	for i := range benchServices {
+		s := &corev1.Service{ObjectMeta: benchMeta(fmt.Sprintf("team-%d", i%benchNamespaces), fmt.Sprintf("app-%d", i/benchNamespaces))}
+		s.Spec.ClusterIPs = []string{benchAddr(11, i)}
+		s.Spec.Ports = []corev1.ServicePort{{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP}}
+		e := &discoveryv1.EndpointSlice{ObjectMeta: benchMeta(s.Namespace, s.Name+"-x"), Ports: []discoveryv1.EndpointPort{port}}
+		e.Labels = map[string]string{discoveryv1.LabelServiceName: s.Name}
+		for pod := i; pod < benchPods; pod += benchServices {
+			e.Endpoints = append(e.Endpoints, discoveryv1.Endpoint{Addresses: []string{benchAddr(10, pod)}, Conditions: discoveryv1.EndpointConditions{Ready: new(true)}})
+		}
+		out = append(out, s, e)
+	}
+	for i := range benchPolicies {
+		namespace := fmt.Sprintf("team-%d", i%benchNamespaces)
+		p := egressPolicy(namespace, "policy", "", func(p *v1alpha1.FlowLatticePolicy) {
+			p.ObjectMeta = benchMeta(p.Namespace, p.Name)
+			p.Spec.WorkloadSelector = metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/part-of": "agents"}}
+			p.Spec.Sources = []v1alpha1.Source{{
+				Name:       "records",
+				Match:      v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "app-1"}},
+				ApplyLabel: v1alpha1.LatticeLabel{SecrecyTier: 128, IntegrityTier: 200, Compartments: []v1alpha1.CompartmentName{"PII"}},
+			}}
+		})
+		for s := range 10 {
+			secret := &metav1.PartialObjectMetadata{ObjectMeta: benchMeta(namespace, fmt.Sprintf("secret-%d", s))}
+			if s < 2 {
+				secret.Annotations = annotated("128", "PII")
+			}
+			out = append(out, secret)
+		}
+		out = append(out, p)
+	}
+	return append(out, newDictionary(1, 0))
+}
+
+// BenchmarkBuild changes one pod before each build.
+func BenchmarkBuild(b *testing.B) {
+	objects := newMemoryCache(b)
+	objects.put(b, benchObjects()...)
+	objects.storeEpoch(b, 1, map[string]int32{"PII": 0})
+	builder := newBuilder(objects)
+	st := build(b, builder)
+	b.Logf("%d resources for all nodes, %d nodes", len(st.global.resources), len(st.nodes))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		objects.put(b, benchPod(i%benchPods, i+2))
+		build(b, builder)
+	}
+}

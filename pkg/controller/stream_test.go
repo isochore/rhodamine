@@ -440,6 +440,56 @@ func TestDictionaryEpoch(t *testing.T) {
 			return nil
 		})
 	}
+
+	// The API server does not compare a new object with the deleted one.
+	for _, tt := range []struct {
+		name            string
+		epoch           int32
+		bit             int32
+		status          metav1.ConditionStatus
+		reason, message string
+		want            *pb.Dictionary
+		previous        uint32
+	}{
+		{"low_epoch", 1, 7, metav1.ConditionFalse, "EpochNotPermitted", "the lowest permitted epoch is 4", &pb.Dictionary{Epoch: 3, PreviousEpoch: 2, Bits: map[string]uint32{"Moved": 41}}, 40},
+		{"same_epoch_and_moved_bit", 3, 7, metav1.ConditionFalse, "EpochNotPermitted", "the lowest permitted epoch is 4", &pb.Dictionary{Epoch: 3, PreviousEpoch: 2, Bits: map[string]uint32{"Moved": 41}}, 40},
+		{"same_epoch_and_same_bits", 3, 41, metav1.ConditionTrue, "Accepted", "", &pb.Dictionary{Epoch: 3, PreviousEpoch: 2, Bits: map[string]uint32{"Moved": 41}}, 40},
+		{"high_epoch", 4, 7, metav1.ConditionTrue, "Accepted", "", &pb.Dictionary{Epoch: 4, PreviousEpoch: 3, Bits: map[string]uint32{"Moved": 7}}, 41},
+	} {
+		if err := cluster.client.Delete(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		r.check(t, func(resources map[string]*pb.Resource) error {
+			if resources["dictionary"] != nil {
+				return fmt.Errorf("%s: the node has a dictionary after the deletion", tt.name)
+			}
+			return nil
+		})
+		d = &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: d.Name}, Spec: *d.Spec.DeepCopy()}
+		d.Spec.Epoch, d.Spec.Compartments[2].BitIndex = tt.epoch, tt.bit
+		if err := cluster.client.Create(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		r.check(t, func(resources map[string]*pb.Resource) error {
+			got := resources["dictionary"].GetDictionary()
+			if got.GetEpoch() != tt.want.Epoch || got.PreviousEpoch != tt.want.PreviousEpoch || got.Bits["Moved"] != tt.want.Bits["Moved"] || got.PreviousBits["Moved"] != tt.previous {
+				return fmt.Errorf("%s: dictionary = %v, want %v with the previous bit %d", tt.name, got, tt.want, tt.previous)
+			}
+			return nil
+		})
+		eventually(t, func() error {
+			if err := get(ctx, d); err != nil {
+				return err
+			}
+			if err := condition(d, d.Status.Conditions, v1alpha1.ConditionAccepted, tt.status, tt.reason); err != nil {
+				return fmt.Errorf("%s: %w", tt.name, err)
+			}
+			if c := meta.FindStatusCondition(d.Status.Conditions, v1alpha1.ConditionAccepted); !strings.Contains(c.Message, tt.message) || d.Status.Current.Epoch != int32(tt.want.Epoch) {
+				return fmt.Errorf("%s: message = %q and current epoch = %d, want %q and %d", tt.name, c.Message, d.Status.Current.Epoch, tt.message, tt.want.Epoch)
+			}
+			return nil
+		})
+	}
 }
 
 func TestGrant(t *testing.T) {

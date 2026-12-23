@@ -45,7 +45,8 @@ type CompartmentDictionaryList struct {
 // +kubebuilder:validation:XValidation:rule="self.epoch > oldSelf.epoch || oldSelf.compartments.all(o, self.compartments.exists(c, c.name == o.name && c.bitIndex == o.bitIndex))",message="increase epoch to remove a compartment or to change its bitIndex"
 type CompartmentDictionarySpec struct {
 	// Epoch identifies the version of the bits. Increase it to remove a compartment or
-	// to change its bit.
+	// to change its bit. The controller keeps the last epoch if this object is deleted,
+	// so the same rule applies to a new object.
 	//
 	// +kubebuilder:validation:Minimum=1
 	// +required

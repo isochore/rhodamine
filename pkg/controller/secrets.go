@@ -40,9 +40,11 @@ const (
 	authorityConfigMap    = "ca"
 	geneveSecret          = "geneve-key"
 	interceptionSecret    = "interception-ca"
+	dictionarySecret      = "dictionary-epochs"
 	interceptionConfigMap = "laminar-interception-ca"
 	authorityFile         = "ca.crt"
 	geneveFile            = "keys.json"
+	dictionaryFile        = "epochs.json"
 
 	interceptionResource = "interception-ca"
 	fieldOwner           = client.FieldOwner("laminar-controller")
@@ -231,6 +233,7 @@ func rotateGeneveKeys(keys []geneveKey, now time.Time) []geneveKey {
 type ownSecrets struct {
 	authorities, interception []authority
 	geneve                    []geneveKey
+	dictionary                dictionaryRecord
 	emergencyValidity         time.Duration
 }
 
@@ -255,7 +258,7 @@ func (b *stateBuilder) readOwnSecrets(ctx context.Context, all []metav1.PartialO
 	current := map[string]*corev1.Secret{}
 	for i := range all {
 		o := &all[i]
-		if o.Namespace != b.opts.Namespace || !slices.Contains([]string{authoritySecret, geneveSecret, interceptionSecret}, o.Name) {
+		if o.Namespace != b.opts.Namespace || !slices.Contains([]string{authoritySecret, geneveSecret, interceptionSecret, dictionarySecret}, o.Name) {
 			continue
 		}
 		if old := b.own[o.Name]; old != nil && old.ResourceVersion == o.ResourceVersion {
@@ -277,10 +280,11 @@ func (b *stateBuilder) readOwnSecrets(ctx context.Context, all []metav1.PartialO
 		return current[name].Data
 	}
 	out := ownSecrets{emergencyValidity: b.opts.EmergencyValidity}
-	var errs [3]error
+	var errs [4]error
 	out.authorities, errs[0] = parseAuthorities(data(authoritySecret))
 	out.interception, errs[1] = parseAuthorities(data(interceptionSecret))
 	out.geneve, errs[2] = parseGeneveKeys(data(geneveSecret))
+	out.dictionary, errs[3] = parseDictionaryRecord(data(dictionarySecret))
 	return out, errors.Join(errs[:]...)
 }
 
@@ -317,7 +321,7 @@ func (r *secretReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	}
 
 	now := time.Now()
-	var errs []error
+	errs := []error{r.dictionary(ctx)}
 	if r.opts.SPIFFE == nil {
 		errs = append(errs, r.authority(ctx, authoritySecret, "Laminar controller CA", now, func(ca string) error {
 			return r.publish(ctx, r.opts.Namespace, authorityConfigMap, "controller", ca)
@@ -346,6 +350,34 @@ func (r *secretReconciler) authority(ctx context.Context, name, commonName strin
 		return err
 	}
 	return r.write(ctx, secret, name, encodeAuthorities(authorities))
+}
+
+// dictionary stores the epochs of the dictionary. Replicas use an epoch only after
+// this, so that the record has each epoch that a label can have.
+func (r *secretReconciler) dictionary(ctx context.Context) error {
+	d := &v1alpha1.CompartmentDictionary{}
+	if err := r.client.Get(ctx, types.NamespacedName{Name: v1alpha1.DictionaryName}, d); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("reading the dictionary: %w", err)
+	}
+	secret, err := readSecret(ctx, r.live, r.opts.Namespace, dictionarySecret)
+	if err != nil {
+		return err
+	}
+	record, err := parseDictionaryRecord(secret.Data)
+	if err != nil {
+		return fmt.Errorf("the Secret %s is not valid: %w", dictionarySecret, err)
+	}
+	next, err := record.accept(d.Spec)
+	if err != nil {
+		return nil // the status of the dictionary has the error
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return fmt.Errorf("encoding the epochs of the dictionary: %w", err)
+	}
+	return r.write(ctx, secret, dictionarySecret, map[string][]byte{dictionaryFile: data})
 }
 
 func (r *secretReconciler) geneve(ctx context.Context, now time.Time) error {

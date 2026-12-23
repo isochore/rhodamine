@@ -146,7 +146,8 @@ spec:
               epoch:
                 description: |-
                   Epoch identifies the version of the bits. Increase it to remove a compartment or
-                  to change its bit.
+                  to change its bit. The controller keeps the last epoch if this object is deleted,
+                  so the same rule applies to a new object.
                 format: int32
                 minimum: 1
                 type: integer

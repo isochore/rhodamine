@@ -15,6 +15,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -36,6 +38,9 @@ type stateBuilder struct {
 
 	prev     *state
 	compiled map[string]*compiled
+	pods     map[types.UID]*podResources // for the labels in secrets and claims
+	secrets  objectLabels
+	claims   map[types.NamespacedName]claim
 	own      map[string]*corev1.Secret // own Secrets, by name
 	faults   map[string]string
 }
@@ -48,6 +53,7 @@ type compiled struct {
 	resource  *pb.Resource
 	bindings  []string
 	intercept bool
+	lease     bool
 	err       error
 }
 
@@ -56,7 +62,14 @@ type report struct {
 	policies   []policyReport
 	bindings   []bindingReport
 	dictionary *v1alpha1.CompartmentDictionary
+	stored     *dictionaryReport // nil = the leader did not store the change yet
 	services   map[types.NamespacedName]policy.Service
+}
+
+type dictionaryReport struct {
+	object *v1alpha1.CompartmentDictionary
+	record dictionaryRecord
+	err    error
 }
 
 type policyReport struct {
@@ -141,17 +154,19 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	if err != nil {
 		return nil, err
 	}
-	dictionary := &v1alpha1.CompartmentDictionary{}
-	if err := b.cached.Get(ctx, types.NamespacedName{Name: v1alpha1.DictionaryName}, dictionary); client.IgnoreNotFound(err) != nil {
-		return nil, fmt.Errorf("reading the dictionary: %w", err)
-	} else if err != nil {
-		dictionary = nil
-	}
-	faults := map[string]string{}
 	secrets, err := b.listSecrets(ctx)
 	if err != nil {
 		return nil, err
 	}
+	own, err := b.readOwnSecrets(ctx, secrets)
+	if err != nil {
+		return nil, err
+	}
+	dictionary, stored, err := b.dictionary(ctx, own.dictionary)
+	if err != nil {
+		return nil, err
+	}
+	faults := map[string]string{}
 	claims, err := b.listClaims(ctx, dictionary, faults)
 	if err != nil {
 		return nil, err
@@ -165,15 +180,21 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		b:          b,
 		in:         o,
 		dictionary: dictionary,
+		record:     own.dictionary,
+		report:     report{dictionary: dictionary, stored: stored},
 		secrets:    secretLabels(secrets, dictionary, faults),
 		claims:     claims,
 		resolved:   b.resolve(o),
 		sets:       map[string]*compiled{},
+		pods:       make(map[types.UID]*podResources, len(b.pods)),
 		peers:      map[netip.Addr]*pb.Resource{},
 		intercept:  map[string]struct{}{},
 		global:     map[string]*pb.Resource{},
 		gateway:    map[string]*pb.Resource{},
 		nodes:      map[string]map[string]*pb.Resource{},
+	}
+	if !maps.Equal(p.secrets, b.secrets) || !maps.Equal(p.claims, b.claims) {
+		b.pods = nil
 	}
 	p.addCommon(now)
 	p.addBindings()
@@ -181,10 +202,6 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	p.addPods()
 	p.addServices()
 
-	own, err := b.readOwnSecrets(ctx, secrets)
-	if err != nil {
-		return nil, err
-	}
 	next.authorities = own.authorities
 	geneve := own.geneveResources()
 	if len(own.interception) > 0 {
@@ -211,9 +228,33 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		next.nodes[name] = segmentOf(b.prev.nodes[name], resources)
 	}
 	b.prev, b.compiled = next, p.sets
+	b.pods, b.secrets, b.claims = p.pods, p.secrets, p.claims
 	b.logFaults(faults)
 	policySets.Set(float64(len(p.sets)))
 	return next, nil
+}
+
+// errDictionaryNotStored delays the state. A state without the compartments would
+// give pods labels that are too strict, and a label cannot become weaker.
+var errDictionaryNotStored = errors.New("the leader did not store the epochs of the dictionary yet")
+
+// dictionary returns the dictionary that applies. It is nil if there is no object.
+func (b *stateBuilder) dictionary(ctx context.Context, record dictionaryRecord) (*v1alpha1.CompartmentDictionary, *dictionaryReport, error) {
+	object := &v1alpha1.CompartmentDictionary{}
+	if err := b.cached.Get(ctx, types.NamespacedName{Name: v1alpha1.DictionaryName}, object); apierrors.IsNotFound(err) {
+		return nil, nil, nil
+	} else if err != nil {
+		return nil, nil, fmt.Errorf("reading the dictionary: %w", err)
+	}
+	if record.Current == nil {
+		return nil, nil, errDictionaryNotStored
+	}
+	applied := record.apply(object)
+	next, err := record.accept(object.Spec)
+	if !equality.Semantic.DeepEqual(next, record) {
+		return applied, nil, nil
+	}
+	return applied, &dictionaryReport{object, record, err}, nil
 }
 
 func (b *stateBuilder) logFaults(faults map[string]string) {
@@ -263,7 +304,7 @@ func (b *stateBuilder) listClaims(ctx context.Context, d *v1alpha1.CompartmentDi
 			faults[source] = err.Error()
 		}
 		if found {
-			out[client.ObjectKeyFromObject(o)] = claim{o.Spec.VolumeName, &label}
+			out[client.ObjectKeyFromObject(o)] = claim{o.Spec.VolumeName, label}
 		}
 	}
 	return out, nil
@@ -300,12 +341,14 @@ type pass struct {
 	b          *stateBuilder
 	in         objects
 	dictionary *v1alpha1.CompartmentDictionary
+	record     dictionaryRecord
 	secrets    objectLabels
 	claims     map[types.NamespacedName]claim
 	resolved   map[types.NamespacedName]policy.Service
 
 	report    report
 	sets      map[string]*compiled
+	pods      map[types.UID]*podResources
 	granted   map[string]*bindingReport
 	peers     map[netip.Addr]*pb.Resource
 	intercept map[string]struct{} // nodes that need the interception CA
@@ -331,7 +374,7 @@ func (s *pass) addCommon(now time.Time) {
 		TrustDomain: s.b.opts.TrustDomain, ClusterDomain: s.b.settings.ClusterDomain, InternalCidrs: internal,
 	}}})
 	if s.dictionary != nil {
-		add(true, &pb.Resource{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: dictionaryResource(s.dictionary)}})
+		add(true, s.record.resource())
 	}
 	for _, n := range s.in.flowNodes {
 		for _, k := range n.Status.Keys {
@@ -340,7 +383,7 @@ func (s *pass) addCommon(now time.Time) {
 			}
 		}
 	}
-	s.report.dictionary, s.report.services = s.dictionary, s.resolved
+	s.report.services = s.resolved
 	for _, p := range s.in.policies {
 		r := policyReport{object: p}
 		if r.selector, r.err = metav1.LabelSelectorAsSelector(&p.Spec.WorkloadSelector); r.err != nil {
@@ -348,35 +391,6 @@ func (s *pass) addCommon(now time.Time) {
 		}
 		s.report.policies = append(s.report.policies, r)
 	}
-}
-
-// dictionaryEpochs returns the current and the previous epoch. The status can be
-// older than the spec, because only the leader writes it.
-func dictionaryEpochs(d *v1alpha1.CompartmentDictionary) (current, previous *v1alpha1.DictionaryEpoch) {
-	current = &v1alpha1.DictionaryEpoch{Epoch: d.Spec.Epoch, Bits: make(map[string]int32, len(d.Spec.Compartments))}
-	for _, c := range d.Spec.Compartments {
-		current.Bits[string(c.Name)] = c.BitIndex
-	}
-	if d.Status.Current != nil && d.Status.Current.Epoch < d.Spec.Epoch {
-		return current, d.Status.Current
-	}
-	return current, d.Status.Previous
-}
-
-func dictionaryResource(d *v1alpha1.CompartmentDictionary) *pb.Dictionary {
-	bits := func(e *v1alpha1.DictionaryEpoch) map[string]uint32 {
-		out := make(map[string]uint32, len(e.Bits))
-		for name, bit := range e.Bits {
-			out[name] = uint32(bit)
-		}
-		return out
-	}
-	current, previous := dictionaryEpochs(d)
-	out := &pb.Dictionary{Epoch: uint32(current.Epoch), Bits: bits(current)}
-	if previous != nil {
-		out.PreviousEpoch, out.PreviousBits = uint32(previous.Epoch), bits(previous)
-	}
-	return out
 }
 
 // addBindings computes the effective transform of each binding.
@@ -473,7 +487,7 @@ func (s *pass) addNamespaces() {
 		join(name.Namespace, l)
 	}
 	for name, c := range s.claims {
-		join(name.Namespace, *c.label)
+		join(name.Namespace, c.label)
 	}
 	for namespace, policies := range byNamespace {
 		set := s.compile(policies)
@@ -521,7 +535,7 @@ func (s *pass) compile(policies []*policyReport) *compiled {
 	in := policy.Input{Dictionary: s.dictionary, Services: map[types.NamespacedName]policy.Service{}, Settings: s.b.settings}
 	var inputs []string
 	if s.dictionary != nil {
-		inputs = append(inputs, version(s.dictionary))
+		inputs = append(inputs, fmt.Sprint(s.record.Current.Bits))
 	}
 	for _, r := range policies {
 		inputs = append(inputs, version(r.object))
@@ -557,16 +571,20 @@ func version(o metav1.Object) string {
 
 func compileSet(in policy.Input) *compiled {
 	defer observe(compileSeconds, time.Now())
+	mode, _ := policy.Granularity(in.Policies)
+	c := &compiled{lease: mode == pb.Granularity_GRANULARITY_LEASE}
 	set, err := policy.Compile(in)
 	if err != nil {
 		slog.Error("a policy is not valid, so nodes do not register its pods", "error", err)
-		return &compiled{err: err}
+		c.err = err
+		return c
 	}
 	name, err := policy.Name(set)
 	if err != nil {
-		return &compiled{err: err}
+		c.err = err
+		return c
 	}
-	c := &compiled{resource: &pb.Resource{Name: name, Kind: &pb.Resource_PolicySet{PolicySet: set}}}
+	c.resource = &pb.Resource{Name: name, Kind: &pb.Resource_PolicySet{PolicySet: set}}
 	for _, rule := range set.Rules {
 		c.intercept = c.intercept || rule.Tls == pb.TlsMode_TLS_MODE_INTERCEPT
 		for _, g := range rule.SinkGuards {
@@ -605,63 +623,96 @@ func (s *pass) addPods() {
 		}
 		var set *compiled
 		if len(selected) > 0 {
-			// Without a pod resource, the agent blocks the pod.
-			if set = s.compile(selected); set.err != nil {
-				continue
-			}
+			set = s.compile(selected)
 		}
 		if p.Spec.NodeName == "" {
 			continue
 		}
-		s.addPod(p, set, cmp.Or(uids[p.UID], p.UID), candidates[types.NamespacedName{Namespace: p.Namespace, Name: p.Spec.ServiceAccountName}])
+		s.addPod(p, podInput{
+			version: p.ResourceVersion,
+			uid:     cmp.Or(uids[p.UID], p.UID),
+			binding: candidates[types.NamespacedName{Namespace: p.Namespace, Name: p.Spec.ServiceAccountName}],
+			set:     set,
+		})
 	}
 	for _, r := range s.peers {
 		s.global[r.Name] = r
 	}
 }
 
-func (s *pass) addPod(p *corev1.Pod, set *compiled, uid types.UID, binding string) {
+// podResources has the resources of a pod and the input that they depend on.
+type podResources struct {
+	input podInput
+	pod   *pb.Resource
+	addrs []netip.Addr
+	peers []*pb.Resource // one for each address of a governed pod
+}
+
+type podInput struct {
+	version string
+	uid     types.UID
+	binding string
+	set     *compiled // nil = no policy selects the pod
+}
+
+func (s *pass) addPod(p *corev1.Pod, in podInput) {
+	pod := s.b.pods[p.UID]
+	if pod == nil || pod.input != in {
+		pod = s.newPod(p, in)
+	}
+	s.pods[p.UID] = pod
+	for i, peer := range pod.peers {
+		s.peers[pod.addrs[i]] = peer
+	}
+	if in.set != nil && in.set.err != nil {
+		return // Without a pod resource, the agent blocks the pod.
+	}
 	resources := s.nodes[p.Spec.NodeName]
 	if resources == nil {
 		resources = map[string]*pb.Resource{}
 		s.nodes[p.Spec.NodeName] = resources
 	}
-	addrs := podAddrs(p)
+	resources[pod.pod.Name] = pod.pod
+	if in.binding != "" {
+		s.addBinding(resources, in.binding)
+	}
+	if in.set != nil {
+		s.addSet(resources, in.set)
+		if in.set.intercept {
+			s.intercept[p.Spec.NodeName] = struct{}{}
+		}
+	}
+}
+
+func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	initial, volumes := podLabels(p, s.secrets, s.claims)
 	pod := &pb.Pod{
-		Uid:               string(uid),
+		Uid:               string(in.uid),
 		Namespace:         p.Namespace,
 		Name:              p.Name,
 		ServiceAccount:    p.Spec.ServiceAccountName,
 		HostNetwork:       p.Spec.HostNetwork,
 		Initial:           initial.Proto(),
 		Volumes:           volumes,
-		Binding:           binding,
+		Binding:           in.binding,
 		CommandOverridden: commandOverridden(p),
 	}
-	for _, addr := range addrs {
-		pod.Ips = append(pod.Ips, addr.String())
+	if in.set != nil {
+		pod.PolicySet = in.set.resource.GetName()
 	}
-	if binding != "" {
-		s.addBinding(resources, binding)
-	}
-	if set != nil {
-		pod.PolicySet = set.resource.Name
-		s.addSet(resources, set)
-		if set.intercept {
-			s.intercept[p.Spec.NodeName] = struct{}{}
-		}
+	out := &podResources{input: in, addrs: podAddrs(p)}
+	for _, addr := range out.addrs {
+		ip := addr.String()
+		pod.Ips = append(pod.Ips, ip)
 		// The address of a host-network pod is the address of the node.
-		if !p.Spec.HostNetwork {
-			lease := set.resource.GetPolicySet().Granularity == pb.Granularity_GRANULARITY_LEASE
-			for _, addr := range addrs {
-				s.peers[addr] = &pb.Resource{Name: "peer/" + addr.String(), Kind: &pb.Resource_Peer{
-					Peer: &pb.Peer{Ip: addr.String(), Node: p.Spec.NodeName, LeaseScope: lease},
-				}}
-			}
+		if in.set != nil && !p.Spec.HostNetwork {
+			out.peers = append(out.peers, &pb.Resource{Name: "peer/" + ip, Kind: &pb.Resource_Peer{
+				Peer: &pb.Peer{Ip: ip, Node: p.Spec.NodeName, LeaseScope: in.set.lease},
+			}})
 		}
 	}
-	resources["pod/"+string(uid)] = &pb.Resource{Name: "pod/" + string(uid), Kind: &pb.Resource_Pod{Pod: pod}}
+	out.pod = &pb.Resource{Name: "pod/" + string(in.uid), Kind: &pb.Resource_Pod{Pod: pod}}
+	return out
 }
 
 // addServices adds each Service that has a governed endpoint. The proxy selects

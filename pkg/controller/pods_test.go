@@ -50,7 +50,7 @@ func TestPodLabels(t *testing.T) {
 	name := func(n string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: n} }
 	secrets := objectLabels{name("s0"): label(0), name("s1"): label(1), name("s2"): label(2), name("s3"): label(3), {Namespace: "other", Name: "s4"}: label(4)}
 	bound, unbound, scratch := label(5), label(6), label(7)
-	claims := map[types.NamespacedName]claim{name("bound"): {"pv-1", &bound}, name("unbound"): {"", &unbound}, name("pod-scratch"): {"pv-2", &scratch}}
+	claims := map[types.NamespacedName]claim{name("bound"): {"pv-1", bound}, name("unbound"): {"", unbound}, name("pod-scratch"): {"pv-2", scratch}}
 
 	envFrom := func(secret string) []corev1.EnvFromSource {
 		return []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: secret}}}}

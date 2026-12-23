@@ -73,7 +73,7 @@ func annotatedLabel(o metav1.Object, dictionary *v1alpha1.CompartmentDictionary,
 // claim is the part of a PersistentVolumeClaim that a pod needs.
 type claim struct {
 	volume string // name of the PersistentVolume; empty = not bound
-	label  *lattice.Label
+	label  lattice.Label
 }
 
 // podLabels returns the label that a pod has at its start, and the labels of its
@@ -134,13 +134,13 @@ func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedN
 			if v.PersistentVolumeClaim != nil {
 				name = v.PersistentVolumeClaim.ClaimName
 			}
-			c := claims[types.NamespacedName{Namespace: p.Namespace, Name: name}]
+			c, ok := claims[types.NamespacedName{Namespace: p.Namespace, Name: name}]
 			switch {
-			case c.label == nil:
+			case !ok:
 			case c.volume == "":
-				initial = initial.Join(*c.label)
+				initial = initial.Join(c.label)
 			default:
-				addVolume(c.volume, *c.label)
+				addVolume(c.volume, c.label)
 			}
 		}
 	}

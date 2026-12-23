@@ -31,12 +31,15 @@ func (r *statusReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		return ctrl.Result{}, nil // the first state starts a new request
 	}
 	var errs []error
-	if d := st.report.dictionary; d != nil {
-		next := d.DeepCopy()
-		next.Status.Current, next.Status.Previous = dictionaryEpochs(d)
-		setCondition(&next.Status.Conditions, d.Generation, v1alpha1.ConditionAccepted, true, "Accepted", "")
-		// The next epoch depends on this one, so the write must not use an old object.
-		errs = append(errs, r.write(ctx, d, next, client.MergeFromWithOptimisticLock{}))
+	if d := st.report.stored; d != nil {
+		next := d.object.DeepCopy()
+		next.Status.Current, next.Status.Previous = d.record.Current, d.record.Previous
+		reason, message := "Accepted", ""
+		if d.err != nil {
+			reason, message = "EpochNotPermitted", d.err.Error()
+		}
+		setCondition(&next.Status.Conditions, next.Generation, v1alpha1.ConditionAccepted, d.err == nil, reason, message)
+		errs = append(errs, r.write(ctx, d.object, next))
 	}
 	bindings := map[string]*bindingReport{}
 	for i := range st.report.bindings {
@@ -108,11 +111,11 @@ func message(findings []policy.Finding) string {
 }
 
 // write patches the status if it changed.
-func (r *statusReconciler) write(ctx context.Context, old, next client.Object, opts ...client.MergeFromOption) error {
+func (r *statusReconciler) write(ctx context.Context, old, next client.Object) error {
 	if equality.Semantic.DeepEqual(old, next) {
 		return nil
 	}
-	err := client.IgnoreNotFound(r.client.Status().Patch(ctx, next, client.MergeFromWithOptions(old, opts...)))
+	err := client.IgnoreNotFound(r.client.Status().Patch(ctx, next, client.MergeFrom(old)))
 	if err != nil {
 		return fmt.Errorf("writing the status of %s: %w", client.ObjectKeyFromObject(old), err)
 	}
