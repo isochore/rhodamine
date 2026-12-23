@@ -1,7 +1,6 @@
 package enforcer
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -29,14 +28,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/configstream"
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
@@ -88,38 +85,12 @@ func resources() []*pb.Resource {
 	}
 }
 
-type controlPlane struct {
-	pb.UnimplementedControlPlaneServer
-
-	token  string
-	deltas chan *pb.ConfigDelta // nil ends the stream
-}
-
-func (c *controlPlane) StreamNodeConfig(stream pb.ControlPlane_StreamNodeConfigServer) error {
-	md, _ := metadata.FromIncomingContext(stream.Context())
-	if got := md.Get("authorization"); !slices.Equal(got, []string{"Bearer " + c.token}) {
-		return status.Errorf(codes.Unauthenticated, "token = %q", got)
+func byName(resources []*pb.Resource) map[string]*pb.Resource {
+	m := map[string]*pb.Resource{}
+	for _, r := range resources {
+		m[r.Name] = r
 	}
-	report, err := stream.Recv()
-	if err != nil {
-		return err
-	}
-	if report.GetHello().GetRole() != pb.Hello_ROLE_GATEWAY {
-		return status.Errorf(codes.InvalidArgument, "role = %v", report.GetHello().GetRole())
-	}
-	for {
-		select {
-		case <-stream.Context().Done():
-			return nil
-		case d := <-c.deltas:
-			if d == nil {
-				return status.Error(codes.Unavailable, "restart")
-			}
-			if err := stream.Send(d); err != nil {
-				return err
-			}
-		}
-	}
+	return m
 }
 
 // certificate is a self-signed certificate for 127.0.0.1, in PEM.
@@ -156,25 +127,6 @@ func (c certificate) write(t *testing.T, certFile, keyFile string) {
 	writeFile(t, keyFile, string(c.key))
 }
 
-// startController returns a control plane with TLS, and the options to connect to it.
-func startController(t *testing.T) (*controlPlane, string, func() ([]grpc.DialOption, error)) {
-	t.Helper()
-	cert := newCertificate(t)
-	dir := t.TempDir()
-	caFile, tokenFile := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "token")
-	writeFile(t, caFile, string(cert.cert))
-	writeFile(t, tokenFile, "sa-token\n")
-	pair, err := tls.X509KeyPair(cert.cert, cert.key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	c := &controlPlane{token: "sa-token", deltas: make(chan *pb.ConfigDelta)}
-	server := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&pair)))
-	pb.RegisterControlPlaneServer(server, c)
-	return c, serve(t, server), TokenSecurity(caFile, tokenFile)
-}
-
 func serve(t *testing.T, server *grpc.Server) string {
 	t.Helper()
 	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -197,9 +149,7 @@ func writeFile(t *testing.T, path, content string) {
 func newServer(t *testing.T, change func(*Server)) (*Server, authv3.AuthorizationClient) {
 	t.Helper()
 	s := &Server{Store: NewStore(1000), Metrics: NewMetrics(prometheus.NewRegistry()), Log: slog.New(slog.DiscardHandler)}
-	snapshot := map[string]*pb.Resource{}
-	applyDelta(snapshot, &pb.ConfigDelta{Upserts: resources()})
-	if err := s.Store.replace(snapshot); err == nil || !strings.Contains(err.Error(), "prod/ledger/bad") {
+	if err := s.Store.replace(byName(resources())); err == nil || !strings.Contains(err.Error(), "prod/ledger/bad") {
 		t.Fatalf("replace() = %v, want only an error for the guard prod/ledger/bad", err)
 	}
 	if change != nil {
@@ -573,64 +523,46 @@ func TestPolicyDir(t *testing.T) {
 	}
 }
 
-func TestControllerKeepsTheConfiguration(t *testing.T) {
-	controller, address, security := startController(t)
-	store := NewStore(10)
-	s := &Server{Store: store, Metrics: NewMetrics(prometheus.NewRegistry()), Log: slog.New(slog.DiscardHandler)}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		(&Controller{Address: address, Security: security, Store: store, Metrics: s.Metrics, Log: s.Log}).Run(ctx)
-	}()
-	defer func() { cancel(); <-done }()
-
-	status := func(guard string) int {
-		response, err := s.Check(t.Context(), checkRequest("GET", envelope(t, clean, "GET", nil), sink(guard)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if response.GetOkResponse() != nil {
-			return 200
-		}
-		return int(response.GetDeniedResponse().GetStatus().GetCode())
-	}
-	eventually := func(what, guard string, want int) {
+func TestControllerClient(t *testing.T) {
+	s := &Server{Store: NewStore(10), Metrics: NewMetrics(prometheus.NewRegistry()), Log: slog.New(slog.DiscardHandler)}
+	client := ControllerClient(configstream.Options{}, "test", s.Store, s.Metrics, s.Log)
+	expect := func(step string, connected float64, want map[string]int) {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for status(guard) != want {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: the status of guard %q is %d, want %d", what, guard, status(guard), want)
+		if got := testutil.ToFloat64(s.Metrics.connected); got != connected {
+			t.Errorf("%s: enforcer_controller_connected = %v, want %v", step, got, connected)
+		}
+		for guard, code := range want {
+			response, err := s.Check(t.Context(), checkRequest("GET", envelope(t, clean, "GET", nil), sink(guard)))
+			if err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(time.Millisecond)
+			got := 200
+			if response.GetOkResponse() == nil {
+				got = int(response.GetDeniedResponse().GetStatus().GetCode())
+			}
+			if got != code {
+				t.Errorf("%s: the status of guard %q is %d, want %d", step, guard, got, code)
+			}
 		}
 	}
-	if got := status("all"); got != 503 {
-		t.Errorf("status before the snapshot = %d, want 503", got)
+	if client.Hello.Role != pb.Hello_ROLE_GATEWAY {
+		t.Errorf("role = %v, want ROLE_GATEWAY", client.Hello.Role)
 	}
+	expect("no configuration", 0, map[string]int{"all": 503})
 
-	all := resources()
-	controller.deltas <- &pb.ConfigDelta{Upserts: all[:3]}
-	controller.deltas <- &pb.ConfigDelta{Upserts: all[3:], Synced: true}
-	eventually("snapshot", "all", 200)
+	client.Configure(byName(resources()))
+	expect("snapshot", 1, map[string]int{"all": 200, "two-versions": 200, "new": 403})
 
-	added := &pb.Resource{Name: "policyset/3", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Rules: []*pb.Rule{{
+	changed := byName(resources())
+	delete(changed, "policyset/2")
+	changed["policyset/3"] = &pb.Resource{Name: "policyset/3", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Rules: []*pb.Rule{{
 		SinkGuards: []*pb.SinkGuard{{Name: "prod/ledger/new"}},
 	}}}}}
-	controller.deltas <- &pb.ConfigDelta{Upserts: []*pb.Resource{added}, Removed: []string{"policyset/2"}, Synced: true}
-	eventually("new guard", "new", 200)
-	eventually("removed guard", "two-versions", 403)
+	client.Configure(changed)
+	expect("change", 1, map[string]int{"all": 200, "two-versions": 403, "new": 200})
 
-	controller.deltas <- nil
-	for testutil.ToFloat64(s.Metrics.connected) != 0 {
-		time.Sleep(time.Millisecond)
-	}
-	if got := status("new"); got != 200 {
-		t.Errorf("status without a connection = %d, want 200", got)
-	}
-	controller.deltas <- &pb.ConfigDelta{Upserts: all, Synced: true}
-	eventually("guard that the second snapshot does not have", "new", 403)
-	eventually("guard that the second snapshot has", "two-versions", 200)
+	client.Disconnected()
+	expect("no connection", 0, map[string]int{"all": 200, "new": 200})
 }
 
 func TestReplaceRemovesKeys(t *testing.T) {

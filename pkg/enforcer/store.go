@@ -72,11 +72,10 @@ func (s *Store) Bundle() (bundle []byte, etag string) {
 	return s.bundle, s.etag
 }
 
-// replace changes the configuration to the resources of a snapshot. Its error
-// lists the resources that are not valid. They have no effect, so an envelope or
-// a route that needs one of them is denied.
+// replace changes the configuration to these resources and keeps the map. Its
+// error lists the resources that are not valid. They have no effect, so an
+// envelope or a route that needs one of them is denied.
 func (s *Store) replace(resources map[string]*pb.Resource) error {
-	resources = maps.Clone(resources)
 	maps.DeleteFunc(resources, func(_ string, r *pb.Resource) bool { return !isGatewayResource(r) })
 
 	s.mu.Lock()
@@ -119,24 +118,6 @@ func (s *Store) replace(resources map[string]*pb.Resource) error {
 	sum := sha256.Sum256(b)
 	s.bundle, s.etag, s.synced = b, `"`+hex.EncodeToString(sum[:])+`"`, true
 	return errors.Join(errs...)
-}
-
-// change applies a message that follows a snapshot.
-func (s *Store) change(d *pb.ConfigDelta) error {
-	s.mu.RLock()
-	resources := maps.Clone(s.resources)
-	s.mu.RUnlock()
-	applyDelta(resources, d)
-	return s.replace(resources)
-}
-
-func applyDelta(resources map[string]*pb.Resource, d *pb.ConfigDelta) {
-	for _, r := range d.Upserts {
-		resources[r.Name] = r
-	}
-	for _, name := range d.Removed {
-		delete(resources, name)
-	}
 }
 
 func isGatewayResource(r *pb.Resource) bool {

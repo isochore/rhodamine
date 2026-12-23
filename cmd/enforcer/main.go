@@ -22,11 +22,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/isoyuki/laminar/pkg/configstream"
 	"github.com/isoyuki/laminar/pkg/enforcer"
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
@@ -35,8 +35,7 @@ const shutdownTimeout = 10 * time.Second
 
 type options struct {
 	listen, bundleListen, metricsListen          string
-	controller, caFile, tokenFile                string
-	spiffeSocket, controllerID                   string
+	controller                                   configstream.Options
 	tlsCertFile, tlsKeyFile                      string
 	bundleTokenFile, policyDir                   string
 	externalSecrecy, externalIntegrity, maxNonce uint
@@ -48,11 +47,11 @@ func main() {
 	flag.StringVar(&o.listen, "listen-address", ":9191", "address of the ext_authz gRPC server")
 	flag.StringVar(&o.bundleListen, "bundle-listen-address", ":9192", "address of the HTTP server for the Envoy filter")
 	flag.StringVar(&o.metricsListen, "metrics-listen-address", ":9467", "address of /metrics, /healthz, and /readyz")
-	flag.StringVar(&o.controller, "controller-address", "controller.laminar-system.svc:9443", "address of the controller")
-	flag.StringVar(&o.caFile, "controller-ca-file", "/etc/controller-ca/ca.crt", "CA certificate of the controller")
-	flag.StringVar(&o.tokenFile, "token-file", "/var/run/secrets/controller/token", "ServiceAccount token for the audience laminar-controller")
-	flag.StringVar(&o.spiffeSocket, "spiffe-socket", "", "path of the SPIFFE Workload API socket; it replaces the CA and the token")
-	flag.StringVar(&o.controllerID, "controller-spiffe-id", "", "SPIFFE ID of the controller; necessary with -spiffe-socket")
+	flag.StringVar(&o.controller.Address, "controller-address", "controller.laminar-system.svc:9443", "address of the controller")
+	flag.StringVar(&o.controller.CAFile, "controller-ca-file", "/etc/laminar/ca/ca.crt", "CA certificate of the controller")
+	flag.StringVar(&o.controller.TokenFile, "token-file", "/var/run/secrets/laminar/token", "ServiceAccount token for the audience laminar-controller")
+	flag.StringVar(&o.controller.SpiffeSocket, "spiffe-socket", "", "path of the SPIFFE Workload API socket; it replaces the CA and the token")
+	flag.StringVar(&o.controller.SpiffeID, "controller-spiffe-id", "", "SPIFFE ID of the controller; necessary with -spiffe-socket")
 	flag.StringVar(&o.tlsCertFile, "tls-cert-file", "", "certificate of the ext_authz and bundle servers; without it, they use plain text, which is safe only in a mesh that has mutual TLS")
 	flag.StringVar(&o.tlsKeyFile, "tls-key-file", "", "private key for -tls-cert-file")
 	flag.StringVar(&o.bundleTokenFile, "bundle-token-file", "", "file with the bearer token of the Envoy filter; without it, there is no bundle server")
@@ -93,17 +92,6 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	metrics := enforcer.NewMetrics(registry)
 	store := enforcer.NewStore(int(o.maxNonce))
 
-	security := enforcer.TokenSecurity(o.caFile, o.tokenFile)
-	if o.spiffeSocket != "" {
-		source, err := workloadapi.NewX509Source(ctx, workloadapi.WithClientOptions(workloadapi.WithAddr("unix://"+o.spiffeSocket)))
-		if err != nil {
-			return fmt.Errorf("reading the SVID: %w", err)
-		}
-		defer source.Close() //nolint:errcheck // the process ends
-		if security, err = enforcer.SPIFFESecurity(source, o.controllerID); err != nil {
-			return err
-		}
-	}
 	server := &enforcer.Server{
 		Store:        store,
 		External:     lattice.Label{Secrecy: uint8(o.externalSecrecy), Integrity: uint8(o.externalIntegrity)},
@@ -121,18 +109,18 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		version = info.Main.Version
 	}
-	controller := &enforcer.Controller{Address: o.controller, Security: security, Version: version, Store: store, Metrics: metrics, Log: log}
-
-	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { controller.Run(ctx); return nil })
-	if server.Policies != nil {
-		g.Go(func() error { server.Policies.Run(ctx, metrics, log); return nil })
-	}
+	controller := enforcer.ControllerClient(o.controller, version, store, metrics, log)
 
 	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", o.listen)
 	if err != nil {
 		return fmt.Errorf("opening the ext_authz listener: %w", err)
 	}
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return controller.Run(ctx) })
+	if server.Policies != nil {
+		g.Go(func() error { server.Policies.Run(ctx, metrics, log); return nil })
+	}
+
 	rpc := grpc.NewServer(rpcOptions...)
 	authv3.RegisterAuthorizationServer(rpc, server)
 	g.Go(func() error { return rpc.Serve(listener) })
