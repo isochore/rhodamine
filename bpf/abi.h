@@ -12,6 +12,14 @@
 #define WIRE_DNS_PORT 15053
 #define HEARTBEAT_TIMEOUT_NS 3000000000ULL /* the value in heartbeat is CLOCK_BOOTTIME */
 
+/*
+ * Slot 0 of the map labels belongs to no subject. Its first word is LABELS_RETIRED
+ * when the agent replaces the map. A process that maps the labels reads this word
+ * after each access and a full fence. If the word is not zero, the access failed,
+ * and the process must open the pins again.
+ */
+#define LABELS_RETIRED 1
+
 enum guard_kind {
 	GUARD_ENFORCE,
 	GUARD_AUDIT,
@@ -28,6 +36,8 @@ enum rule_flag {
 enum pod_flag {
 	POD_TASK_SCOPE = 1 << 0,
 	POD_LEASE_SCOPE = 1 << 1,
+	/* The pod left TaskScope. Each label that a process or a socket gets also joins the pod. */
+	POD_TASK_JOIN = 1 << 2,
 };
 
 /* A lookup reads (exact port, all ports) in rules and in fqdn_rules. */
@@ -43,6 +53,12 @@ struct label {
 	__u16 flags;
 	__u32 lineage;
 	__u64 compartments;
+};
+
+/* The value of the map labels. A join writes direct first, and then all. */
+struct pod_label {
+	struct label all;
+	struct label direct; /* only the input that no lease has */
 };
 
 struct guard {

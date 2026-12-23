@@ -1,0 +1,169 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
+#pragma once
+
+#include <linux/bpf.h>
+#include <linux/if_ether.h>
+#include <linux/in.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+#include <bpf/bpf_endian.h>
+#include <bpf/bpf_helpers.h>
+#include <stdbool.h>
+#include "event.h"
+
+#define AF_INET 2
+#define AF_INET6 10
+#define MPTCP 262 /* the UAPI header has an enum, which some versions do not have */
+
+#define MAX_EXTENSION_HEADERS 6
+#define FRAGMENT_OFFSET4 0x1fff
+#define FRAGMENT_OFFSET6 0xfff8
+#define MAPPED_PREFIX bpf_htonl(0xffff)
+
+struct packet {
+	struct remote remote;
+	struct addr local;
+	bool payload;
+};
+
+static __always_inline void set_mapped(struct addr *a, __be32 v4)
+{
+	a->w[0] = 0;
+	a->w[1] = 0;
+	a->w[2] = MAPPED_PREFIX;
+	a->w[3] = v4;
+}
+
+static __always_inline bool is_mapped(const struct addr *a)
+{
+	return !a->w[0] && !a->w[1] && a->w[2] == MAPPED_PREFIX;
+}
+
+static __always_inline bool is_equal(const struct addr *a, const struct addr *b)
+{
+	return a->w[0] == b->w[0] && a->w[1] == b->w[1] && a->w[2] == b->w[2] && a->w[3] == b->w[3];
+}
+
+/* The kernel sends traffic for the unspecified address to the loopback device. */
+static __always_inline bool is_loopback(const struct addr *a)
+{
+	if (is_mapped(a))
+		return !a->w[3] || (a->w[3] & bpf_htonl(0xff000000)) == bpf_htonl(0x7f000000);
+	return !a->w[0] && !a->w[1] && !a->w[2] && (!a->w[3] || a->w[3] == bpf_htonl(1));
+}
+
+/* The packets of an MPTCP socket are TCP. Go and other runtimes use MPTCP by default. */
+static __always_inline __u8 wire_protocol(__u32 protocol)
+{
+	return protocol == MPTCP ? IPPROTO_TCP : protocol;
+}
+
+static __always_inline bool has_ports(__u8 protocol)
+{
+	switch (protocol) {
+	case IPPROTO_TCP:
+	case IPPROTO_UDP:
+	case IPPROTO_UDPLITE:
+	case IPPROTO_SCTP:
+	case IPPROTO_DCCP:
+		return true;
+	}
+	return false;
+}
+
+/* Returns the offset of the transport header, or -1. */
+static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, bool egress)
+{
+	int offset = sizeof(struct ipv6hdr);
+
+	for (int i = 0; i < MAX_EXTENSION_HEADERS; i++) {
+		__u8 h[4];
+
+		switch (*next) {
+		case IPPROTO_HOPOPTS:
+		case IPPROTO_DSTOPTS:
+		case IPPROTO_ROUTING:
+		case IPPROTO_FRAGMENT:
+			break;
+		default:
+			return offset;
+		}
+		if (bpf_skb_load_bytes(skb, offset, h, sizeof(h)))
+			return -1;
+		if (*next == IPPROTO_FRAGMENT) {
+			/* Only the first fragment has ports. */
+			if (*(__be16 *)&h[2] & bpf_htons(FRAGMENT_OFFSET6))
+				return -1;
+			offset += 8;
+		} else {
+			/* The final destination of a source route is not in the IP header. */
+			if (*next == IPPROTO_ROUTING && egress && h[3])
+				return -1;
+			offset += (h[1] + 1) * 8;
+		}
+		*next = h[0];
+	}
+	return -1;
+}
+
+/*
+ * Reads the endpoints of a packet. Returns -1 if they are not known. The kernel
+ * makes fragments after the egress hook and joins them before the ingress hook,
+ * so a fragment without ports here is from a raw socket.
+ */
+static __always_inline int parse(struct __sk_buff *skb, bool egress, struct packet *p)
+{
+	struct addr src, dst;
+	__be16 ports[2] = {};
+	__u8 protocol;
+	int offset;
+
+	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+		struct iphdr ip;
+
+		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)) || ip.version != 4 || ip.ihl < 5)
+			return -1;
+		if (ip.frag_off & bpf_htons(FRAGMENT_OFFSET4))
+			return -1;
+		/* IP options can contain a source route. IGMP uses the router alert. */
+		if (egress && ip.ihl != 5 && ip.protocol != IPPROTO_IGMP)
+			return -1;
+		set_mapped(&src, ip.saddr);
+		set_mapped(&dst, ip.daddr);
+		protocol = ip.protocol;
+		offset = ip.ihl * 4;
+	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
+		struct ipv6hdr ip;
+
+		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)) || ip.version != 6)
+			return -1;
+		__builtin_memcpy(&src, &ip.saddr, sizeof(src));
+		__builtin_memcpy(&dst, &ip.daddr, sizeof(dst));
+		protocol = ip.nexthdr;
+		offset = skip_extensions(skb, &protocol, egress);
+		if (offset < 0)
+			return -1;
+	} else {
+		return -1;
+	}
+
+	p->payload = true;
+	if (protocol == IPPROTO_TCP) {
+		struct tcphdr tcp;
+
+		if (bpf_skb_load_bytes(skb, offset, &tcp, sizeof(tcp)))
+			return -1;
+		ports[0] = tcp.source;
+		ports[1] = tcp.dest;
+		p->payload = skb->len > (__u32)offset + tcp.doff * 4;
+	} else if (has_ports(protocol) && bpf_skb_load_bytes(skb, offset, ports, sizeof(ports))) {
+		return -1;
+	}
+	p->remote.addr = egress ? dst : src;
+	p->remote.port = egress ? ports[1] : ports[0];
+	p->remote.protocol = protocol;
+	p->remote.pad = 0;
+	p->local = egress ? src : dst;
+	return 0;
+}

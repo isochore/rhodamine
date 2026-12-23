@@ -1,0 +1,453 @@
+//go:build linux
+
+package datapath
+
+import (
+	"errors"
+	"io/fs"
+	"maps"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
+)
+
+// flood sends one packet after the other until stop. No packet can leave.
+func flood(t *testing.T, client *sock, to netip.AddrPort) (stop func()) {
+	t.Helper()
+	var end atomic.Bool
+	done := make(chan int)
+	go func() {
+		passed := 0
+		for !end.Load() {
+			if err := client.sendTo("secret", to); !errors.Is(err, unix.EPERM) {
+				passed++
+			}
+		}
+		done <- passed
+	}()
+	return func() {
+		t.Helper()
+		end.Store(true)
+		if passed := <-done; passed != 0 {
+			t.Errorf("%d packets passed", passed)
+		}
+	}
+}
+
+func TestRestart(t *testing.T) {
+	n := newNode(t)
+	server := n.external(t, "server")
+	n.policy(t, policyID, guard(everyIPv4, denySecret()))
+	p := n.governed(t, "client", 0)
+	n.Join(p.slot, secret)
+	if err := n.AttachNetns(p.netns, true); err != nil {
+		t.Fatal(err)
+	}
+	receiver := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
+	stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), receiver.addr(t))
+	for range 5 {
+		n.load(t)
+	}
+	stop()
+	receiver.mustNotReceive(t, "after the restarts")
+	if got := n.Label(p.slot); got != secret {
+		t.Errorf("the label after the restart = %+v, want %+v", got, secret)
+	}
+	pods, err := n.Pods()
+	if want := (Pod{Slot: p.slot, Policy: policyID}); err != nil || len(pods) != 1 || pods[p.id] != want {
+		t.Errorf("Pods() = %+v, %v, want %+v", pods, err, want)
+	}
+	if policies, err := n.Policies(); err != nil || !slices.Equal(policies, []uint32{policyID}) {
+		t.Errorf("Policies() = %v, %v, want %d", policies, err, policyID)
+	}
+}
+
+// A different map size replaces the maps, the same as a new layout. All labels
+// must move, and also those that change during the move.
+func TestMigration(t *testing.T) {
+	n := newNode(t, func(c *Config, _ *Capabilities) { c.MaxPods = wireSlots })
+	source := n.external(t, "source")
+	set := guard(everyIPv4, denySecret())
+	want := lattice.Bottom
+	var senders []*sock
+	for i := range 64 + 255 {
+		l := lattice.Label{Integrity: 255, Compartments: 1 << i}
+		if i >= 64 {
+			l = lattice.Label{Integrity: uint8(254 + 64 - i)}
+		}
+		want = want.Join(l)
+		sender := source.listen(t, unix.SOCK_DGRAM, source.v4, 0)
+		prefix := guard(netip.PrefixFrom(source.v4, 32).String(), &pb.Rule{}).Prefixes[0]
+		prefix.Protocol, prefix.Port, prefix.Rule = unix.IPPROTO_UDP, uint32(sender.addr(t).Port()), uint32(i)+2
+		set.Rules = append(set.Rules, &pb.Rule{Index: prefix.Rule, Source: l.Proto()})
+		set.Prefixes = append(set.Prefixes, prefix)
+		senders = append(senders, sender)
+	}
+	if err := n.WritePolicy(policyID, set); err != nil {
+		t.Fatal(err)
+	}
+	tainted := n.governed(t, "tainted", 0)
+	n.Join(tainted.slot, secret)
+	stop := flood(t, tainted.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), netip.AddrPortFrom(source.v4, 9))
+	var receivers []*sock
+	var addresses []netip.AddrPort
+	var slots []uint32
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		p := n.governed(t, name, 0)
+		r := p.listen(t, unix.SOCK_DGRAM, p.v4, 0)
+		receivers, addresses, slots = append(receivers, r), append(addresses, r.addr(t)), append(slots, p.slot)
+	}
+
+	var rounds atomic.Int32
+	done := make(chan error)
+	go func() {
+		for _, sender := range senders {
+			for i, r := range receivers {
+				if err := sender.sendTo("x", addresses[i]); err != nil {
+					done <- err
+					return
+				}
+				if _, _, err := r.receive(); err != nil {
+					done <- err
+					return
+				}
+			}
+			rounds.Add(1)
+		}
+		done <- nil
+	}()
+	joins := startWireJoins(t, n)
+	for _, size := range []int{2 * wireSlots, 3 * wireSlots, 32} {
+		n.cfg.MaxPods = size
+		n.load(t)
+		t.Logf("%d labels: %d of %d rounds, %d joins of the wire proxy", size, rounds.Load(), len(senders), joins.count.Load())
+	}
+	joins.check(t, n)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	for _, slot := range slots {
+		if got := n.Label(slot); got != want {
+			t.Errorf("the label of slot %d = %+v, want %+v", slot, got, want)
+		}
+	}
+	if got := n.Label(tainted.slot); got != secret {
+		t.Errorf("the label of the tainted pod = %+v, want %+v", got, secret)
+	}
+	if got := len(n.labels); got != 3*wireSlots {
+		t.Errorf("the number of slots = %d, want %d", got, 3*wireSlots)
+	}
+	for _, dir := range []string{n.cfg.PinPath, filepath.Join(n.cfg.PinPath, linkDir)} {
+		if pins, err := filepath.Glob(filepath.Join(dir, "*"+nextSuffix)); err != nil || len(pins) != 0 {
+			t.Errorf("incomplete pins: %v, %v", pins, err)
+		}
+	}
+}
+
+const wireSlots = 8192
+
+// wireJoins joins labels as the wire proxy does: it maps the pinned labels, and
+// it accepts a join only if the labels are not retired after it.
+type wireJoins struct {
+	stop     atomic.Bool
+	count    atomic.Int64
+	done     chan error
+	accepted []lattice.Label // by slot
+}
+
+func startWireJoins(t *testing.T, n *node) *wireJoins {
+	t.Helper()
+	w := &wireJoins{done: make(chan error, 1), accepted: make([]lattice.Label, wireSlots)}
+	for slot := uint32(wireSlots / 2); slot < wireSlots; slot++ {
+		n.Reset(slot)
+		w.accepted[slot] = lattice.Bottom
+	}
+	go func() { w.done <- w.run(filepath.Join(n.cfg.PinPath, coreMapLabels)) }()
+	return w
+}
+
+func (w *wireJoins) run(pin string) error {
+	labels, unmap, err := mapPinnedLabels(pin)
+	if err != nil {
+		return err
+	}
+	defer func() { unmap() }()
+	start := time.Now()
+	for step := 0; !w.stop.Load(); step++ {
+		slot := wireSlots/2 + step%(wireSlots/2)
+		var l lattice.Label
+		switch change := step / (wireSlots / 2); {
+		case change < 64:
+			l = lattice.Label{Integrity: 255, Compartments: 1 << change}
+		case change < 64+255:
+			l = lattice.Label{Integrity: 255, Secrecy: uint8(change - 63)}
+		case change < 64+2*255:
+			l = lattice.Label{Integrity: uint8(64 + 2*255 - 1 - change)}
+		default:
+			return errors.New("no more changes: the migration is too slow for this test")
+		}
+		for time.Since(start) < time.Duration(step)*time.Microsecond {
+			// The number of changes is limited, so they must not end before the migration.
+			continue
+		}
+		for {
+			labels[slot].direct.join(l)
+			labels[slot].all.join(l)
+			// The operations of sync/atomic are sequentially consistent.
+			if labels[retiredSlot].all.tiers.Load() == 0 {
+				break
+			}
+			unmap()
+			if labels, unmap, err = mapPinnedLabels(pin); err != nil {
+				return err
+			}
+		}
+		w.accepted[slot] = w.accepted[slot].Join(l)
+		w.count.Add(1)
+	}
+	return nil
+}
+
+func mapPinnedLabels(pin string) ([]podLabel, func(), error) {
+	m, err := ebpf.LoadPinnedMap(pin, nil)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer func() { _ = m.Close() }()
+	size := int(m.MaxEntries()) * int(unsafe.Sizeof(podLabel{}))
+	memory, err := unix.Mmap(m.FD(), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	labels := unsafe.Slice((*podLabel)(unsafe.Pointer(&memory[0])), m.MaxEntries())
+	return labels, func() { _ = unix.Munmap(memory) }, nil
+}
+
+func (w *wireJoins) check(t *testing.T, n *node) {
+	t.Helper()
+	w.stop.Store(true)
+	if err := <-w.done; err != nil {
+		t.Error(err)
+	}
+	lost := 0
+	for slot := uint32(wireSlots / 2); slot < wireSlots; slot++ {
+		if want := w.accepted[slot]; n.Label(slot) != want || n.direct(slot) != want {
+			lost++
+		}
+	}
+	if lost != 0 {
+		t.Errorf("%d labels do not have each join that the wire proxy accepted", lost)
+	}
+}
+
+// The wire proxy needs one mark for all of its maps.
+func TestMigrationOfOtherMap(t *testing.T) {
+	n := newNode(t)
+	n.Reset(5)
+	n.Join(5, secret)
+	labels, unmap, err := mapPinnedLabels(filepath.Join(n.cfg.PinPath, coreMapLabels))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unmap()
+	small, err := ebpf.NewMap(&ebpf.MapSpec{
+		Type: ebpf.Hash, KeySize: n.core.Maps[coreMapFlows].KeySize(), ValueSize: n.core.Maps[coreMapFlows].ValueSize(),
+		MaxEntries: 8, Flags: unix.BPF_F_NO_PREALLOC,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = small.Close() }()
+	key, flow := coreFlowKey{Netns: 1, Port: 2}, coreFlow{CgroupId: 3}
+	pin := filepath.Join(n.cfg.PinPath, coreMapFlows)
+	if err := errors.Join(small.Put(key, flow), os.Remove(pin), small.Pin(pin)); err != nil {
+		t.Fatal(err)
+	}
+	n.load(t)
+	if labels[retiredSlot].all.tiers.Load() == 0 {
+		t.Error("the old labels are not retired")
+	}
+	if got := n.labels[retiredSlot].all.tiers.Load(); got != 0 {
+		t.Errorf("the mark of the new labels = %d, want 0", got)
+	}
+	if got := n.Label(5); got != secret {
+		t.Errorf("the label after the migration = %+v, want %+v", got, secret)
+	}
+	var got coreFlow
+	if err := n.core.Maps[coreMapFlows].Lookup(key, &got); err != nil || got != flow {
+		t.Errorf("the flow after the migration = %+v, %v, want %+v", got, err, flow)
+	}
+}
+
+// An agent stops in the middle of a migration, and the next one starts.
+func TestInterruptedMigration(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		n := newNode(t)
+		server := n.external(t, "server")
+		n.policy(t, policyID, guard(everyIPv4, denySecret()))
+		p := n.governed(t, "client", 0)
+		n.Join(p.slot, secret)
+		stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), netip.AddrPortFrom(server.v4, 9))
+
+		n.cfg.MaxPods *= 2
+		tx, err := newTransaction(n.cfg.PinPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &Datapath{pinPath: n.cfg.PinPath, caps: n.caps}
+		if err := d.load(tx, n.cfg, inode(t, n.cfg.CgroupRoot)); err != nil {
+			t.Fatal(err)
+		}
+		next := filepath.Join(n.cfg.PinPath, coreMapLabels+nextSuffix)
+		for _, step := range tx.done {
+			if _, err := os.Lstat(next); !committed || errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The end of a process closes its files.
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		n.load(t)
+		stop()
+		if got := n.Label(p.slot); got != secret {
+			t.Errorf("committed = %t: the label = %+v, want %+v", committed, got, secret)
+		}
+		if got := n.labels[retiredSlot].all.tiers.Load(); got != 0 {
+			t.Errorf("committed = %t: the mark = %d, want 0", committed, got)
+		}
+		for _, dir := range []string{n.cfg.PinPath, filepath.Join(n.cfg.PinPath, linkDir)} {
+			if pins, err := filepath.Glob(filepath.Join(dir, "*"+nextSuffix)); err != nil || len(pins) != 0 {
+				t.Errorf("committed = %t: incomplete pins: %v, %v", committed, pins, err)
+			}
+		}
+	}
+}
+
+// After an error, the programs and maps of the earlier agent stay.
+func TestLoadError(t *testing.T) {
+	n := newNode(t)
+	server := n.external(t, "server")
+	n.policy(t, policyID, guard(everyIPv4, denySecret()))
+	p := n.governed(t, "client", 0)
+	n.Join(p.slot, secret)
+	stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), netip.AddrPortFrom(server.v4, 9))
+	pins := func() []string {
+		var all []string
+		for _, dir := range []string{"*", "links/*"} {
+			found, err := filepath.Glob(filepath.Join(n.cfg.PinPath, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, found...)
+		}
+		return all
+	}
+	before := pins()
+
+	// The last link has a wrong type, so all other steps are complete.
+	last := filepath.Join(n.cfg.PinPath, linkDir, coreProgSteerPeers)
+	m, err := n.core.Maps[coreMapPods].Clone() // Pin moves an existing pin.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+	if err := m.Pin(last); err != nil {
+		t.Fatal(err)
+	}
+	cfg := n.cfg
+	cfg.MaxPods *= 2
+	if d, err := Load(cfg, n.caps); err == nil {
+		t.Errorf("Load() with a damaged pin = nil, want an error. Close() = %v", d.Close())
+	}
+	if err := os.Remove(last); err != nil {
+		t.Fatal(err)
+	}
+	if after := pins(); !slices.Equal(after, before) {
+		t.Errorf("the pins after the error = %v, want %v", after, before)
+	}
+	stop()
+	n.load(t)
+	if got := n.Label(p.slot); got != secret {
+		t.Errorf("the label after the error = %+v, want %+v", got, secret)
+	}
+}
+
+// The address of a pod moves to a different node, and then the agent removes the
+// pod. The address must be governed at each moment.
+func TestPeerMove(t *testing.T) {
+	n := newNode(t)
+	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
+	p, moving := n.governed(t, "client", 0), n.governed(t, "moving", 0)
+	n.Join(p.slot, secret)
+	stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), netip.AddrPortFrom(moving.v4, 9))
+	for range 100 {
+		if err := n.SetPeer(moving.v4); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.DeletePod(moving.id); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.SetPod(moving.id, Pod{Slot: moving.slot, Policy: policyID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.SetLocalPeer(moving.v4, moving.slot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+}
+
+func TestDeletePod(t *testing.T) {
+	n := newNode(t)
+	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
+	p, other := n.governed(t, "client", 0), n.governed(t, "other", 0)
+	for _, id := range []uint64{p.id, other.id} {
+		if err := n.SetVolume(id, unix.Mkdev(8, 1), secret); err != nil {
+			t.Fatal(err)
+		}
+		key := coreFlowKey{Netns: id, Protocol: unix.IPPROTO_TCP}
+		if err := n.core.Maps[coreMapFlows].Put(key, coreFlow{CgroupId: id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.core.Maps[coreMapFlowLabels].Put(key, coreLabel{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := n.DeletePolicy(policyID); err == nil {
+		t.Error("DeletePolicy() of a policy set in use = nil, want an error")
+	}
+	if err := n.DeletePod(p.id); err != nil {
+		t.Fatal(err)
+	}
+	peers, err := n.Peers()
+	if want := map[netip.Addr]uint32{other.v4: other.slot, other.v6: other.slot}; err != nil || !maps.Equal(peers, want) {
+		t.Errorf("Peers() = %v, %v, want %v", peers, err, want)
+	}
+	for name, count := range map[string]int{coreMapPods: 1, coreMapVolumes: 1, coreMapFlows: 1, coreMapFlowLabels: 1} {
+		var key, value []byte
+		got := 0
+		for entries := n.core.Maps[name].Iterate(); entries.Next(&key, &value); {
+			got++
+		}
+		if got != count {
+			t.Errorf("%s has %d entries, want %d", name, got, count)
+		}
+	}
+}

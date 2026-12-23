@@ -1,0 +1,289 @@
+//go:build linux
+
+package datapath
+
+import (
+	"errors"
+	"maps"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
+)
+
+//go:generate go tool bpf2go -tags linux -target bpfel -output-suffix _test -no-global-types cni ../../bpf/cni_test.bpf.c -- -O2 -Wall -Wextra -Werror -mcpu=v3 -I/usr/include/aarch64-linux-gnu -I/usr/include/x86_64-linux-gnu
+
+// geneveNode is a node with a CNI that sends all traffic of its pods through a
+// Geneve device to the other node.
+type geneveNode struct {
+	*node
+	device   int
+	underlay int
+	cni      *ebpf.Collection
+}
+
+// geneveNodes returns two nodes in one kernel. Each has its own datapath.
+func geneveNodes(t *testing.T) (a, b *geneveNode) {
+	t.Helper()
+	a, b = &geneveNode{node: newNode(t)}, &geneveNode{node: newNode(t)}
+	if !a.caps.Tcx {
+		t.Skip("the kernel does not support tcx")
+	}
+	b.next = 100
+	wires := [2]string{"under0", "under1"}
+	if err := inNetns(a.netns, func() error {
+		h, err := unix.Open(b.netns, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = unix.Close(h) }()
+		return a.bridge.LinkAdd(&netlink.Veth{
+			LinkAttrs: netlink.LinkAttrs{Name: wires[0]}, PeerName: wires[1], PeerNamespace: netlink.NsFd(h),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addresses := [2]netip.Addr{netip.MustParseAddr("172.16.0.1"), netip.MustParseAddr("172.16.0.2")}
+	for i, n := range []*geneveNode{a, b} {
+		under, err := n.bridge.LinkByName(wires[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := n.bridge.AddrAdd(under, &netlink.Addr{IPNet: ipNet(netip.PrefixFrom(addresses[i], 24))}); err != nil {
+			t.Fatal(err)
+		}
+		tunnel := &netlink.Geneve{LinkAttrs: netlink.LinkAttrs{Name: "geneve0", MasterIndex: n.index}, Dport: 6081, FlowBased: true}
+		if err := n.bridge.LinkAdd(tunnel); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(n.bridge.LinkSetMaster(tunnel, &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: n.index}}),
+			n.bridge.LinkSetUp(under), n.bridge.LinkSetUp(tunnel)); err != nil {
+			t.Fatal(err)
+		}
+		n.device, n.underlay = tunnel.Index, under.Attrs().Index
+
+		spec, err := loadCni()
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := net.IP(addresses[1-i].AsSlice()).To4()
+		if err := errors.Join(
+			spec.Variables[cniVarTunnelIndex].Set(uint32(n.device)),
+			spec.Variables[cniVarRemoteAddress].Set(uint32(other[0])<<24|uint32(other[1])<<16|uint32(other[2])<<8|uint32(other[3])),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if n.cni, err = ebpf.NewCollection(spec); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(n.cni.Close)
+		n.attach(t, cniProgFromTunnel, n.device)
+	}
+	return a, b
+}
+
+// attach attaches a program of the CNI to a device of the node.
+func (n *geneveNode) attach(t *testing.T, program string, device int) link.Link {
+	t.Helper()
+	var l link.Link
+	if err := inNetns(n.netns, func() (err error) {
+		l, err = link.AttachTCX(link.TCXOptions{Interface: device, Program: n.cni.Programs[program], Attach: ebpf.AttachTCXIngress})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l
+}
+
+// connect sends the traffic of a pod to the tunnel.
+func (n *geneveNode) connect(t *testing.T, p *process) {
+	t.Helper()
+	n.attach(t, cniProgFromPod, n.host[p].Attrs().Index)
+}
+
+func (n *geneveNode) enable(t *testing.T) {
+	t.Helper()
+	if err := inNetns(n.netns, func() error { return n.AttachGeneve(n.device) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// attachOther attaches a second version of the egress program. Its labels are only l.
+func (n *geneveNode) attachOther(t *testing.T, slot uint32, l lattice.Label, anchor link.Anchor) link.Link {
+	t.Helper()
+	spec, err := loadGeneve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := maps.Clone(n.core.Maps)
+	delete(shared, coreMapLabels)
+	shared[geneveMapGeneveKeys] = n.geneve.Maps[geneveMapGeneveKeys]
+	pins := &transaction{dir: tempDir(t, bpfFS)}
+	other, err := pins.load(spec, shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(other.Close)
+	value := coreLabel{Secrecy: l.Secrecy, Integrity: l.Integrity, Compartments: l.Compartments}
+	if err := other.Maps[coreMapLabels].Put(slot, corePodLabel{All: value, Direct: value}); err != nil {
+		t.Fatal(err)
+	}
+	var second link.Link
+	if err := inNetns(n.netns, func() (err error) {
+		second, err = link.AttachTCX(link.TCXOptions{
+			Interface: n.device, Program: other.Programs[geneveProgGeneveEgress], Attach: ebpf.AttachTCXEgress, Anchor: anchor,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return second
+}
+
+func TestGeneve(t *testing.T) {
+	a, b := geneveNodes(t)
+	key := [16]byte{1, 2, 3}
+	hour := time.Now().Add(time.Hour)
+	setKey := func(n *geneveNode, epoch uint32, key [16]byte, notAfter time.Time) {
+		t.Helper()
+		if err := n.SetGeneveKey(epoch, key, notAfter); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []*geneveNode{a, b} {
+		n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
+		setKey(n, 1, key, hour)
+	}
+	client, server := a.governed(t, "client", 0), b.governed(t, "server", 0)
+	unknown := a.pod(t, "unknown", "burstable")
+	a.register(t, unknown, Pod{Slot: 50})
+	ungoverned := a.pod(t, "ungoverned", "burstable")
+	a.register(t, ungoverned, Pod{Slot: 51})
+	for _, p := range []*process{client.process, unknown.process, ungoverned.process} {
+		a.connect(t, p)
+	}
+	b.connect(t, server.process)
+	if err := errors.Join(a.SetPeer(server.v4), a.SetPeer(server.v6), b.SetPeer(client.v4), b.SetPeer(client.v6), b.SetPeer(unknown.v4)); err != nil {
+		t.Fatal(err)
+	}
+	a.Join(client.slot, secret)
+
+	send := func(from *pod, to netip.Addr) error {
+		t.Helper()
+		receiver := server.listen(t, unix.SOCK_DGRAM, to, 0)
+		defer receiver.close(t)
+		if err := from.socket(t, familyOf(to), unix.SOCK_DGRAM, 0).sendTo("data", receiver.addr(t)); err != nil {
+			return err
+		}
+		_, _, err := receiver.receive()
+		return err
+	}
+	lose := func(when string, from *pod) {
+		t.Helper()
+		receiver := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
+		defer receiver.close(t)
+		if err := from.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0).sendTo("data", receiver.addr(t)); err != nil {
+			t.Errorf("%s: sendto() = %v", when, err)
+		}
+		receiver.mustNotReceive(t, when)
+	}
+	if err := send(client, server.v4); !errors.Is(err, unix.EPERM) {
+		t.Errorf("sending a secret without the option = %v, want EPERM", err)
+	}
+	a.enable(t)
+	b.enable(t)
+
+	for _, to := range []netip.Addr{server.v4, server.v6} {
+		b.Reset(server.slot)
+		if err := send(client, to); err != nil {
+			t.Errorf("sending to %s = %v", to, err)
+		}
+		if got := b.Label(server.slot); got != secret {
+			t.Errorf("the label of the receiver for %s = %+v, want %+v", to, got, secret)
+		}
+	}
+	var own uint32
+	if err := b.cni.Variables[cniVarOwnOptions].Get(&own); err != nil || own == 0 {
+		t.Errorf("the option of the CNI arrived %d times, %v", own, err)
+	}
+	if err := send(ungoverned, server.v4); err != nil {
+		t.Errorf("sending from an ungoverned pod = %v", err)
+	}
+	lose("governed address without the option", unknown)
+	b.event(t, func(e Event) bool { return e.Kind == EventViolation && e.Blocked && e.Remote.Addr() == unknown.v4 })
+
+	b.Reset(server.slot)
+	l := b.attach(t, cniProgTamper, b.underlay)
+	lose("changed label", client)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Label(server.slot); got != lattice.Bottom {
+		t.Errorf("the label after a changed option = %+v, want the bottom label", got)
+	}
+
+	// During an upgrade, two versions run, and the packet gets one option with both labels.
+	partial := lattice.Label{Integrity: 20, Compartments: 1 << 9}
+	for name, anchor := range map[string]link.Anchor{"first": link.Head(), "last": link.Tail()} {
+		b.Reset(server.slot)
+		second := a.attachOther(t, client.slot, partial, anchor)
+		if err := send(client, server.v4); err != nil {
+			t.Errorf("sending with a second version that runs %s = %v", name, err)
+		}
+		if got, want := b.Label(server.slot), secret.Join(partial); got != want {
+			t.Errorf("the label with a second version that runs %s = %+v, want %+v", name, got, want)
+		}
+		var size uint32
+		if err := b.cni.Variables[cniVarOptionsSize].Get(&size); err != nil || size != 8+32 {
+			t.Errorf("the options with a second version that runs %s have %d bytes, %v, want 40", name, size, err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The sender uses the older key until it is near its end.
+	setKey(a, 2, [16]byte{9}, hour.Add(time.Hour))
+	if err := send(client, server.v4); err != nil {
+		t.Errorf("sending when only the sender has the next key = %v", err)
+	}
+	setKey(b, 2, [16]byte{8}, hour.Add(time.Hour))
+	setKey(a, 1, key, time.Now().Add(10*time.Second))
+	lose("different key", client)
+	setKey(b, 2, [16]byte{9}, hour.Add(time.Hour))
+	if err := send(client, server.v4); err != nil {
+		t.Errorf("sending with the next key = %v", err)
+	}
+
+	// A new agent keeps the programs active.
+	a.load(t)
+	b.load(t)
+	if err := send(client, server.v4); err != nil {
+		t.Errorf("sending after a restart = %v", err)
+	}
+	if err := a.DetachGeneve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(client, server.v4); !errors.Is(err, unix.EPERM) {
+		t.Errorf("sending a secret after DetachGeneve() = %v, want EPERM", err)
+	}
+}
+
+func TestAttachGeneveToOtherDevice(t *testing.T) {
+	n := newNode(t)
+	if !n.caps.Tcx {
+		t.Skip("the kernel does not support tcx")
+	}
+	if err := inNetns(n.netns, func() error { return n.AttachGeneve(n.index) }); err == nil {
+		t.Error("AttachGeneve() of a bridge = nil, want an error")
+	}
+}

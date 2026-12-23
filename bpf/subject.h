@@ -1,0 +1,131 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
+/* Finds the pod of a packet or a process. */
+#pragma once
+
+#include "vmlinux.h"
+#include <bpf/bpf_core_read.h>
+#include "label.h"
+#include "maps.h"
+
+#define MAX_CGROUP_LEVEL 16
+
+const volatile __u64 kubepods_id;
+const volatile __u64 host_netns; /* cookie */
+const volatile bool block_unregistered;
+
+/*
+ * The level depends on the cgroup namespaces around the node, which user space
+ * cannot see. The programs find it with the first pod, and it never changes.
+ */
+__u32 kubepods_level;
+
+struct subject {
+	__u64 cgroup_id;
+	struct pod pod;
+	bool registered;
+};
+
+typedef __u64 (*ancestor_fn)(void *ctx, int level);
+
+static __always_inline __u64 skb_ancestor(void *ctx, int level)
+{
+	return bpf_skb_ancestor_cgroup_id(ctx, level);
+}
+
+static __always_inline __u64 current_ancestor(void *ctx, int level)
+{
+	return bpf_get_current_ancestor_cgroup_id(level);
+}
+
+static __always_inline int find_kubepods(void *ctx, ancestor_fn ancestor)
+{
+	int level = kubepods_level;
+
+	if (level)
+		return ancestor(ctx, level) == kubepods_id ? level : 0;
+	for (level = 1; level < MAX_CGROUP_LEVEL; level++) {
+		__u64 id = ancestor(ctx, level);
+
+		if (id == kubepods_id) {
+			kubepods_level = level;
+			return level;
+		}
+		if (!id)
+			break;
+	}
+	return 0;
+}
+
+/*
+ * Returns false if the packet or the process is not from a pod. A pod is two
+ * levels below kubepods, or one level if its QoS class is Guaranteed.
+ */
+static __always_inline bool find_subject(void *ctx, ancestor_fn ancestor, struct subject *s)
+{
+	int level = find_kubepods(ctx, ancestor);
+	struct pod *pod;
+	__u64 id;
+
+	s->registered = false;
+	if (!level)
+		return false;
+	s->cgroup_id = ancestor(ctx, level + 2);
+	if (s->cgroup_id) {
+		pod = bpf_map_lookup_elem(&pods, &s->cgroup_id);
+		if (pod)
+			goto found;
+	}
+	id = ancestor(ctx, level + 1);
+	if (!id)
+		return false;
+	pod = bpf_map_lookup_elem(&pods, &id);
+	if (!s->cgroup_id || pod)
+		s->cgroup_id = id;
+	if (!pod)
+		return true;
+found:
+	/* The agent can replace the entry while the program runs. */
+	s->pod = *pod;
+	s->registered = true;
+	return true;
+}
+
+/* Returns true only for a process in a pod that has a policy set. */
+static __always_inline bool find_governed(struct subject *s)
+{
+	return find_subject(NULL, current_ancestor, s) && s->registered && s->pod.policy;
+}
+
+static __always_inline struct pod_label *slot_label(__u32 slot)
+{
+	return slot ? bpf_map_lookup_elem(&labels, &slot) : NULL;
+}
+
+static __always_inline __u32 current_tgid(void)
+{
+	return bpf_get_current_pid_tgid() >> 32;
+}
+
+/* The label of the calling process. Returns -1 if the slot does not exist. */
+static __always_inline int process_label(const struct pod *pod, struct label *out)
+{
+	struct pod_label *l = slot_label(pod->slot);
+
+	*out = bottom;
+	if (!l)
+		return -1;
+	merge(out, &l->all);
+	if (pod->flags & POD_TASK_SCOPE) {
+		__u32 tgid = current_tgid();
+		struct task *task = bpf_map_lookup_elem(&tasks, &tgid);
+
+		if (task)
+			merge(out, &task->label);
+	}
+	return 0;
+}
+
+static __always_inline __u64 skb_netns(struct __sk_buff *skb)
+{
+	return BPF_CORE_READ((struct sk_buff *)skb, sk, __sk_common.skc_net.net, net_cookie);
+}
