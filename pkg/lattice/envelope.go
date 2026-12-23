@@ -29,16 +29,6 @@ func HTTPBinding(method, authority, path string) [32]byte {
 	return digest("http\n", method, "\n", authority, "\n", path)
 }
 
-// ResponseBinding binds an envelope to the response of the request with nonce.
-func ResponseBinding(nonce [16]byte) [32]byte {
-	return digest("response\n", string(nonce[:]))
-}
-
-// MessageBinding binds an envelope to one stored message.
-func MessageBinding(topic, eventID string, payloadDigest [32]byte) [32]byte {
-	return digest("message\n", topic, "\n", eventID, "\n", string(payloadDigest[:]))
-}
-
 func digest(parts ...string) (sum [32]byte) {
 	h := sha256.New()
 	for _, p := range parts {

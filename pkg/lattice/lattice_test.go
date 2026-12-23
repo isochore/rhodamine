@@ -142,14 +142,7 @@ func TestEnvelopeVectors(t *testing.T) {
 			PreviousBits  map[string]uint32 `json:"previous_bits"`
 		}
 		Bindings struct {
-			HTTP     struct{ Method, Authority, Path, Want string }
-			Response struct{ Nonce, Want string }
-			Message  struct {
-				Topic         string
-				EventID       string `json:"event_id"`
-				PayloadDigest string `json:"payload_digest"`
-				Want          string
-			}
+			HTTP struct{ Method, Authority, Path, Want string }
 		}
 		SignedBytes string `json:"signed_bytes"`
 		Verify      []struct {
@@ -165,15 +158,9 @@ func TestEnvelopeVectors(t *testing.T) {
 	}
 	readVectors(t, "envelope.json", &v)
 
-	h, r, m := v.Bindings.HTTP, v.Bindings.Response, v.Bindings.Message
-	for want, got := range map[string][32]byte{
-		h.Want: HTTPBinding(h.Method, h.Authority, h.Path),
-		r.Want: ResponseBinding([16]byte(unhex(t, r.Nonce))),
-		m.Want: MessageBinding(m.Topic, m.EventID, [32]byte(unhex(t, m.PayloadDigest))),
-	} {
-		if hex.EncodeToString(got[:]) != want {
-			t.Errorf("binding = %x, want %s", got, want)
-		}
+	h := v.Bindings.HTTP
+	if got := HTTPBinding(h.Method, h.Authority, h.Path); hex.EncodeToString(got[:]) != h.Want {
+		t.Errorf("HTTPBinding() = %x, want %s", got, h.Want)
 	}
 
 	first, err := DecodeHeader(v.Verify[0].Steps[0].Header)
