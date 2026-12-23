@@ -93,10 +93,6 @@ func run(m *testing.M) (code int, err error) {
 				Compartments: []v1alpha1.Compartment{
 					{Name: "PII", BitIndex: 0}, {Name: "Card", BitIndex: 1}, {Name: "Moved", BitIndex: 2},
 				},
-				DeclassifierGrants: []v1alpha1.DeclassifierGrant{{
-					Namespace: "granted",
-					Transform: v1alpha1.Transform{MaxIntegrityUpgradeTo: 128, MinSecrecyFloor: 64, RemovableCompartments: []v1alpha1.CompartmentName{"PII"}},
-				}},
 			},
 		}),
 	); err != nil {
@@ -165,14 +161,21 @@ func create[T client.Object](t *testing.T, o T) T {
 	return o
 }
 
-func createNamespace(t *testing.T, name string) string {
+// createNamespace returns the name of a new namespace. The API server of the tests never
+// completes the deletion of a namespace, so a name cannot occur two times.
+func createNamespace(t *testing.T, prefix string) string {
 	t.Helper()
-	create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
-	return name
+	return create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix + "-"}}).Name
 }
 
 func createNode(t *testing.T, name string) *corev1.Node {
 	t.Helper()
+	t.Cleanup(func() { // the controller can keep the FlowNode after the node
+		flowNode := &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := client.IgnoreNotFound(cluster.client.Delete(context.Background(), flowNode)); err != nil {
+			t.Error(err)
+		}
+	})
 	return create(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 

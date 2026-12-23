@@ -391,9 +391,13 @@ func TestPodsConfinedCondition(t *testing.T) {
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("PodsConfined (-want +got):\n%s", diff)
 		}
-		if got := testutil.ToFloat64(privilegedPods); got != pods {
-			t.Errorf("laminar_controller_privileged_pods = %v, want %v", got, pods)
-		}
+		eventually(t, func() error { // the replicas set the same metric
+			build(t, b)
+			if got := testutil.ToFloat64(privilegedPods); got != pods {
+				return fmt.Errorf("laminar_controller_privileged_pods = %v, want %v", got, pods)
+			}
+			return nil
+		})
 	}
 	want := map[string]string{
 		"app":     "False PrivilegedPods 6 (p0, p1, p2, p3, p4, ...)\n",
@@ -437,9 +441,13 @@ func TestRejectedPolicies(t *testing.T) {
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("policies that are not accepted (-want +got):\n%s", diff)
 		}
-		if got := testutil.ToFloat64(rejectedPolicies); got != float64(len(want)) {
-			t.Errorf("laminar_controller_rejected_policies = %v, want %v", got, len(want))
-		}
+		eventually(t, func() error { // the replicas set the same metric
+			build(t, b)
+			if got := testutil.ToFloat64(rejectedPolicies); got != float64(len(want)) {
+				return fmt.Errorf("laminar_controller_rejected_policies = %v, want %v", got, len(want))
+			}
+			return nil
+		})
 	}
 	const compartment, selector = "compartment/p UnknownCompartment", "selector/p InvalidSelector"
 	check(compartment, "ns/good Invalid", "ns/invalid Invalid", selector)

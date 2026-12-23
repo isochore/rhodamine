@@ -117,8 +117,8 @@ func TestStream(t *testing.T) {
 	first.check(t, func(resources map[string]*pb.Resource) error {
 		pod := podOf(resources, workload.UID)
 		set := resources[pod.GetPolicySet()].GetPolicySet()
-		if set == nil || !slices.Equal(set.Policies, []string{"stream/db-client"}) {
-			return fmt.Errorf("policy set of the pod = %v, want stream/db-client", set)
+		if set == nil || !slices.Equal(set.Policies, []string{ns + "/db-client"}) {
+			return fmt.Errorf("policy set of the pod = %v, want %s/db-client", set, ns)
 		}
 		// The claim is not bound, so its label applies from the start.
 		if pod.Initial.Secrecy != 255 || pod.Initial.Compartments != 1 {
@@ -136,12 +136,12 @@ func TestStream(t *testing.T) {
 		if resources["peer/10.1.1.2"] != nil {
 			return errors.New("a pod without a policy is a peer")
 		}
-		governed := resources["service/stream/db"].GetService()
+		governed := resources["service/"+ns+"/db"].GetService()
 		if governed == nil || !slices.Equal(governed.ClusterIps, []string{service.Spec.ClusterIP}) || len(governed.Ports) != 1 ||
 			governed.Ports[0].Port != 5432 || len(governed.Ports[0].Endpoints) != 1 || governed.Ports[0].Endpoints[0].Port != 15432 {
 			return fmt.Errorf("service = %v, want port 5432 of %s to 10.1.2.1:15432", governed, service.Spec.ClusterIP)
 		}
-		def := resources["namespace/stream"].GetNamespaceDefault()
+		def := resources["namespace/"+ns].GetNamespaceDefault()
 		if set := resources[def.GetPolicySet()].GetPolicySet(); len(set.GetPolicies()) != 2 || def.Initial.Secrecy != 255 || def.Initial.Compartments != 3 {
 			return fmt.Errorf("namespace default = %v with %v, want both policies and the join of all labels", def, set.GetPolicies())
 		}
@@ -155,7 +155,7 @@ func TestStream(t *testing.T) {
 			return errors.New("a node received the pod of a different node")
 		}
 		for _, name := range names(resources, "policyset/") {
-			if policies := resources[name].GetPolicySet().Policies; slices.Equal(policies, []string{"stream/db-client"}) {
+			if policies := resources[name].GetPolicySet().Policies; slices.Equal(policies, []string{ns + "/db-client"}) {
 				return errors.New("a node received a policy set that it does not need")
 			}
 		}
@@ -214,11 +214,11 @@ func TestGateway(t *testing.T) {
 			}
 		}
 		for _, name := range names(resources, "policyset/") {
-			if slices.Equal(resources[name].GetPolicySet().Policies, []string{"gateway/p"}) {
+			if slices.Equal(resources[name].GetPolicySet().Policies, []string{ns + "/p"}) {
 				return nil
 			}
 		}
-		return errors.New("the policy set gateway/p is absent")
+		return errors.New("the policy set of the policy is absent")
 	})
 
 	key := &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: []*pb.PublicKey{newKey(t, pb.Usage_USAGE_LIVE, 1)}}}}
@@ -316,11 +316,6 @@ func TestKeys(t *testing.T) {
 	createNode(t, "keys-2")
 	first, second := startAgent(t, 0, "keys-1"), startAgent(t, 1, "keys-2")
 	flowNode := &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "keys-1"}}
-	t.Cleanup(func() {
-		if err := client.IgnoreNotFound(cluster.client.Delete(context.Background(), flowNode)); err != nil {
-			t.Error(err)
-		}
-	})
 
 	live, stored := newKey(t, pb.Usage_USAGE_LIVE, 1), newKey(t, pb.Usage_USAGE_STORED, 1)
 	first.publish(t, live, stored)
@@ -418,43 +413,42 @@ func TestDictionaryEpoch(t *testing.T) {
 		}
 		return nil
 	})
+	first, previous := d.Spec.Epoch, d.Spec.Compartments[2].BitIndex // an earlier run changes them
 	for i, bit := range []int32{40, 41} {
+		epoch := first + int32(i) + 1
 		eventually(t, func() error {
 			if err := get(ctx, d); err != nil {
 				return err
 			}
-			d.Spec.Epoch = int32(i) + 2
+			d.Spec.Epoch = epoch
 			d.Spec.Compartments[2].BitIndex = bit
 			return cluster.client.Update(ctx, d)
 		})
-		want := &pb.Dictionary{Epoch: uint32(i) + 2, PreviousEpoch: uint32(i) + 1}
 		r.check(t, func(resources map[string]*pb.Resource) error {
 			got := resources["dictionary"].GetDictionary()
-			previous := uint32(2)
-			if i > 0 {
-				previous = 40
-			}
-			if got.Epoch != want.Epoch || got.PreviousEpoch != want.PreviousEpoch || got.Bits["Moved"] != uint32(bit) || got.PreviousBits["Moved"] != previous {
-				return fmt.Errorf("dictionary = %v, want epoch %d with the bit %d, and epoch %d with the bit %d", got, want.Epoch, bit, want.PreviousEpoch, previous)
+			if got.GetEpoch() != uint32(epoch) || got.PreviousEpoch != uint32(epoch-1) || got.Bits["Moved"] != uint32(bit) || got.PreviousBits["Moved"] != uint32(previous) {
+				return fmt.Errorf("dictionary = %v, want epoch %d with the bit %d, and epoch %d with the bit %d", got, epoch, bit, epoch-1, previous)
 			}
 			return nil
 		})
+		previous = bit
 	}
 
 	// The API server does not compare a new object with the deleted one.
+	current, lowest := first+2, fmt.Sprintf("the lowest permitted epoch is %d", first+3)
 	for _, tt := range []struct {
 		name            string
 		epoch           int32
 		bit             int32
 		status          metav1.ConditionStatus
 		reason, message string
-		want            *pb.Dictionary
-		previous        uint32
+		wantEpoch       int32
+		want, previous  uint32 // bits
 	}{
-		{"low_epoch", 1, 7, metav1.ConditionFalse, "EpochNotPermitted", "the lowest permitted epoch is 4", &pb.Dictionary{Epoch: 3, PreviousEpoch: 2, Bits: map[string]uint32{"Moved": 41}}, 40},
-		{"same_epoch_and_moved_bit", 3, 7, metav1.ConditionFalse, "EpochNotPermitted", "the lowest permitted epoch is 4", &pb.Dictionary{Epoch: 3, PreviousEpoch: 2, Bits: map[string]uint32{"Moved": 41}}, 40},
-		{"same_epoch_and_same_bits", 3, 41, metav1.ConditionTrue, "Accepted", "", &pb.Dictionary{Epoch: 3, PreviousEpoch: 2, Bits: map[string]uint32{"Moved": 41}}, 40},
-		{"high_epoch", 4, 7, metav1.ConditionTrue, "Accepted", "", &pb.Dictionary{Epoch: 4, PreviousEpoch: 3, Bits: map[string]uint32{"Moved": 7}}, 41},
+		{"low_epoch", first, 7, metav1.ConditionFalse, "EpochNotPermitted", lowest, current, 41, 40},
+		{"same_epoch_and_moved_bit", current, 7, metav1.ConditionFalse, "EpochNotPermitted", lowest, current, 41, 40},
+		{"same_epoch_and_same_bits", current, 41, metav1.ConditionTrue, "Accepted", "", current, 41, 40},
+		{"high_epoch", current + 1, 7, metav1.ConditionTrue, "Accepted", "", current + 1, 7, 41},
 	} {
 		if err := cluster.client.Delete(ctx, d); err != nil {
 			t.Fatal(err)
@@ -472,8 +466,8 @@ func TestDictionaryEpoch(t *testing.T) {
 		}
 		r.check(t, func(resources map[string]*pb.Resource) error {
 			got := resources["dictionary"].GetDictionary()
-			if got.GetEpoch() != tt.want.Epoch || got.PreviousEpoch != tt.want.PreviousEpoch || got.Bits["Moved"] != tt.want.Bits["Moved"] || got.PreviousBits["Moved"] != tt.previous {
-				return fmt.Errorf("%s: dictionary = %v, want %v with the previous bit %d", tt.name, got, tt.want, tt.previous)
+			if got.GetEpoch() != uint32(tt.wantEpoch) || got.PreviousEpoch != uint32(tt.wantEpoch-1) || got.Bits["Moved"] != tt.want || got.PreviousBits["Moved"] != tt.previous {
+				return fmt.Errorf("%s: dictionary = %v, want the epoch %d with the bit %d, and the previous bit %d", tt.name, got, tt.wantEpoch, tt.want, tt.previous)
 			}
 			return nil
 		})
@@ -484,8 +478,8 @@ func TestDictionaryEpoch(t *testing.T) {
 			if err := condition(d, d.Status.Conditions, v1alpha1.ConditionAccepted, tt.status, tt.reason); err != nil {
 				return fmt.Errorf("%s: %w", tt.name, err)
 			}
-			if c := meta.FindStatusCondition(d.Status.Conditions, v1alpha1.ConditionAccepted); !strings.Contains(c.Message, tt.message) || d.Status.Current.Epoch != int32(tt.want.Epoch) {
-				return fmt.Errorf("%s: message = %q and current epoch = %d, want %q and %d", tt.name, c.Message, d.Status.Current.Epoch, tt.message, tt.want.Epoch)
+			if c := meta.FindStatusCondition(d.Status.Conditions, v1alpha1.ConditionAccepted); !strings.Contains(c.Message, tt.message) || d.Status.Current.Epoch != tt.wantEpoch {
+				return fmt.Errorf("%s: message = %q and current epoch = %d, want %q and %d", tt.name, c.Message, d.Status.Current.Epoch, tt.message, tt.wantEpoch)
 			}
 			return nil
 		})
@@ -496,6 +490,17 @@ func TestGrant(t *testing.T) {
 	ctx := t.Context()
 	createNode(t, "grant-1")
 	granted, denied := createNamespace(t, "granted"), createNamespace(t, "denied")
+	eventually(t, func() error {
+		d := &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DictionaryName}}
+		if err := get(ctx, d); err != nil {
+			return err
+		}
+		d.Spec.DeclassifierGrants = []v1alpha1.DeclassifierGrant{{
+			Namespace: granted,
+			Transform: v1alpha1.Transform{MaxIntegrityUpgradeTo: 128, MinSecrecyFloor: 64, RemovableCompartments: []v1alpha1.CompartmentName{"PII"}},
+		}}
+		return cluster.client.Update(ctx, d)
+	})
 	newBinding := func(namespace, name string) *v1alpha1.DeclassifierBinding {
 		return create(t, &v1alpha1.DeclassifierBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
@@ -521,18 +526,18 @@ func TestGrant(t *testing.T) {
 	})
 	r := startAgent(t, 1, "grant-1")
 	r.check(t, func(resources map[string]*pb.Resource) error {
-		b := resources["binding/granted/b"].GetBinding()
+		b := resources["binding/"+granted+"/b"].GetBinding()
 		if b.GetMaxIntegrity() != 128 || b.GetMinSecrecy() != 64 || b.GetRemovableCompartments() != 1 {
 			return fmt.Errorf("binding = %v, want the limits of the grant: 128, 64, 1", b)
 		}
-		if want := "http://validator.granted.svc.cluster.local:8080/v1"; b.Endpoint != want {
+		if want := "http://validator." + granted + ".svc.cluster.local:8080/v1"; b.Endpoint != want {
 			return fmt.Errorf("endpoint = %q, want %q", b.Endpoint, want)
 		}
 		if got := names(resources, "binding/"); len(got) != 1 {
-			return fmt.Errorf("bindings = %v, want only granted/b", got)
+			return fmt.Errorf("bindings = %v, want only that of the pod", got)
 		}
-		if p := resources["pod/"+string(pod.UID)].GetPod(); p.GetBinding() != "granted/b" || !p.GetCommandOverridden() {
-			return fmt.Errorf("pod = %v, want the binding granted/b and commandOverridden", p)
+		if p := resources["pod/"+string(pod.UID)].GetPod(); p.GetBinding() != granted+"/b" || !p.GetCommandOverridden() {
+			return fmt.Errorf("pod = %v, want the binding %s/b and commandOverridden", p, granted)
 		}
 		return nil
 	})
