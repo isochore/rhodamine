@@ -1989,9 +1989,10 @@ type Service struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	ClusterIps []string               `protobuf:"bytes,1,rep,name=cluster_ips,json=clusterIps,proto3" json:"cluster_ips,omitempty"`
 	Ports      []*Service_Port        `protobuf:"bytes,2,rep,name=ports,proto3" json:"ports,omitempty"` // only TCP
-	// Each endpoint of each protocol is a governed pod on a node that reads the
-	// Geneve option.
-	Geneve        bool `protobuf:"varint,3,opt,name=geneve,proto3" json:"geneve,omitempty"`
+	// The part of cluster_ips to which a packet with a label can go without the wire
+	// proxy. Each endpoint of each protocol is then a governed pod on a node that
+	// reads the Geneve option, and no program replaces the source address.
+	GeneveIps     []string `protobuf:"bytes,3,rep,name=geneve_ips,json=geneveIps,proto3" json:"geneve_ips,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2040,11 +2041,11 @@ func (x *Service) GetPorts() []*Service_Port {
 	return nil
 }
 
-func (x *Service) GetGeneve() bool {
+func (x *Service) GetGeneveIps() []string {
 	if x != nil {
-		return x.Geneve
+		return x.GeneveIps
 	}
-	return false
+	return nil
 }
 
 type PublicKeys struct {
@@ -3172,12 +3173,13 @@ const file_config_proto_rawDesc = "" +
 	"\x04node\x18\x02 \x01(\tR\x04node\x12\x1f\n" +
 	"\vlease_scope\x18\x03 \x01(\bR\n" +
 	"leaseScope\x12\x16\n" +
-	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\x86\x02\n" +
+	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\x8d\x02\n" +
 	"\aService\x12\x1f\n" +
 	"\vcluster_ips\x18\x01 \x03(\tR\n" +
 	"clusterIps\x124\n" +
-	"\x05ports\x18\x02 \x03(\v2\x1e.laminar.v1alpha1.Service.PortR\x05ports\x12\x16\n" +
-	"\x06geneve\x18\x03 \x01(\bR\x06geneve\x1a\\\n" +
+	"\x05ports\x18\x02 \x03(\v2\x1e.laminar.v1alpha1.Service.PortR\x05ports\x12\x1d\n" +
+	"\n" +
+	"geneve_ips\x18\x03 \x03(\tR\tgeneveIps\x1a\\\n" +
 	"\x04Port\x12\x12\n" +
 	"\x04port\x18\x01 \x01(\rR\x04port\x12@\n" +
 	"\tendpoints\x18\x02 \x03(\v2\".laminar.v1alpha1.Service.EndpointR\tendpoints\x1a.\n" +

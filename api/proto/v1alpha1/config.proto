@@ -251,9 +251,10 @@ message Service {
     string ip = 1;
     uint32 port = 2;
   }
-  // Each endpoint of each protocol is a governed pod on a node that reads the
-  // Geneve option.
-  bool geneve = 3;
+  // The part of cluster_ips to which a packet with a label can go without the wire
+  // proxy. Each endpoint of each protocol is then a governed pod on a node that
+  // reads the Geneve option, and no program replaces the source address.
+  repeated string geneve_ips = 3;
 }
 
 message PublicKeys {
