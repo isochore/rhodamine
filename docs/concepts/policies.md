@@ -1,0 +1,380 @@
+# Policies
+
+A `FlowLatticePolicy` does two tasks for the pods that it selects. Its sources give a [label](labels.md) to the data that the pods receive. Its sink guards limit the labels that can go to a destination.
+
+A pod that at least one policy selects is a governed pod. A pod that no policy selects has no label and no guards.
+
+This policy protects an agent that reads insurance claims and web pages:
+
+```yaml
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: claims-agent
+  namespace: claims-prod
+spec:
+  enforcementMode: Enforce
+  workloadSelector:
+    matchLabels:
+      app: claims-agent
+  sources:
+    - name: claims-database
+      match:
+        kubernetesService:
+          name: claims-postgres
+          namespace: data-prod
+      applyLabel:
+        secrecyTier: 192
+        integrityTier: 128
+        compartments: [CustomerPII]
+    - name: web-browser
+      match:
+        mcpServers: ["mcp://web-browser.tools.svc"]
+      applyLabel:
+        secrecyTier: 0
+        integrityTier: 0
+  sinkGuards:
+    - name: internet
+      target:
+        cidrBlocks: ["0.0.0.0/0", "::/0"]
+        excludeCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+      bounds:
+        maxSecrecyTier: 64
+        minIntegrityTier: 0
+    - name: payouts
+      target:
+        kubernetesService:
+          name: ledger
+          namespace: finance-prod
+        httpMethods: [POST, PUT, PATCH, DELETE]
+      bounds:
+        maxSecrecyTier: 192
+        allowedCompartments: [CustomerPII]
+        minIntegrityTier: 128
+```
+
+After the agent reads a claim, it cannot send data to the internet. After it reads a web page, it cannot make a payout. It can still send a `GET` request to the ledger.
+
+The [API reference](../reference/api.md) has all fields, types, and limits.
+
+## Select pods
+
+`workloadSelector` is a Kubernetes label selector for pods in the namespace of the policy. An empty selector (`{}`) selects all pods of the namespace.
+
+A selector that is not valid also selects all pods, and the condition `Accepted` reports it. A fault in a selector thus cannot remove the guards of a pod.
+
+## Select peers
+
+A source has the field `match`, and a guard has the field `target`. Both use the same fields. A peer matches if at least one of the first four fields selects its address and all other conditions are true.
+
+| Field | Selects | Maximum |
+| :--- | :--- | ---: |
+| `cidrBlocks` | Addresses. A block selects only addresses of its own IP family. | 256 |
+| `dnsPatterns` | The addresses in DNS answers for an exact name, or for `*.` and a suffix | 256 |
+| `kubernetesService` | All addresses of one Service. The default for `namespace` is the namespace of the policy. | 1 |
+| `mcpServers` | Model Context Protocol servers in the form `mcp://<host>[:<port>]`. The host is a Service, such as `mcp://name.namespace.svc`, an address, or a DNS name. | 64 |
+| `excludeCIDRs` | Removes addresses from `cidrBlocks`. It has no effect on the other fields. | 256 |
+| `ports` | TCP and UDP ports. For a Service, these are service ports. If the field is absent, all ports match. | 64 |
+| `httpMethods` | HTTP methods in upper case. Only in a guard. | 16 |
+| `mcpTools` | Names of MCP tools, with the wildcards `*` and `?`. Only in a guard. | 64 |
+| `protocol` | `Kafka` or `NATS`. The proxy detects HTTP, MCP, and A2A. | |
+| `tls.mode` | How the wire proxy handles TLS: `Passthrough` (default), `Originate`, or `Intercept`. See [TLS interception](../guides/tls-interception.md). | |
+
+The API server rejects these combinations:
+
+* none of `cidrBlocks`, `dnsPatterns`, `kubernetesService`, and `mcpServers`
+* `excludeCIDRs` without `cidrBlocks`
+* `httpMethods` or `mcpTools` in a source
+* `protocol` together with `httpMethods`, `mcpTools`, `mcpServers`, or `tls.mode: Originate`
+
+### Services
+
+A Service selects these addresses:
+
+* the service ports on its cluster addresses, external addresses, and load balancer addresses
+* the node ports on the addresses of all nodes
+* the target ports on the addresses of its endpoints
+* the DNS names of an `ExternalName` Service and of a load balancer that has a host name
+
+A Service selects only its declared ports. An application can listen on a different port of the same pod, and the Service does not select that port.
+
+The controller updates the addresses when the Service, its endpoints, or the nodes change.
+
+### DNS names and CIDR blocks
+
+The kernel compares addresses and not names. A DNS pattern gets its addresses from DNS answers, and the field that you select thus has an effect on security:
+
+| | CIDR block or Service | Exact DNS name | Wildcard |
+| :--- | :--- | :--- | :--- |
+| Known addresses | All | The addresses in the DNS answers. The proxy also resolves the name every 30 seconds. | Only the addresses in the answers to pods of the node that have the same policies |
+| A pod uses a fixed address without a DNS query | The rule applies | The rule applies if the proxy knows the address | The rule does not apply |
+| Default external label | A source with `cidrBlocks` and without `ports` replaces it | The source adds to it | The source adds to it |
+
+Use a CIDR block, a Service, or an exact name for a source that has secrecy. An application can read from a wildcard source with a fixed address, and then its label does not include the source.
+
+A wildcard matches one or more labels. `*.example.com` matches `a.example.com` and `a.b.example.com`, but not `example.com`. If more than one pattern matches a name, all their sources and guards apply. A rule from a DNS answer stays for 60 seconds after the TTL of the answer.
+
+### DNS queries
+
+A DNS query can carry data out of a pod, because an attacker can read the names at a name server. The wire proxy thus receives all traffic to port 53 from governed pods and applies the guards to each query:
+
+* The guards with a matching `dnsPatterns` apply.
+* For a name outside the cluster domain, the guards for `0.0.0.0/0` apply also. If the label does not satisfy a guard, the answer is `REFUSED`.
+
+A guard with `ports`, `httpMethods`, or `mcpTools` does not apply to the queries for external names. To stop this path, use a guard with `cidrBlocks: ["0.0.0.0/0", "::/0"]` and without these fields, as in the example.
+
+## Sources
+
+`applyLabel` is the label of the data from the peers. It joins the label of the subject before the application receives data. `secrecyTier` and `integrityTier` are necessary, and both have the range 0 to 255.
+
+If more than one source selects a peer, all their labels apply. If a governed pod sends data to a different governed pod, the label of the sender also applies.
+
+### Default external label
+
+`defaultExternalLabel` is the label of each peer outside the cluster. If no policy of the pod sets it, the label has secrecy 0 and integrity 0. A pod that receives data from the internet thus has integrity 0.
+
+A source replaces the default label only for addresses that it selects with `cidrBlocks` and without `ports`. All other sources add to the default label, and cannot make it weaker:
+
+* A source with `ports` does not know which service answers on the other ports.
+* A source with `dnsPatterns` depends on DNS answers, and an attacker can influence a DNS answer.
+* A source with `kubernetesService` selects only the declared ports. This has an effect only for a Service that has an address outside the cluster.
+
+This policy gives the addresses of a partner a higher integrity than the internet:
+
+```yaml
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: partner-reports
+  namespace: claims-prod
+spec:
+  workloadSelector:
+    matchLabels:
+      app: reports
+  defaultExternalLabel:
+    secrecyTier: 0
+    integrityTier: 0
+  sources:
+    - name: partner
+      match:
+        cidrBlocks: ["198.51.100.0/24"]
+      applyLabel:
+        secrecyTier: 128
+        integrityTier: 64
+```
+
+The flag `--internal-cidrs` of the controller has the addresses inside the cluster. The default is `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`, and `fe80::/10`. If the pods or the nodes use other ranges, add them.
+
+> [!NOTE]
+> A peer inside the cluster that no source selects has no label. If it is a pod without a policy, its data joins nothing. Add a source for each internal service that has sensitive data or data without trust.
+
+## Sink guards
+
+`bounds` is the highest label that the target accepts. `maxSecrecyTier` and `minIntegrityTier` are necessary. If `allowedCompartments` is absent or empty, the guard accepts only labels without a compartment.
+
+A destination that no guard selects accepts each label.
+
+### Conditions on the request
+
+`httpMethods` and `mcpTools` limit a guard to some requests. The wire proxy must read the request to apply them. If a guard has both fields, both must match.
+
+If the proxy cannot read the traffic, all guards of the destination apply, as if each condition matched. This occurs for TLS with the mode `Passthrough`, for a protocol that the proxy does not know, and for UDP. A guard on `POST` thus also stops a `GET` request that uses HTTPS. To read HTTPS, set `tls.mode`.
+
+The proxy also reads the method in the headers `x-http-method-override`, `x-http-method`, and `x-method-override`, because some frameworks use them.
+
+### Violations
+
+`onViolation.action` selects the result of a flow that the guard does not accept:
+
+| Action | Result |
+| :--- | :--- |
+| `Deny` (default) | The kernel refuses the connection, or the proxy answers with HTTP 403. The body is a problem document with the names of the guards. |
+| `RedirectToDeclassifier` | The proxy sends the request to a declassifier. `declassifierBindingRef` is necessary, and it is the name of a `DeclassifierBinding` in the same namespace. See [Declassification](../guides/declassification.md). |
+
+If the label violates a guard with `Deny` and a guard with `RedirectToDeclassifier`, the result is `Deny`.
+
+## Enforcement modes
+
+`enforcementMode` applies to all guards of the policy:
+
+| Mode | Result of a violation |
+| :--- | :--- |
+| `Enforce` (default) | Laminar stops the flow and reports it. |
+| `Audit` | Laminar reports the violation and permits the flow. |
+
+Sources operate in both modes, so labels also rise in `Audit`. Start a new policy in `Audit`, examine the events, and then change the mode:
+
+```sh
+laminarctl flows --namespace claims-prod --follow
+```
+
+An event with the type `AUDIT` is a flow that `Enforce` would stop. After the change to `Enforce`, the pods that run keep the labels that they have.
+
+## Failure mode
+
+`failureMode` selects the behavior of a guard while the wire proxy of the node does not operate.
+
+These flows need the proxy:
+
+* flows to a destination that has a guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`
+* flows to a destination that has a source or a guard with `mcpServers`, `protocol`, or the TLS modes `Originate` and `Intercept`
+* flows to a governed pod, and DNS queries
+
+The kernel applies all other guards, and they do not depend on the proxy.
+
+| Mode | Behavior while the proxy does not operate |
+| :--- | :--- |
+| `FailClosed` (default) | The flows that need the proxy fail. |
+| `FailOpenWithAlert` | After 3 seconds without a signal from the proxy, the kernel sends the flows directly to the destination and reports each one. |
+
+> [!WARNING]
+> While a flow fails open, the guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect on it. The other guards still apply. Do not use `FailOpenWithAlert` for a guard that protects against an attacker, because the attacker can wait for a failure of the proxy.
+
+A destination fails open only if each guard that needs the proxy there has `FailOpenWithAlert`. A source that needs the proxy always fails closed.
+
+## Granularity
+
+`granularityMode` selects the subject that has a label: `SandboxScope` (default), `TaskScope`, or `ContextLeaseScope`. See [Scope of a subject](labels.md#scope-of-a-subject).
+
+`strictHeapIsolation` is `true` by default. The API server accepts `false` only together with `ContextLeaseScope`. See [Context leases](../guides/context-leases.md#isolated-memory).
+
+## More than one policy
+
+More than one policy can select a pod. Their order has no effect:
+
+| Property | Result |
+| :--- | :--- |
+| Sources | All sources apply. |
+| Sink guards | All guards apply. Each guard keeps the mode of its policy. |
+| `defaultExternalLabel` | The join of the labels of all policies that set it |
+| `granularityMode` | The strictest mode, in the order `SandboxScope`, `ContextLeaseScope`, `TaskScope` |
+| `strictHeapIsolation` | `true`, unless each policy with `ContextLeaseScope` sets `false` |
+| `protocol` and `tls.mode` | One value applies to all sources and guards of a destination. If two of them set different values, the proxy does not read the traffic, and all guards apply. |
+
+A second policy cannot remove a source or a guard of the first one. It can make the default external label weaker, because `defaultExternalLabel` and a source with `cidrBlocks` replace the built-in label with integrity 0. A platform team that must have integrity 0 for all external data can add it as a source. All sources apply, so the policy of a different team cannot make this label weaker.
+
+This policy applies to all pods of a namespace, and the teams can add their own policies:
+
+```yaml
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: baseline
+  namespace: claims-prod
+spec:
+  workloadSelector: {}
+  sources:
+    - name: internet
+      match:
+        cidrBlocks: ["0.0.0.0/0", "::/0"]
+        excludeCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+      applyLabel:
+        secrecyTier: 0
+        integrityTier: 0
+  sinkGuards:
+    - name: internet
+      target:
+        cidrBlocks: ["0.0.0.0/0", "::/0"]
+        excludeCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+      bounds:
+        maxSecrecyTier: 64
+        minIntegrityTier: 0
+```
+
+A person who can change or delete a policy can remove its guards. Limit write access with Kubernetes RBAC.
+
+## Policy lint
+
+The API server rejects a policy that is not valid. Policy lint finds policies that are valid but probably wrong. The controller writes the same findings to the status of the policy.
+
+```sh
+laminarctl policy lint -f policy.yaml -f dictionary.yaml
+laminarctl policy lint -f policy.yaml --from-cluster
+laminarctl policy lint --namespace claims-prod
+```
+
+The first command needs no cluster. The second command uses the dictionary and the Services of the cluster, and lets the API server validate the files. The third command reads the policies from the cluster. The exit status is 1 if there is a finding, so you can use the command in a CI job.
+
+| Code | Cause | Correction |
+| :--- | :--- | :--- |
+| `Invalid` | The policy does not compile, or the API server rejects it. | Read the message. |
+| `InvalidSelector` | `workloadSelector` is not valid, and selects all pods. | Correct the selector. |
+| `UnknownCompartment` | The dictionary does not have the compartment. | Correct the name, or add it to the dictionary. |
+| `UnresolvedService` | The Service does not exist, or it has no address for the selected ports. Only with a cluster. | Correct the name, the namespace, or `ports`. |
+| `NeverMatches` | `excludeCIDRs` removes all addresses of a block. | Correct the blocks. |
+| `OverlappingExcludes` | An excluded block is outside `cidrBlocks`, or is part of a different excluded block. | Remove the block. |
+| `NoEffect` | The bounds of the guard accept all labels. | Correct the bounds, or remove the guard. |
+| `WildcardSecrecy` | A source with secrecy uses a wildcard, and the application can avoid it. | Use an exact name, a CIDR block, or a Service. |
+| `MethodNeedsTLSMode` | A guard reads the request, but the port normally has TLS (443, 6443, 8443, or 9443). The guard thus applies to all requests. | Set `tls.mode`, or accept this. |
+| `StricterDefaultLabel` | A source by DNS name or by port has a weaker label than the default external label, which also applies. | Use `cidrBlocks` without `ports`, or change the label. |
+
+## Status conditions
+
+```sh
+kubectl get flowlatticepolicies --namespace claims-prod
+```
+
+The columns `Accepted`, `Resolved`, and `Confined` show the three conditions. The column `Pods` is the number of selected pods that did not end.
+
+| Condition | Status | Reason | Meaning |
+| :--- | :--- | :--- | :--- |
+| `Accepted` | True | `Accepted` | The policy is in effect. The message has the other lint findings. |
+| | False | `InvalidSelector` | The policy is in effect for all pods of the namespace. |
+| | False | `UnknownCompartment` | The policy is in effect. An unknown name gives a source all compartments, and permits no compartment in a guard. |
+| | False | `Invalid` | This policy, or a different policy of the namespace, does not compile. The message has the name of the policy with the error. |
+| `ResolvedRefs` | True | `ResolvedRefs` | Each Service and each binding exists. |
+| | False | `UnresolvedService` | A Service does not exist or has no address. The source or the guard has no effect for this Service. |
+| | False | `UnresolvedBinding` | A `DeclassifierBinding` does not exist or has no effect. A violation has the result `Deny`. |
+| `PodsConfined` | True | `PodsConfined` | No selected pod has a privilege that can avoid the guards. |
+| | False | `PrivilegedPods` | At least one selected pod has such a privilege. The policy stays in effect for all pods. The message has the number of these pods and the names of the first five. |
+
+A policy that does not compile fails closed. A new pod that it selects has no network, unless `agent.unregisteredPods` is `Allow`. A pod that runs already keeps the rules that it had before. The validation of the API server normally rejects such a policy before this occurs.
+
+The error has no effect on a pod that only valid policies select while the controller operates. While the controller does not operate, a new pod in the namespace gets all policies of the namespace. If one of them does not compile, the pod has no network.
+
+If a condition has more than one fault, the reason is that of the first one, and the message has all faults.
+
+### Pods with privileges
+
+The kernel finds the pod of a packet from its socket. A process with the capability `NET_ADMIN` can send packets without such a socket, and no guard applies to them. Other privileges can also let a process avoid the guards. The condition `PodsConfined` is false if a selected pod that is on a node has one of these properties:
+
+* `hostPID: true` or `hostIPC: true`
+* a `hostPath` volume
+* `privileged: true` in a container
+* a capability in `capabilities.add` of a container that the Pod Security level `baseline` does not permit, for example `NET_ADMIN`, `SYS_ADMIN`, `BPF`, or `ALL`
+
+Init containers and ephemeral containers also count. `hostNetwork: true` does not count.
+
+Remove the privilege. To reject such pods, use the Pod Security level `baseline` for the namespace:
+
+```sh
+kubectl label namespace claims-prod pod-security.kubernetes.io/enforce=baseline
+```
+
+The metric `laminar_controller_privileged_pods` is the number of these pods in all namespaces. It has no names of pods. See [Governed pods with privileges](../operations/security.md#governed-pods-with-privileges) for the attacks.
+
+### Conditions of other resources
+
+The other resources also have conditions:
+
+| Resource | Condition | Reasons |
+| :--- | :--- | :--- |
+| `CompartmentDictionary` | `Accepted` | `Accepted`, `EpochNotPermitted` |
+| `DeclassifierBinding` | `Accepted` | `Granted`, `NoGrant`, `ServiceAccountConflict` |
+| `FlowNode` | `Connected` | `StreamOpen`, `StreamClosed`, `NodeDeleted` |
+
+## Limits
+
+* A policy has 64 sources and 64 guards at most. Use more than one policy if you need more.
+* A policy selects pods only in its own namespace. There is no policy for the full cluster.
+* Kafka clients can use `Produce` and `Fetch` only up to version 12 through the proxy. Later versions do not have the name of the topic.
+
+## Related documents
+
+* [Labels](labels.md)
+* [Architecture](architecture.md)
+* [Declassification](../guides/declassification.md)
+* [Events and storage](../guides/events-and-storage.md)
+* [Gateways](../guides/gateways.md)
+* [TLS interception](../guides/tls-interception.md)
+* [Troubleshooting](../operations/troubleshooting.md)

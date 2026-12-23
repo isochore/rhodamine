@@ -50,7 +50,8 @@ The high-water mark has a cost: leases separate only requests that do not overla
 
 The direct label contains the label of each of these inputs:
 
-* annotated Secrets and volumes, from the start of the pod
+* the label of the pod at its start, from [Secrets and volumes](secrets-and-volumes.md)
+* the files of annotated Secrets and volumes, from the first open
 * DNS answers
 * responses to requests without a lease, for example from a background task
 * data on connections that are not HTTP

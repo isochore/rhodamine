@@ -87,7 +87,7 @@ The gateway cannot find a guard, and thus denies the request, in these condition
 
 * The policy or the guard does not exist, or it has a different name.
 * A Service or an MCP server in `target` does not exist, so the guard has no address.
-* A policy in the same namespace is not valid. The controller omits each set of policies that contains it. The `Accepted` condition of the policy reports the error.
+* The policy of the guard does not compile. The `Accepted` condition of the policy reports the error. An error in a different policy has no effect on the guard at the gateway.
 
 A route that names no guard has only the check of the envelope and the policies of the enforcer.
 
@@ -284,6 +284,8 @@ forbidden if {
 | Result of a declassifier | `context.laminar.declassified` | `input.context.laminar.declassified` |
 
 The Cedar principal is empty for a request without an envelope. The enforcer gives no entity hierarchy to Cedar, so `in` finds only an equal entity. The Rego rule is `data.laminar.allow`, in Rego v1 syntax.
+
+If your nodes have different levels of trust, do not use the SPIFFE ID as the only condition. Root on one node is sufficient to sign an envelope with each SPIFFE ID. See [Root on a node](../operations/security.md#root-on-a-node).
 
 Cedar and Rego deny a request that no rule permits. An error in the evaluation of a policy also denies the request.
 

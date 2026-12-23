@@ -11,6 +11,7 @@ import (
 )
 
 //go:generate go tool controller-gen object crd:maxDescLen=1024 paths=. output:crd:dir=../../deploy/helm/laminar/crds
+//go:generate go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path=. --config=crd-ref-docs.yaml --renderer=markdown --output-path=../../docs/reference/api.md --log-level=ERROR
 
 // GroupVersion is the API group and version of the types in this package.
 var GroupVersion = schema.GroupVersion{Group: "laminar.yukiku.me", Version: "v1alpha1"}
