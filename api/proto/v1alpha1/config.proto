@@ -137,6 +137,8 @@ message PolicySet {
   uint32 external_rule = 7; // rule for 0.0.0.0/0 on all ports; 0 = none
   // Set by the agent for the wire proxy.
   uint32 kernel_id = 8;
+  // The epoch of the dictionary that gives the compartment bits of the rules.
+  uint32 dictionary_epoch = 9;
 }
 
 message Guard {

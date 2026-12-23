@@ -1200,9 +1200,11 @@ type PolicySet struct {
 	Fqdns               []*FqdnRule            `protobuf:"bytes,6,rep,name=fqdns,proto3" json:"fqdns,omitempty"`
 	ExternalRule        uint32                 `protobuf:"varint,7,opt,name=external_rule,json=externalRule,proto3" json:"external_rule,omitempty"` // rule for 0.0.0.0/0 on all ports; 0 = none
 	// Set by the agent for the wire proxy.
-	KernelId      uint32 `protobuf:"varint,8,opt,name=kernel_id,json=kernelId,proto3" json:"kernel_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	KernelId uint32 `protobuf:"varint,8,opt,name=kernel_id,json=kernelId,proto3" json:"kernel_id,omitempty"`
+	// The epoch of the dictionary that gives the compartment bits of the rules.
+	DictionaryEpoch uint32 `protobuf:"varint,9,opt,name=dictionary_epoch,json=dictionaryEpoch,proto3" json:"dictionary_epoch,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PolicySet) Reset() {
@@ -1287,6 +1289,13 @@ func (x *PolicySet) GetExternalRule() uint32 {
 func (x *PolicySet) GetKernelId() uint32 {
 	if x != nil {
 		return x.KernelId
+	}
+	return 0
+}
+
+func (x *PolicySet) GetDictionaryEpoch() uint32 {
+	if x != nil {
+		return x.DictionaryEpoch
 	}
 	return 0
 }
@@ -3068,7 +3077,7 @@ const file_config_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\x1a?\n" +
 	"\x11PreviousBitsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xf4\x02\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\x9f\x03\n" +
 	"\tPolicySet\x12\x1a\n" +
 	"\bpolicies\x18\x01 \x03(\tR\bpolicies\x12?\n" +
 	"\vgranularity\x18\x02 \x01(\x0e2\x1d.laminar.v1alpha1.GranularityR\vgranularity\x122\n" +
@@ -3077,7 +3086,8 @@ const file_config_proto_rawDesc = "" +
 	"\bprefixes\x18\x05 \x03(\v2\x18.laminar.v1alpha1.PrefixR\bprefixes\x120\n" +
 	"\x05fqdns\x18\x06 \x03(\v2\x1a.laminar.v1alpha1.FqdnRuleR\x05fqdns\x12#\n" +
 	"\rexternal_rule\x18\a \x01(\rR\fexternalRule\x12\x1b\n" +
-	"\tkernel_id\x18\b \x01(\rR\bkernelId\"\x80\x01\n" +
+	"\tkernel_id\x18\b \x01(\rR\bkernelId\x12)\n" +
+	"\x10dictionary_epoch\x18\t \x01(\rR\x0fdictionaryEpoch\"\x80\x01\n" +
 	"\x05Guard\x12\x1f\n" +
 	"\vmax_secrecy\x18\x01 \x01(\rR\n" +
 	"maxSecrecy\x12#\n" +
