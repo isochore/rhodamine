@@ -246,11 +246,14 @@ message Service {
     uint32 port = 1;
     repeated Endpoint endpoints = 2;
   }
-  repeated Port ports = 2;
+  repeated Port ports = 2; // only TCP
   message Endpoint {
     string ip = 1;
     uint32 port = 2;
   }
+  // Each endpoint of each protocol is a governed pod on a node that reads the
+  // Geneve option.
+  bool geneve = 3;
 }
 
 message PublicKeys {
