@@ -1,0 +1,37 @@
+// Package v1alpha1 has the Kubernetes API types of Laminar.
+//
+// +kubebuilder:object:generate=true
+// +groupName=laminar.yukiku.me
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+//go:generate go tool controller-gen object crd:maxDescLen=1024 paths=. output:crd:dir=../../deploy/helm/laminar/crds
+
+// GroupVersion is the API group and version of the types in this package.
+var GroupVersion = schema.GroupVersion{Group: "laminar.yukiku.me", Version: "v1alpha1"}
+
+// Annotations that give a label to a Secret or a PersistentVolumeClaim.
+const (
+	AnnotationSecrecy      = "laminar.yukiku.me/secrecy"
+	AnnotationIntegrity    = "laminar.yukiku.me/integrity"
+	AnnotationCompartments = "laminar.yukiku.me/compartments"
+)
+
+var schemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion,
+		&FlowLatticePolicy{}, &FlowLatticePolicyList{},
+		&CompartmentDictionary{}, &CompartmentDictionaryList{},
+		&DeclassifierBinding{}, &DeclassifierBindingList{},
+		&FlowNode{}, &FlowNodeList{},
+	)
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return nil
+})
+
+// AddToScheme adds the types in this package to a scheme.
+var AddToScheme = schemeBuilder.AddToScheme

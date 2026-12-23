@@ -1,0 +1,717 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: flowlatticepolicies.laminar.yukiku.me
+spec:
+  group: laminar.yukiku.me
+  names:
+    categories:
+    - laminar
+    kind: FlowLatticePolicy
+    listKind: FlowLatticePolicyList
+    plural: flowlatticepolicies
+    shortNames:
+    - flp
+    singular: flowlatticepolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.enforcementMode
+      name: Mode
+      type: string
+    - jsonPath: .spec.granularityMode
+      name: Granularity
+      type: string
+    - jsonPath: .status.selectedPods
+      name: Pods
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="ResolvedRefs")].status
+      name: Resolved
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          FlowLatticePolicy gives labels to the data that the selected pods receive, and
+          guards the destinations that they send data to. If more than one policy selects
+          a pod, all sources and all guards apply.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: FlowLatticePolicySpec is the content of a policy.
+            properties:
+              defaultExternalLabel:
+                description: |-
+                  DefaultExternalLabel is the label of each peer outside the cluster that no
+                  source matches on all ports. If no policy of a pod sets it, the label has
+                  secrecy 0 and integrity 0.
+                properties:
+                  compartments:
+                    description: |-
+                      Compartments are names from the CompartmentDictionary. A name that the
+                      dictionary does not have gives the label all compartments.
+                    items:
+                      description: CompartmentName is the name of a compartment in
+                        the dictionary.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                  integrityTier:
+                    description: |-
+                      IntegrityTier is 0 for data that is not trusted and 255 for data that the
+                      system verified.
+                    format: int32
+                    maximum: 255
+                    minimum: 0
+                    type: integer
+                  secrecyTier:
+                    description: SecrecyTier is 0 for public data and 255 for the
+                      most secret data.
+                    format: int32
+                    maximum: 255
+                    minimum: 0
+                    type: integer
+                required:
+                - integrityTier
+                - secrecyTier
+                type: object
+              enforcementMode:
+                default: Enforce
+                description: EnforcementMode applies to all guards in this policy.
+                enum:
+                - Audit
+                - Enforce
+                type: string
+              granularityMode:
+                default: SandboxScope
+                description: |-
+                  GranularityMode selects the subject that has a label. If more than one policy
+                  selects a pod, the strictest mode applies: SandboxScope, ContextLeaseScope,
+                  TaskScope.
+                enum:
+                - SandboxScope
+                - TaskScope
+                - ContextLeaseScope
+                type: string
+              sinkGuards:
+                description: SinkGuards limit the labels that can flow to a destination.
+                items:
+                  description: SinkGuard limits the labels that can flow to a set
+                    of destinations.
+                  properties:
+                    bounds:
+                      description: Bounds is the highest label that the target accepts.
+                      properties:
+                        allowedCompartments:
+                          description: |-
+                            AllowedCompartments are the compartments that can flow to the sink. An empty
+                            list permits only labels without a compartment.
+                          items:
+                            description: CompartmentName is the name of a compartment
+                              in the dictionary.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: set
+                        maxSecrecyTier:
+                          description: MaxSecrecyTier is the highest secrecy that
+                            can flow to the sink.
+                          format: int32
+                          maximum: 255
+                          minimum: 0
+                          type: integer
+                        minIntegrityTier:
+                          description: MinIntegrityTier is the lowest integrity that
+                            can flow to the sink.
+                          format: int32
+                          maximum: 255
+                          minimum: 0
+                          type: integer
+                      required:
+                      - maxSecrecyTier
+                      - minIntegrityTier
+                      type: object
+                    failureMode:
+                      default: FailClosed
+                      description: FailureMode selects the behavior while the wire
+                        proxy does not operate.
+                      enum:
+                      - FailClosed
+                      - FailOpenWithAlert
+                      type: string
+                    name:
+                      description: Name is unique in the policy.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                      type: string
+                    onViolation:
+                      default:
+                        action: Deny
+                      description: OnViolation selects the action for a flow that
+                        is not in the bounds.
+                      properties:
+                        action:
+                          default: Deny
+                          description: Action is Deny or RedirectToDeclassifier.
+                          enum:
+                          - Deny
+                          - RedirectToDeclassifier
+                          type: string
+                        declassifierBindingRef:
+                          description: |-
+                            DeclassifierBindingRef is the name of a DeclassifierBinding in the namespace of
+                            the policy.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                      - message: declassifierBindingRef is necessary for RedirectToDeclassifier
+                          and not valid for Deny
+                        rule: (self.action == 'RedirectToDeclassifier') == has(self.declassifierBindingRef)
+                    target:
+                      description: Target selects the destinations and the requests.
+                      properties:
+                        cidrBlocks:
+                          description: CIDRBlocks select addresses. A block selects
+                            only addresses of its own family.
+                          items:
+                            description: CIDR is an address block, such as 10.0.0.0/8
+                              or fd00::/8.
+                            format: cidr
+                            maxLength: 49
+                            type: string
+                          maxItems: 256
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        dnsPatterns:
+                          description: |-
+                            DNSPatterns select the addresses in DNS answers. A pattern is an exact name, or
+                            "*." and a suffix. The wildcard matches one or more labels.
+                          items:
+                            description: |-
+                              DNSPattern is an exact DNS name or a wildcard pattern in lower case, without a
+                              final dot.
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                            type: string
+                          maxItems: 256
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        excludeCIDRs:
+                          description: ExcludeCIDRs removes addresses from cidrBlocks.
+                          items:
+                            description: CIDR is an address block, such as 10.0.0.0/8
+                              or fd00::/8.
+                            format: cidr
+                            maxLength: 49
+                            type: string
+                          maxItems: 256
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        httpMethods:
+                          description: |-
+                            HTTPMethods are the methods that the guard applies to. If the list is absent, the
+                            guard applies to all traffic.
+                          items:
+                            description: HTTPMethod is an HTTP method in upper case.
+                            maxLength: 32
+                            pattern: ^[A-Z][A-Z-]*$
+                            type: string
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        kubernetesService:
+                          description: |-
+                            KubernetesService selects all addresses of a Service: the service ports on its
+                            cluster, external, and node addresses, and the target ports on its endpoints.
+                          properties:
+                            name:
+                              description: Name is the name of the Service.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            namespace:
+                              description: |-
+                                Namespace is the namespace of the Service. The default is the namespace of the
+                                policy.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        mcpServers:
+                          description: |-
+                            MCPServers select Model Context Protocol servers. The host is a Service, such as
+                            mcp://name.namespace.svc, or a DNS name.
+                          items:
+                            description: 'MCPServer is the URL of an MCP server: mcp://<host>[:<port>].'
+                            maxLength: 265
+                            pattern: ^mcp://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:[1-9][0-9]{0,4})?$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: the port must be 65535 or lower
+                              rule: '!self.matches('':[0-9]+$'') || int(self.substring(self.lastIndexOf('':'')
+                                + 1)) <= 65535'
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        mcpTools:
+                          description: |-
+                            MCPTools are the names of the MCP tools that the guard applies to. The characters
+                            * and ? are wildcards. If the list is absent, the guard applies to all traffic.
+                          items:
+                            description: MCPToolPattern is the name of an MCP tool,
+                              with the wildcards * and ?.
+                            maxLength: 128
+                            pattern: ^[A-Za-z0-9_./*?-]+$
+                            type: string
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        ports:
+                          description: |-
+                            Ports are TCP and UDP ports. For a Service, they are service ports. If the list
+                            is absent, all ports match.
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        protocol:
+                          description: |-
+                            Protocol is the message protocol of the peer. HTTP, MCP, and A2A are detected and
+                            need no declaration.
+                          enum:
+                          - Kafka
+                          - NATS
+                          type: string
+                        tls:
+                          description: TLS selects how the wire proxy handles TLS.
+                          properties:
+                            mode:
+                              default: Passthrough
+                              description: Mode is Passthrough, Originate, or Intercept.
+                              enum:
+                              - Passthrough
+                              - Originate
+                              - Intercept
+                              type: string
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                      - message: at least one of cidrBlocks, dnsPatterns, kubernetesService,
+                          and mcpServers is necessary
+                        rule: has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService)
+                          || has(self.mcpServers)
+                      - message: excludeCIDRs needs cidrBlocks
+                        rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
+                      - message: httpMethods, mcpTools, and mcpServers need HTTP,
+                          so protocol must not be set
+                        rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
+                          || has(self.mcpServers))'
+                  required:
+                  - bounds
+                  - name
+                  - target
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              sources:
+                description: Sources give labels to the data that the pod receives.
+                items:
+                  description: Source gives a label to the data from a set of peers.
+                  properties:
+                    applyLabel:
+                      description: ApplyLabel is joined into the label of the subject
+                        before it receives data.
+                      properties:
+                        compartments:
+                          description: |-
+                            Compartments are names from the CompartmentDictionary. A name that the
+                            dictionary does not have gives the label all compartments.
+                          items:
+                            description: CompartmentName is the name of a compartment
+                              in the dictionary.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: set
+                        integrityTier:
+                          description: |-
+                            IntegrityTier is 0 for data that is not trusted and 255 for data that the
+                            system verified.
+                          format: int32
+                          maximum: 255
+                          minimum: 0
+                          type: integer
+                        secrecyTier:
+                          description: SecrecyTier is 0 for public data and 255 for
+                            the most secret data.
+                          format: int32
+                          maximum: 255
+                          minimum: 0
+                          type: integer
+                      required:
+                      - integrityTier
+                      - secrecyTier
+                      type: object
+                    match:
+                      description: Match selects the peers.
+                      properties:
+                        cidrBlocks:
+                          description: CIDRBlocks select addresses. A block selects
+                            only addresses of its own family.
+                          items:
+                            description: CIDR is an address block, such as 10.0.0.0/8
+                              or fd00::/8.
+                            format: cidr
+                            maxLength: 49
+                            type: string
+                          maxItems: 256
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        dnsPatterns:
+                          description: |-
+                            DNSPatterns select the addresses in DNS answers. A pattern is an exact name, or
+                            "*." and a suffix. The wildcard matches one or more labels.
+                          items:
+                            description: |-
+                              DNSPattern is an exact DNS name or a wildcard pattern in lower case, without a
+                              final dot.
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                            type: string
+                          maxItems: 256
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        excludeCIDRs:
+                          description: ExcludeCIDRs removes addresses from cidrBlocks.
+                          items:
+                            description: CIDR is an address block, such as 10.0.0.0/8
+                              or fd00::/8.
+                            format: cidr
+                            maxLength: 49
+                            type: string
+                          maxItems: 256
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        httpMethods:
+                          description: |-
+                            HTTPMethods are the methods that the guard applies to. If the list is absent, the
+                            guard applies to all traffic.
+                          items:
+                            description: HTTPMethod is an HTTP method in upper case.
+                            maxLength: 32
+                            pattern: ^[A-Z][A-Z-]*$
+                            type: string
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        kubernetesService:
+                          description: |-
+                            KubernetesService selects all addresses of a Service: the service ports on its
+                            cluster, external, and node addresses, and the target ports on its endpoints.
+                          properties:
+                            name:
+                              description: Name is the name of the Service.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            namespace:
+                              description: |-
+                                Namespace is the namespace of the Service. The default is the namespace of the
+                                policy.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        mcpServers:
+                          description: |-
+                            MCPServers select Model Context Protocol servers. The host is a Service, such as
+                            mcp://name.namespace.svc, or a DNS name.
+                          items:
+                            description: 'MCPServer is the URL of an MCP server: mcp://<host>[:<port>].'
+                            maxLength: 265
+                            pattern: ^mcp://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:[1-9][0-9]{0,4})?$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: the port must be 65535 or lower
+                              rule: '!self.matches('':[0-9]+$'') || int(self.substring(self.lastIndexOf('':'')
+                                + 1)) <= 65535'
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        mcpTools:
+                          description: |-
+                            MCPTools are the names of the MCP tools that the guard applies to. The characters
+                            * and ? are wildcards. If the list is absent, the guard applies to all traffic.
+                          items:
+                            description: MCPToolPattern is the name of an MCP tool,
+                              with the wildcards * and ?.
+                            maxLength: 128
+                            pattern: ^[A-Za-z0-9_./*?-]+$
+                            type: string
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        ports:
+                          description: |-
+                            Ports are TCP and UDP ports. For a Service, they are service ports. If the list
+                            is absent, all ports match.
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        protocol:
+                          description: |-
+                            Protocol is the message protocol of the peer. HTTP, MCP, and A2A are detected and
+                            need no declaration.
+                          enum:
+                          - Kafka
+                          - NATS
+                          type: string
+                        tls:
+                          description: TLS selects how the wire proxy handles TLS.
+                          properties:
+                            mode:
+                              default: Passthrough
+                              description: Mode is Passthrough, Originate, or Intercept.
+                              enum:
+                              - Passthrough
+                              - Originate
+                              - Intercept
+                              type: string
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                      - message: at least one of cidrBlocks, dnsPatterns, kubernetesService,
+                          and mcpServers is necessary
+                        rule: has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService)
+                          || has(self.mcpServers)
+                      - message: excludeCIDRs needs cidrBlocks
+                        rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
+                      - message: httpMethods, mcpTools, and mcpServers need HTTP,
+                          so protocol must not be set
+                        rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
+                          || has(self.mcpServers))'
+                    name:
+                      description: Name is unique in the policy.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - applyLabel
+                  - match
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: httpMethods and mcpTools are valid only in a sink guard
+                    rule: '!has(self.match.httpMethods) && !has(self.match.mcpTools)'
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              strictHeapIsolation:
+                default: true
+                description: |-
+                  StrictHeapIsolation joins the labels of concurrent leases. Set it to false only
+                  if the runtime isolates the memory of each request.
+                type: boolean
+              workloadSelector:
+                description: |-
+                  WorkloadSelector selects pods in the namespace of the policy. An empty selector
+                  selects all pods. A selector that is not valid also selects all pods, and the
+                  Accepted condition reports it.
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements.
+                      The requirements are ANDed.
+                    items:
+                      description: |-
+                        A label selector requirement is a selector that contains values, a key, and an operator that
+                        relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies
+                            to.
+                          type: string
+                        operator:
+                          description: |-
+                            operator represents a key's relationship to a set of values.
+                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: |-
+                            values is an array of string values. If the operator is In or NotIn,
+                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                            the values array must be empty. This array is replaced during a strategic
+                            merge patch.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+                x-kubernetes-map-type: atomic
+            required:
+            - workloadSelector
+            type: object
+            x-kubernetes-validations:
+            - message: 'strictHeapIsolation: false needs granularityMode: ContextLeaseScope'
+              rule: self.strictHeapIsolation || self.granularityMode == 'ContextLeaseScope'
+          status:
+            description: FlowLatticePolicyStatus is the state of a policy.
+            properties:
+              conditions:
+                description: Conditions are Accepted and ResolvedRefs.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              selectedPods:
+                description: SelectedPods is the number of pods that the policy selects.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
