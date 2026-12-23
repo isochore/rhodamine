@@ -381,6 +381,7 @@ const (
 	Event_KIND_FAIL_OPEN         Event_Kind = 3
 	Event_KIND_ENVELOPE_REJECTED Event_Kind = 4
 	Event_KIND_DECLASSIFIED      Event_Kind = 5
+	Event_KIND_MAP_FULL          Event_Kind = 6 // a kernel map is full, and the operation failed closed
 )
 
 // Enum value maps for Event_Kind.
@@ -392,6 +393,7 @@ var (
 		3: "KIND_FAIL_OPEN",
 		4: "KIND_ENVELOPE_REJECTED",
 		5: "KIND_DECLASSIFIED",
+		6: "KIND_MAP_FULL",
 	}
 	Event_Kind_value = map[string]int32{
 		"KIND_VIOLATION":         0,
@@ -400,6 +402,7 @@ var (
 		"KIND_FAIL_OPEN":         3,
 		"KIND_ENVELOPE_REJECTED": 4,
 		"KIND_DECLASSIFIED":      5,
+		"KIND_MAP_FULL":          6,
 	}
 )
 
@@ -2431,22 +2434,24 @@ func (x *InterceptionCA) GetKeyPem() []byte {
 }
 
 type Event struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Time          *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=time,proto3" json:"time,omitempty"`
-	Kind          Event_Kind             `protobuf:"varint,2,opt,name=kind,proto3,enum=laminar.v1alpha1.Event_Kind" json:"kind,omitempty"`
-	Node          string                 `protobuf:"bytes,3,opt,name=node,proto3" json:"node,omitempty"`
-	PodUid        string                 `protobuf:"bytes,4,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
-	Namespace     string                 `protobuf:"bytes,5,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	Pod           string                 `protobuf:"bytes,6,opt,name=pod,proto3" json:"pod,omitempty"`
-	Blocked       bool                   `protobuf:"varint,7,opt,name=blocked,proto3" json:"blocked,omitempty"`
-	Label         *Label                 `protobuf:"bytes,8,opt,name=label,proto3" json:"label,omitempty"`
-	Destination   string                 `protobuf:"bytes,9,opt,name=destination,proto3" json:"destination,omitempty"` // address:port or host name
-	Protocol      string                 `protobuf:"bytes,10,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	Method        string                 `protobuf:"bytes,11,opt,name=method,proto3" json:"method,omitempty"`
-	Path          string                 `protobuf:"bytes,12,opt,name=path,proto3" json:"path,omitempty"`
-	Rules         []string               `protobuf:"bytes,13,rep,name=rules,proto3" json:"rules,omitempty"` // names of the guards or sources
-	Reason        string                 `protobuf:"bytes,14,opt,name=reason,proto3" json:"reason,omitempty"`
-	Pid           uint32                 `protobuf:"varint,15,opt,name=pid,proto3" json:"pid,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Time      *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=time,proto3" json:"time,omitempty"`
+	Kind      Event_Kind             `protobuf:"varint,2,opt,name=kind,proto3,enum=laminar.v1alpha1.Event_Kind" json:"kind,omitempty"`
+	Node      string                 `protobuf:"bytes,3,opt,name=node,proto3" json:"node,omitempty"`
+	PodUid    string                 `protobuf:"bytes,4,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	Namespace string                 `protobuf:"bytes,5,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Pod       string                 `protobuf:"bytes,6,opt,name=pod,proto3" json:"pod,omitempty"`
+	Blocked   bool                   `protobuf:"varint,7,opt,name=blocked,proto3" json:"blocked,omitempty"`
+	Label     *Label                 `protobuf:"bytes,8,opt,name=label,proto3" json:"label,omitempty"`
+	// address:port or host name. The agent shortens an external name to its
+	// registered domain, because the pod controls the other labels.
+	Destination   string   `protobuf:"bytes,9,opt,name=destination,proto3" json:"destination,omitempty"`
+	Protocol      string   `protobuf:"bytes,10,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Method        string   `protobuf:"bytes,11,opt,name=method,proto3" json:"method,omitempty"`
+	Path          string   `protobuf:"bytes,12,opt,name=path,proto3" json:"path,omitempty"`   // without the query; empty for an external destination
+	Rules         []string `protobuf:"bytes,13,rep,name=rules,proto3" json:"rules,omitempty"` // names of the guards or sources
+	Reason        string   `protobuf:"bytes,14,opt,name=reason,proto3" json:"reason,omitempty"`
+	Pid           uint32   `protobuf:"varint,15,opt,name=pid,proto3" json:"pid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3176,7 +3181,7 @@ const file_config_proto_rawDesc = "" +
 	"\x11not_after_unix_ms\x18\x04 \x01(\x03R\x0enotAfterUnixMs\"R\n" +
 	"\x0eInterceptionCA\x12'\n" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x17\n" +
-	"\akey_pem\x18\x02 \x01(\fR\x06keyPem\"\xcb\x04\n" +
+	"\akey_pem\x18\x02 \x01(\fR\x06keyPem\"\xde\x04\n" +
 	"\x05Event\x12.\n" +
 	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x120\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1c.laminar.v1alpha1.Event.KindR\x04kind\x12\x12\n" +
@@ -3193,14 +3198,15 @@ const file_config_proto_rawDesc = "" +
 	"\x04path\x18\f \x01(\tR\x04path\x12\x14\n" +
 	"\x05rules\x18\r \x03(\tR\x05rules\x12\x16\n" +
 	"\x06reason\x18\x0e \x01(\tR\x06reason\x12\x10\n" +
-	"\x03pid\x18\x0f \x01(\rR\x03pid\"\x8f\x01\n" +
+	"\x03pid\x18\x0f \x01(\rR\x03pid\"\xa2\x01\n" +
 	"\x04Kind\x12\x12\n" +
 	"\x0eKIND_VIOLATION\x10\x00\x12\x15\n" +
 	"\x11KIND_LABEL_CHANGE\x10\x01\x12\x15\n" +
 	"\x11KIND_UNREGISTERED\x10\x02\x12\x12\n" +
 	"\x0eKIND_FAIL_OPEN\x10\x03\x12\x1a\n" +
 	"\x16KIND_ENVELOPE_REJECTED\x10\x04\x12\x15\n" +
-	"\x11KIND_DECLASSIFIED\x10\x05\"&\n" +
+	"\x11KIND_DECLASSIFIED\x10\x05\x12\x11\n" +
+	"\rKIND_MAP_FULL\x10\x06\"&\n" +
 	"\aReceipt\x12\x1b\n" +
 	"\tdsse_json\x18\x01 \x01(\fR\bdsseJson\"r\n" +
 	"\x0eObserveRequest\x12\x1c\n" +

@@ -298,6 +298,7 @@ message Event {
     KIND_FAIL_OPEN = 3;
     KIND_ENVELOPE_REJECTED = 4;
     KIND_DECLASSIFIED = 5;
+    KIND_MAP_FULL = 6; // a kernel map is full, and the operation failed closed
   }
   google.protobuf.Timestamp time = 1;
   Kind kind = 2;
@@ -307,10 +308,12 @@ message Event {
   string pod = 6;
   bool blocked = 7;
   Label label = 8;
-  string destination = 9; // address:port or host name
+  // address:port or host name. The agent shortens an external name to its
+  // registered domain, because the pod controls the other labels.
+  string destination = 9;
   string protocol = 10;
   string method = 11;
-  string path = 12;
+  string path = 12; // without the query; empty for an external destination
   repeated string rules = 13; // names of the guards or sources
   string reason = 14;
   uint32 pid = 15;

@@ -39,4 +39,7 @@ message FlowEnvelope {
 message TunnelHello {
   string source_workload_id = 1;
   bytes label = 2; // 16 bytes
+  // The sender did not find HTTP. The receiver does not look for it again, so
+  // both sides treat the data in the same way.
+  bool opaque = 3;
 }

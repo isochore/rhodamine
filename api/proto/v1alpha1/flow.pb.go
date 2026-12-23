@@ -271,8 +271,11 @@ type TunnelHello struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	SourceWorkloadId string                 `protobuf:"bytes,1,opt,name=source_workload_id,json=sourceWorkloadId,proto3" json:"source_workload_id,omitempty"`
 	Label            []byte                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"` // 16 bytes
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The sender did not find HTTP. The receiver does not look for it again, so
+	// both sides treat the data in the same way.
+	Opaque        bool `protobuf:"varint,3,opt,name=opaque,proto3" json:"opaque,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TunnelHello) Reset() {
@@ -319,6 +322,13 @@ func (x *TunnelHello) GetLabel() []byte {
 	return nil
 }
 
+func (x *TunnelHello) GetOpaque() bool {
+	if x != nil {
+		return x.Opaque
+	}
+	return false
+}
+
 var File_flow_proto protoreflect.FileDescriptor
 
 const file_flow_proto_rawDesc = "" +
@@ -342,10 +352,11 @@ const file_flow_proto_rawDesc = "" +
 	"\x12source_workload_id\x18\b \x01(\tR\x10sourceWorkloadId\x12*\n" +
 	"\x11attesting_node_id\x18\t \x01(\tR\x0fattestingNodeId\x12\x1c\n" +
 	"\tsignature\x18\n" +
-	" \x01(\fR\tsignature\"Q\n" +
+	" \x01(\fR\tsignature\"i\n" +
 	"\vTunnelHello\x12,\n" +
 	"\x12source_workload_id\x18\x01 \x01(\tR\x10sourceWorkloadId\x12\x14\n" +
-	"\x05label\x18\x02 \x01(\fR\x05label*=\n" +
+	"\x05label\x18\x02 \x01(\fR\x05label\x12\x16\n" +
+	"\x06opaque\x18\x03 \x01(\bR\x06opaque*=\n" +
 	"\x05Usage\x12\x0e\n" +
 	"\n" +
 	"USAGE_LIVE\x10\x00\x12\x12\n" +
