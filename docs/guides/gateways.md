@@ -289,7 +289,7 @@ If your nodes have different levels of trust, do not use the SPIFFE ID as the on
 
 Cedar and Rego deny a request that no rule permits. An error in the evaluation of a policy also denies the request.
 
-The enforcer reads the directory every 5 seconds. If a new file is not valid, the last valid policies stay active, `enforcer_policies_valid` becomes 0, and the log has the error. At the start, an empty directory or a policy that is not valid stops the enforcer.
+The enforcer reads the directory every 5 seconds. If a new file is not valid, the last valid policies stay active, `laminar_enforcer_policies_valid` becomes 0, and the log has the error. At the start, an empty directory or a policy that is not valid stops the enforcer.
 
 ## Check MCP tools
 
@@ -378,9 +378,9 @@ While the last configuration stays active, a change of a policy has no effect. T
 
 Monitor these metrics:
 
-* `enforcer_controller_connected` is 0 if the enforcer has no stream to the controller.
-* `enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack.
-* `enforcer_guard_violations_total` has the name of the guard and the mode `audit` or `enforce`.
+* `laminar_enforcer_controller_connected` is 0 if the enforcer has no stream to the controller.
+* `laminar_enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack.
+* `laminar_enforcer_guard_violations_total` has the name of the guard and the mode `audit` or `enforce`.
 * `sink_filter.bundle_error` in the statistics of Envoy counts each unsuccessful read of the bundle.
 
 The [metrics reference](../reference/metrics.md) has all metrics.

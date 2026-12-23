@@ -541,7 +541,7 @@ func TestControllerClient(t *testing.T) {
 	expect := func(step string, connected float64, want map[string]int) {
 		t.Helper()
 		if got := testutil.ToFloat64(s.Metrics.connected); got != connected {
-			t.Errorf("%s: enforcer_controller_connected = %v, want %v", step, got, connected)
+			t.Errorf("%s: laminar_enforcer_controller_connected = %v, want %v", step, got, connected)
 		}
 		for guard, code := range want {
 			response, err := s.Check(t.Context(), checkRequest("GET", envelope(t, clean, "GET", nil), sink(guard)))
