@@ -1,11 +1,15 @@
 package controller
 
 import (
+	"bytes"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/isoyuki/laminar/api/v1alpha1"
 )
@@ -58,7 +62,7 @@ func TestMergeKeys(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := r.merge(tt.old, tt.reported, now)
+			got := r.merge("n", tt.old, tt.reported, now)
 			if !slices.EqualFunc(got, tt.want, func(a, b v1alpha1.NodeKey) bool {
 				return a.Usage == b.Usage && a.Epoch == b.Epoch && string(a.PublicKey) == string(b.PublicKey) && a.Retired == b.Retired && a.NotAfter.Equal(&b.NotAfter)
 			}) {
@@ -67,8 +71,39 @@ func TestMergeKeys(t *testing.T) {
 		})
 	}
 
-	got := r.merge(many, []v1alpha1.NodeKey{live(1, "a", 0, false)}, now)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	got := r.merge("node-a", many[1:], nil, now)
+	if len(got) != maxNodeKeys-1 || logs.Len() > 0 {
+		t.Errorf("merge below the limit = %d keys with the log %q, want %d keys and no log", len(got), &logs, maxNodeKeys-1)
+	}
+	got = r.merge("node-a", many, []v1alpha1.NodeKey{live(1, "a", 0, false)}, now)
+	if !strings.Contains(logs.String(), "node=node-a removed=1") {
+		t.Errorf("log = %q, want the node and one removed key", &logs)
+	}
 	if len(got) != maxNodeKeys || got[0].Usage != v1alpha1.KeyLive || slices.ContainsFunc(got, func(k v1alpha1.NodeKey) bool { return k.Usage == v1alpha1.KeyStored && k.Epoch == 0 }) {
 		t.Errorf("merge above the limit = %d keys, first %s; want %d keys, the new key first, and no key that ends first", len(got), got[0].Usage, maxNodeKeys)
+	}
+}
+
+func TestRelevantFlowNode(t *testing.T) {
+	node := func(geneve bool, conditions ...metav1.Condition) *v1alpha1.FlowNode {
+		return &v1alpha1.FlowNode{Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: geneve}, Conditions: conditions}}
+	}
+	for name, tt := range map[string]struct {
+		old, new *v1alpha1.FlowNode
+		want     bool
+	}{
+		"first_report":   {&v1alpha1.FlowNode{}, node(true), true},
+		"geneve_ends":    {node(true), node(false), true},
+		"only_condition": {node(true), node(true, metav1.Condition{Type: v1alpha1.ConditionConnected}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := relevant(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
+				t.Errorf("relevant = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

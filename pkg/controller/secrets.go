@@ -52,6 +52,8 @@ const (
 	componentLabel       = "app.kubernetes.io/component"
 )
 
+var secretNames = []string{authoritySecret, geneveSecret, interceptionSecret, dictionarySecret}
+
 // A new CA is in the ConfigMap for authorityOverlap before it signs, so that clients
 // trust it in time.
 const (
@@ -211,12 +213,13 @@ func parseGeneveKeys(data map[string][]byte) ([]geneveKey, error) {
 }
 
 // rotateGeneveKeys adds a key before the newest one is geneveRotation old, and
-// removes keys that no node accepts.
+// removes keys that no node accepts. The first epoch is the time in seconds. So the
+// epoch is higher than each old one after an operator deletes the Secret.
 func rotateGeneveKeys(keys []geneveKey, now time.Time) []geneveKey {
 	keys = slices.Clone(keys)
 	n := len(keys)
 	if n == 0 || !now.Add(geneveLead).Before(keys[n-1].NotBefore.Add(geneveRotation)) {
-		k := geneveKey{Epoch: 1, Key: make([]byte, geneveKeySize), NotBefore: now}
+		k := geneveKey{Epoch: uint32(now.Unix()), Key: make([]byte, geneveKeySize), NotBefore: now}
 		if n > 0 {
 			k.Epoch, k.NotBefore = keys[n-1].Epoch+1, now.Add(geneveLead)
 		}
@@ -258,7 +261,7 @@ func (b *stateBuilder) readOwnSecrets(ctx context.Context, all []metav1.PartialO
 	current := map[string]*corev1.Secret{}
 	for i := range all {
 		o := &all[i]
-		if o.Namespace != b.opts.Namespace || !slices.Contains([]string{authoritySecret, geneveSecret, interceptionSecret, dictionarySecret}, o.Name) {
+		if o.Namespace != b.opts.Namespace || !slices.Contains(secretNames, o.Name) {
 			continue
 		}
 		if old := b.own[o.Name]; old != nil && old.ResourceVersion == o.ResourceVersion {

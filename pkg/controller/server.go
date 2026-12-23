@@ -112,7 +112,7 @@ func (s *server) StreamNodeConfig(stream grpc.BidiStreamingServer[pb.NodeReport,
 	defer cancel(nil)
 	// Recv returns when this handler returns, and that ends the goroutine.
 	go func() { cancel(s.receive(ctx, stream, id)) }()
-	return publicError(ctx, id, s.send(ctx, stream, id, hello.GetCapabilities().GetGeneve()))
+	return publicError(ctx, id, s.send(ctx, stream, id))
 }
 
 // publicError keeps the details of an internal error in the log.
@@ -153,12 +153,17 @@ func (s *server) receive(ctx context.Context, stream grpc.BidiStreamingServer[pb
 
 // send blocks while the client is slow. It then continues with the newest state, so
 // a slow client uses no more memory than a fast one.
-func (s *server) send(ctx context.Context, stream grpc.BidiStreamingServer[pb.NodeReport, pb.ConfigDelta], id identity, geneve bool) error {
+func (s *server) send(ctx context.Context, stream grpc.BidiStreamingServer[pb.NodeReport, pb.ConfigDelta], id identity) error {
 	var prev view
 	for {
 		st, changed := s.store.get()
 		if st != nil {
-			cur := st.view(id, geneve)
+			if !id.gateway && st.known[id.node] == nil {
+				if err := s.registry.checkNode(ctx, id.node); err != nil {
+					return err
+				}
+			}
+			cur := st.view(id)
 			for _, d := range deltas(prev, cur) {
 				if err := stream.Send(d); err != nil {
 					return err

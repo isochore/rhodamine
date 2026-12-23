@@ -73,9 +73,9 @@ func TestDeltas(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := map[string]*pb.Resource{}
 			if tt.from != nil {
-				apply(t, client, deltas(nil, tt.from.view(node, false)))
+				apply(t, client, deltas(nil, tt.from.view(node)))
 			}
-			messages := deltas(tt.from.view(node, false), tt.to.view(node, false))
+			messages := deltas(tt.from.view(node), tt.to.view(node))
 			apply(t, client, messages)
 			var upserts, removed int
 			for _, m := range messages {
@@ -98,7 +98,7 @@ func TestDeltaBetweenSegments(t *testing.T) {
 	private := &state{version: 1, global: (*segment)(nil).next(1, nil), nodes: map[string]*segment{"n": (*segment)(nil).next(1, resources)}}
 	shared := &state{version: 2, global: private.global.next(2, resources)}
 	id := identity{node: "n"}
-	if got := deltas(private.view(id, false), shared.view(id, false)); len(got) != 0 {
+	if got := deltas(private.view(id), shared.view(id)); len(got) != 0 {
 		t.Errorf("deltas = %v, want none", got)
 	}
 }
@@ -108,7 +108,7 @@ func TestSnapshotChunks(t *testing.T) {
 	pod := &pb.Resource{Name: "pod/1"}
 	set := &pb.Resource{Name: "policyset/1"}
 	global[pod.Name], global[set.Name] = pod, set
-	messages := deltas(nil, states()(global).view(identity{node: "n"}, false))
+	messages := deltas(nil, states()(global).view(identity{node: "n"}))
 	if len(messages) < 3 {
 		t.Fatalf("%d messages, want at least 3", len(messages))
 	}
@@ -129,7 +129,7 @@ func TestSnapshotChunks(t *testing.T) {
 			len(order), slices.Index(order, set.Name), slices.Index(order, pod.Name), len(global))
 	}
 
-	empty := deltas(nil, states()(map[string]*pb.Resource{}).view(identity{node: "n"}, false))
+	empty := deltas(nil, states()(map[string]*pb.Resource{}).view(identity{node: "n"}))
 	if len(empty) != 1 || !empty[0].Synced {
 		t.Errorf("snapshot without resources = %v, want one message with synced = true", empty)
 	}
@@ -151,15 +151,21 @@ func (s *blockedStream) Send(d *pb.ConfigDelta) error {
 
 func TestSlowClientGetsOnlyTheNewestState(t *testing.T) {
 	const updates = 1000
-	srv := &server{store: newStore()}
+	// The states are older than the node, so they do not have it.
+	createNode(t, "n")
+	srv := &server{store: newStore(), registry: &registry{live: cluster.client}}
 	next := states()
 	srv.store.publish(next(peers(10, "0")))
 	stream := &blockedStream{sending: make(chan struct{}), release: make(chan struct{}), messages: make(chan *pb.ConfigDelta, 10)}
 	ctx, cancel := context.WithCancelCause(t.Context())
 	done := make(chan error)
-	go func() { done <- srv.send(ctx, stream, identity{node: "n"}, false) }()
+	go func() { done <- srv.send(ctx, stream, identity{node: "n"}) }()
 
-	<-stream.sending
+	select {
+	case <-stream.sending:
+	case err := <-done:
+		t.Fatalf("send returned %v before the first message", err)
+	}
 	for i := range updates {
 		srv.store.publish(next(peers(10, fmt.Sprint(i+1))))
 	}

@@ -20,11 +20,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/isoyuki/laminar/pkg/controller"
+	"github.com/isoyuki/laminar/pkg/policy"
 )
-
-// defaultInternal has the private and link-local blocks. The link-local blocks have
-// the metadata servers and the DNS caches of nodes.
-const defaultInternal = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10"
 
 func main() {
 	if err := run(ctrl.SetupSignalHandler()); err != nil {
@@ -45,7 +42,7 @@ func run(ctx context.Context) error {
 	flag.StringVar(&opts.Namespace, "namespace", os.Getenv("POD_NAMESPACE"), "namespace of the controller, the agents, and the enforcers")
 	flag.StringVar(&opts.TrustDomain, "trust-domain", "cluster.local", "SPIFFE trust domain of the workloads")
 	flag.StringVar(&opts.ClusterDomain, "cluster-domain", "cluster.local", "DNS domain of the cluster")
-	flag.StringVar(&internal, "internal-cidrs", defaultInternal, "address blocks that do not get the default external label; include the ranges of pods and nodes")
+	flag.StringVar(&internal, "internal-cidrs", strings.Join(policy.DefaultInternalCIDRs, ","), "address blocks that do not get the default external label; include the ranges of pods and nodes")
 	flag.StringVar(&opts.AgentServiceAccount, "agent-service-account", "agent", "ServiceAccount of the agents")
 	flag.StringVar(&opts.EnforcerServiceAccount, "enforcer-service-account", "enforcer", "ServiceAccount of the enforcers")
 	flag.StringVar(&socket, "spiffe-endpoint-socket", "", "URL of the SPIFFE Workload API, such as unix:///run/spire/agent.sock; if it is set, clients must use an SVID")

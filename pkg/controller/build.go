@@ -73,10 +73,11 @@ type dictionaryReport struct {
 }
 
 type policyReport struct {
-	object   *v1alpha1.FlowLatticePolicy
-	selector labels.Selector
-	selected int32
-	err      error
+	object     *v1alpha1.FlowLatticePolicy
+	selector   labels.Selector
+	selected   int32
+	privileged []string // names of selected pods, with the oldest first
+	err        error
 }
 
 type bindingReport struct {
@@ -172,7 +173,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		return nil, err
 	}
 
-	next := &state{version: 1, nodes: map[string]*segment{}}
+	next := &state{version: 1, nodes: map[string]*segment{}, known: o.nodes}
 	if b.prev != nil {
 		next.version = b.prev.version + 1
 	}
@@ -203,7 +204,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	p.addServices()
 
 	next.authorities = own.authorities
-	geneve := own.geneveResources()
+	maps.Copy(p.global, own.geneveResources())
 	if len(own.interception) > 0 {
 		ca := signer(own.interception, now)
 		for node := range p.intercept {
@@ -223,7 +224,6 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	}
 	next.global = segmentOf(b.prev.global, p.global)
 	next.gateway = segmentOf(b.prev.gateway, p.gateway)
-	next.geneve = segmentOf(b.prev.geneve, geneve)
 	for name, resources := range p.nodes {
 		next.nodes[name] = segmentOf(b.prev.nodes[name], resources)
 	}
@@ -385,11 +385,11 @@ func (s *pass) addCommon(now time.Time) {
 	}
 	s.report.services = s.resolved
 	for _, p := range s.in.policies {
-		r := policyReport{object: p}
-		if r.selector, r.err = metav1.LabelSelectorAsSelector(&p.Spec.WorkloadSelector); r.err != nil {
-			r.selector = labels.Everything()
+		selector, err := metav1.LabelSelectorAsSelector(&p.Spec.WorkloadSelector)
+		if err != nil {
+			selector = labels.Everything() // The lint reports the error.
 		}
-		s.report.policies = append(s.report.policies, r)
+		s.report.policies = append(s.report.policies, policyReport{object: p, selector: selector})
 	}
 }
 
@@ -466,13 +466,19 @@ func (s *pass) effective(b *v1alpha1.DeclassifierBinding, grant v1alpha1.Transfo
 	return out, resource
 }
 
-// addNamespaces adds the default of each namespace that has a policy. A node uses it
-// for a new pod when the controller is not available.
+// addNamespaces adds each policy to the gateways, and the default of each namespace
+// that has a policy. A node uses the default for a new pod when the controller is not
+// available.
 func (s *pass) addNamespaces() {
 	byNamespace := map[string][]*policyReport{}
 	for i := range s.report.policies {
 		r := &s.report.policies[i]
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
+		// A gateway has one set for each policy, so that an invalid policy does not remove
+		// the guards of the others.
+		if set := s.compile([]*policyReport{r}); set.err == nil {
+			s.gateway[set.resource.Name] = set.resource
+		}
 	}
 	initial := map[string]lattice.Label{}
 	join := func(namespace string, l lattice.Label) {
@@ -490,11 +496,13 @@ func (s *pass) addNamespaces() {
 		join(name.Namespace, c.label)
 	}
 	for namespace, policies := range byNamespace {
+		// If the set does not compile, its name is empty. The agent then does not register
+		// a pod that has no resource. Without the default, it would register the pod
+		// without guards.
 		set := s.compile(policies)
-		if set.err != nil {
-			continue
+		if set.err == nil {
+			s.addSet(s.global, set)
 		}
-		s.addSet(s.global, set)
 		label, ok := initial[namespace]
 		if !ok {
 			label = lattice.Bottom
@@ -502,7 +510,7 @@ func (s *pass) addNamespaces() {
 		s.global["namespace/"+namespace] = &pb.Resource{
 			Name: "namespace/" + namespace,
 			Kind: &pb.Resource_NamespaceDefault{NamespaceDefault: &pb.NamespaceDefault{
-				Namespace: namespace, PolicySet: set.resource.Name, Initial: label.Proto(),
+				Namespace: namespace, PolicySet: set.resource.GetName(), Initial: label.Proto(),
 			}},
 		}
 	}
@@ -535,7 +543,7 @@ func (s *pass) compile(policies []*policyReport) *compiled {
 	in := policy.Input{Dictionary: s.dictionary, Services: map[types.NamespacedName]policy.Service{}, Settings: s.b.settings}
 	var inputs []string
 	if s.dictionary != nil {
-		inputs = append(inputs, fmt.Sprint(s.record.Current.Bits))
+		inputs = append(inputs, fmt.Sprint(*s.record.Current))
 	}
 	for _, r := range policies {
 		inputs = append(inputs, version(r.object))
@@ -555,12 +563,13 @@ func (s *pass) compile(policies []*policyReport) *compiled {
 	}
 	s.sets[key.String()] = c
 	for _, r := range policies {
-		if c.err != nil && r.err == nil {
+		switch {
+		case c.err == nil || r.err != nil:
+		case len(policies) == 1:
 			r.err = c.err
+		default: // Each policy was alone before, so this one is valid.
+			r.err = fmt.Errorf("a different policy of the namespace is not valid: %w", c.err)
 		}
-	}
-	if c.err == nil {
-		s.gateway[c.resource.Name] = c.resource
 	}
 	return c
 }
@@ -606,10 +615,15 @@ func (s *pass) addPods() {
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
 	}
 	uids := runtimeUIDs(s.in.pods, s.in.nodes)
+	geneve := map[string]bool{}
+	for _, n := range s.in.flowNodes {
+		geneve[n.Name] = hasGeneve(n)
+	}
 	candidates := map[types.NamespacedName]string{}
 	for name, r := range s.granted {
 		candidates[types.NamespacedName{Namespace: r.object.Namespace, Name: r.object.Spec.WorkloadSelector.ServiceAccountName}] = name
 	}
+	var governedPrivileged int
 	for _, p := range s.in.pods {
 		if terminated(p) {
 			continue
@@ -633,8 +647,16 @@ func (s *pass) addPods() {
 			uid:     cmp.Or(uids[p.UID], p.UID),
 			binding: candidates[types.NamespacedName{Namespace: p.Namespace, Name: p.Spec.ServiceAccountName}],
 			set:     set,
+			geneve:  geneve[p.Spec.NodeName],
 		})
+		if len(selected) > 0 && s.pods[p.UID].privileged {
+			governedPrivileged++
+			for _, r := range selected {
+				r.privileged = append(r.privileged, p.Name)
+			}
+		}
 	}
+	privilegedPods.Set(float64(governedPrivileged))
 	for _, r := range s.peers {
 		s.global[r.Name] = r
 	}
@@ -642,10 +664,11 @@ func (s *pass) addPods() {
 
 // podResources has the resources of a pod and the input that they depend on.
 type podResources struct {
-	input podInput
-	pod   *pb.Resource
-	addrs []netip.Addr
-	peers []*pb.Resource // one for each address of a governed pod
+	input      podInput
+	pod        *pb.Resource
+	addrs      []netip.Addr
+	peers      []*pb.Resource // one for each address of a governed pod
+	privileged bool
 }
 
 type podInput struct {
@@ -653,6 +676,7 @@ type podInput struct {
 	uid     types.UID
 	binding string
 	set     *compiled // nil = no policy selects the pod
+	geneve  bool      // the node of the pod reads the Geneve option
 }
 
 func (s *pass) addPod(p *corev1.Pod, in podInput) {
@@ -665,7 +689,7 @@ func (s *pass) addPod(p *corev1.Pod, in podInput) {
 		s.peers[pod.addrs[i]] = peer
 	}
 	if in.set != nil && in.set.err != nil {
-		return // Without a pod resource, the agent blocks the pod.
+		return // The agent uses the default of the namespace, which has no policy set.
 	}
 	resources := s.nodes[p.Spec.NodeName]
 	if resources == nil {
@@ -700,14 +724,14 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	if in.set != nil {
 		pod.PolicySet = in.set.resource.GetName()
 	}
-	out := &podResources{input: in, addrs: podAddrs(p)}
+	out := &podResources{input: in, addrs: podAddrs(p), privileged: privileged(p)}
 	for _, addr := range out.addrs {
 		ip := addr.String()
 		pod.Ips = append(pod.Ips, ip)
 		// The address of a host-network pod is the address of the node.
 		if in.set != nil && !p.Spec.HostNetwork {
 			out.peers = append(out.peers, &pb.Resource{Name: "peer/" + ip, Kind: &pb.Resource_Peer{
-				Peer: &pb.Peer{Ip: ip, Node: p.Spec.NodeName, LeaseScope: in.set.lease},
+				Peer: &pb.Peer{Ip: ip, Node: p.Spec.NodeName, LeaseScope: in.set.lease, Geneve: in.geneve},
 			}})
 		}
 	}
@@ -716,37 +740,51 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 }
 
 // addServices adds each Service that has a governed endpoint. The proxy selects
-// the endpoint for these Services, because it needs the identity of the peer.
+// the endpoint of a TCP port, because it needs the identity of the peer. For other
+// protocols, the kernel needs only the addresses.
 func (s *pass) addServices() {
 	for _, svc := range s.in.services {
-		name := client.ObjectKeyFromObject(svc)
+		endpointSlices := s.in.slices[client.ObjectKeyFromObject(svc)]
 		frontends := policy.Frontends(svc)
-		if len(frontends) == 0 || !slices.ContainsFunc(s.in.slices[name], s.governed) {
+		if len(frontends) == 0 || !s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return p != nil }) {
 			continue
 		}
 		out := &pb.Service{}
 		for _, addr := range frontends {
 			out.ClusterIps = append(out.ClusterIps, addr.String())
 		}
-		for _, port := range svc.Spec.Ports {
-			if port.Protocol == corev1.ProtocolTCP || port.Protocol == "" {
-				out.Ports = append(out.Ports, &pb.Service_Port{Port: uint32(port.Port), Endpoints: endpoints(s.in.slices[name], port.Name)})
+		// kube-proxy replaces the source of a packet to an external address, and the
+		// receiver then cannot verify the label.
+		if !s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return !p.GetGeneve() }) {
+			for _, addr := range policy.ClusterIPs(svc) {
+				out.GeneveIps = append(out.GeneveIps, addr.String())
 			}
 		}
-		if len(out.Ports) > 0 {
-			resource := "service/" + svc.Namespace + "/" + svc.Name
-			s.global[resource] = &pb.Resource{Name: resource, Kind: &pb.Resource_Service{Service: out}}
+		for _, port := range svc.Spec.Ports {
+			if port.Protocol == corev1.ProtocolTCP || port.Protocol == "" {
+				out.Ports = append(out.Ports, &pb.Service_Port{Port: uint32(port.Port), Endpoints: endpoints(endpointSlices, port.Name)})
+			}
 		}
+		resource := "service/" + svc.Namespace + "/" + svc.Name
+		s.global[resource] = &pb.Resource{Name: resource, Kind: &pb.Resource_Service{Service: out}}
 	}
 }
 
-func (s *pass) governed(slice *discoveryv1.EndpointSlice) bool {
-	return slices.ContainsFunc(slice.Endpoints, func(e discoveryv1.Endpoint) bool {
-		return slices.ContainsFunc(e.Addresses, func(ip string) bool {
-			addr, err := netip.ParseAddr(ip)
-			return err == nil && s.peers[addr.Unmap()] != nil
-		})
-	})
+// anyEndpoint reports whether f is true for an endpoint of any protocol, also if it is
+// not ready or terminates: kube-proxy can use it if no other is ready. The peer is nil
+// if the endpoint is not a governed pod.
+func (s *pass) anyEndpoint(all []*discoveryv1.EndpointSlice, f func(*pb.Peer) bool) bool {
+	for _, slice := range all {
+		for _, e := range slice.Endpoints {
+			for _, ip := range e.Addresses {
+				addr, _ := netip.ParseAddr(ip) // the zero value is not a peer
+				if f(s.peers[addr.Unmap()].GetPeer()) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // endpoints returns the ready endpoints of a TCP port. If there are none, it returns

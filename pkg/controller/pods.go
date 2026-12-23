@@ -160,6 +160,28 @@ func commandOverridden(p *corev1.Pod) bool {
 		})
 }
 
+// baselineCapabilities has the capabilities that a container can add at the Pod
+// Security level baseline.
+var baselineCapabilities = []corev1.Capability{
+	"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD",
+	"NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT",
+}
+
+// privileged reports whether a pod has a privilege that can let it avoid the guards.
+// A pod in the host network namespace has different rules, so hostNetwork is not such
+// a privilege.
+func privileged(p *corev1.Pod) bool {
+	has := func(s *corev1.SecurityContext) bool {
+		return s != nil && (value(s.Privileged, false) || s.Capabilities != nil && slices.ContainsFunc(s.Capabilities.Add, func(c corev1.Capability) bool {
+			return !slices.Contains(baselineCapabilities, c)
+		}))
+	}
+	return p.Spec.HostPID || p.Spec.HostIPC ||
+		slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.HostPath != nil }) ||
+		slices.ContainsFunc(slices.Concat(p.Spec.InitContainers, p.Spec.Containers), func(c corev1.Container) bool { return has(c.SecurityContext) }) ||
+		slices.ContainsFunc(p.Spec.EphemeralContainers, func(c corev1.EphemeralContainer) bool { return has(c.SecurityContext) })
+}
+
 // terminated reports whether the containers of a pod stopped, so that its address
 // can belong to a different pod.
 func terminated(p *corev1.Pod) bool {
@@ -181,7 +203,7 @@ func podAddrs(p *corev1.Pod) []netip.Addr {
 //
 // A user who can make pods can also write this annotation. So the value has no
 // effect if it is the UID of a pod in the API, or if two pods have it. The agent
-// then does not know the static pod, and blocks it.
+// then finds the static pod by its namespace and name.
 func runtimeUIDs(pods []*corev1.Pod, nodes map[string]*corev1.Node) map[types.UID]types.UID {
 	uids := make(map[types.UID]struct{}, len(pods))
 	for _, p := range pods {

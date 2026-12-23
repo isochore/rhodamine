@@ -29,7 +29,7 @@ const (
 	liveKeyGrace = 10 * time.Minute
 
 	maxReportedKeys = 8
-	maxNodeKeys     = 64
+	maxNodeKeys     = 512
 	maxReportText   = 256
 	publicKeySize   = 32
 )
@@ -41,6 +41,19 @@ type registry struct {
 	client client.Client
 	live   client.Reader
 	opts   Options
+}
+
+// checkNode rejects a node that does not exist, for example because an operator
+// deleted it after a compromise. The cache can be older than the node.
+func (r *registry) checkNode(ctx context.Context, node string) error {
+	err := r.live.Get(ctx, types.NamespacedName{Name: node}, &corev1.Node{})
+	if apierrors.IsNotFound(err) {
+		return status.Errorf(codes.PermissionDenied, "the node %q does not exist", node)
+	}
+	if err != nil {
+		return fmt.Errorf("reading the node %s: %w", node, err)
+	}
+	return nil
 }
 
 // connect stores the capabilities of a node at the start of a stream.
@@ -60,9 +73,7 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 	default:
 		return status.Errorf(codes.InvalidArgument, "the value %d for hooks is not known", reported.GetHooks())
 	}
-	if err := r.live.Get(ctx, types.NamespacedName{Name: node}, &corev1.Node{}); apierrors.IsNotFound(err) {
-		return status.Errorf(codes.PermissionDenied, "the node %q does not exist", node)
-	} else if err != nil {
+	if err := r.checkNode(ctx, node); err != nil {
 		return err
 	}
 	err := r.client.Create(ctx, &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: node}})
@@ -81,6 +92,12 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 		n.Status.Stream = stream
 		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, true, "StreamOpen", "")
 	})
+}
+
+// hasGeneve reports whether the programs of a node read the Geneve option. The value
+// stays after the end of the stream, because the programs continue to run.
+func hasGeneve(n *v1alpha1.FlowNode) bool {
+	return n.Status.Capabilities != nil && n.Status.Capabilities.Geneve
 }
 
 // disconnect reports the end of a stream, if the node has no newer stream.
@@ -125,11 +142,14 @@ func (r *registry) publish(ctx context.Context, node string, keys []*pb.PublicKe
 		}
 		reported = append(reported, out)
 	}
+	if err := r.checkNode(ctx, node); err != nil {
+		return err
+	}
 	if err := r.checkOwner(ctx, node, reported); err != nil {
 		return err
 	}
 	return r.update(ctx, node, func(n *v1alpha1.FlowNode) {
-		n.Status.Keys = r.merge(n.Status.Keys, reported, time.Now())
+		n.Status.Keys = r.merge(node, n.Status.Keys, reported, time.Now())
 	})
 }
 
@@ -155,7 +175,7 @@ func (r *registry) checkOwner(ctx context.Context, node string, keys []v1alpha1.
 }
 
 // merge returns the keys of a node after a report.
-func (r *registry) merge(old, reported []v1alpha1.NodeKey, now time.Time) []v1alpha1.NodeKey {
+func (r *registry) merge(node string, old, reported []v1alpha1.NodeKey, now time.Time) []v1alpha1.NodeKey {
 	validity := map[v1alpha1.KeyUsage]time.Duration{
 		v1alpha1.KeyLive:   r.opts.EmergencyValidity,
 		v1alpha1.KeyStored: r.opts.EmergencyValidity + r.opts.StorageRetention,
@@ -189,7 +209,11 @@ func (r *registry) merge(old, reported []v1alpha1.NodeKey, now time.Time) []v1al
 	slices.SortStableFunc(out, func(a, b v1alpha1.NodeKey) int { return b.NotAfter.Compare(a.NotAfter.Time) })
 	// The limit removes the retired keys that end first.
 	slices.SortStableFunc(out, func(a, b v1alpha1.NodeKey) int { return boolToInt(a.Retired) - boolToInt(b.Retired) })
-	return out[:min(len(out), maxNodeKeys)]
+	if len(out) > maxNodeKeys {
+		slog.Warn("the node has too many keys, so verifiers reject the messages of its oldest valid keys", "node", node, "removed", len(out)-maxNodeKeys)
+		out = out[:maxNodeKeys]
+	}
+	return out
 }
 
 func boolToInt(b bool) int {

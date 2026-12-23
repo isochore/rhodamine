@@ -87,13 +87,17 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 	return out
 }
 
+// ClusterIPs returns the addresses of svc in the cluster.
+func ClusterIPs(svc *corev1.Service) []netip.Addr {
+	if len(svc.Spec.ClusterIPs) == 0 {
+		return parseAddrs([]string{svc.Spec.ClusterIP})
+	}
+	return parseAddrs(svc.Spec.ClusterIPs)
+}
+
 // Frontends returns the addresses that serve the service ports of svc.
 func Frontends(svc *corev1.Service) []netip.Addr {
-	addrs := parseAddrs(svc.Spec.ClusterIPs)
-	if len(svc.Spec.ClusterIPs) == 0 {
-		addrs = parseAddrs([]string{svc.Spec.ClusterIP})
-	}
-	addrs = append(addrs, parseAddrs(svc.Spec.ExternalIPs)...)
+	addrs := append(ClusterIPs(svc), parseAddrs(svc.Spec.ExternalIPs)...)
 	for _, ingress := range svc.Status.LoadBalancer.Ingress {
 		addrs = append(addrs, parseAddrs([]string{ingress.IP})...)
 	}

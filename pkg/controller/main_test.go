@@ -326,14 +326,14 @@ func startAgent(t *testing.T, replica int, node string) *receiver {
 	pod := createPod(t, systemNamespace, "agent-"+node, node, "", func(p *corev1.Pod) {
 		p.Spec.ServiceAccountName, p.Spec.HostNetwork = "agent", true
 	})
-	return start(t, replica, token(t, "agent", TokenAudience, pod), pb.Hello_ROLE_NODE)
+	return start(t, replica, token(t, "agent", TokenAudience, pod), hello(pb.Hello_ROLE_NODE))
 }
 
-func start(t *testing.T, replica int, token string, role pb.Hello_Role) *receiver {
+func start(t *testing.T, replica int, token string, first *pb.NodeReport) *receiver {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stream := dial(ctx, t, replica, token)
-	if err := stream.Send(hello(role)); err != nil {
+	if err := stream.Send(first); err != nil {
 		t.Fatalf("sending hello: %v", err)
 	}
 	r := newReceiver(t, stream)

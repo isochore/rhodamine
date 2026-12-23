@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
@@ -78,8 +79,8 @@ type state struct {
 	version uint64
 	global  *segment            // for each node
 	nodes   map[string]*segment // for one node: its pods, and what they need
-	geneve  *segment            // for each node that adds the Geneve option
 	gateway *segment
+	known   map[string]*corev1.Node // the nodes in the cache
 
 	authorities []authority // CA of the server certificate
 	report      report
@@ -94,16 +95,14 @@ type identity struct {
 // view is what one client receives.
 type view []*segment
 
-func (s *state) view(id identity, geneve bool) view {
+func (s *state) view(id identity) view {
 	switch {
 	case s == nil:
 		return nil
 	case id.gateway:
 		return view{s.gateway}
-	case geneve:
-		return view{s.global, s.nodes[id.node], s.geneve}
 	default:
-		return view{s.global, s.nodes[id.node], nil}
+		return view{s.global, s.nodes[id.node]}
 	}
 }
 

@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -30,6 +35,7 @@ import (
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
 	"github.com/isoyuki/laminar/pkg/policy"
 )
 
@@ -215,6 +221,8 @@ func TestBuildAfterChange(t *testing.T) {
 		{"policy_that_does_not_compile", flowPolicy("3", v1alpha1.ContextLeaseScope, "10.0.0.0/99")},
 		{"policy_that_compiles_again", flowPolicy("4", v1alpha1.ContextLeaseScope, "0.0.0.0/0")},
 		{"dictionary", newDictionary(2, 5)},
+		{"dictionary_with_equal_bits", newDictionary(3, 5)},
+		{"node_with_geneve", &v1alpha1.FlowNode{ObjectMeta: object("other", "1"), Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}}}},
 		{"pod_without_policy", testPod("a", "4", func(p *corev1.Pod) { p.Labels = nil })},
 		{"pod_that_stopped", testPod("b", "2", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })},
 	} {
@@ -242,21 +250,160 @@ func TestBuildAfterChange(t *testing.T) {
 	}
 }
 
-// Other nodes must not see the pod as a peer without a policy.
-func TestPeerWithInvalidPolicy(t *testing.T) {
+// A pod with a policy that does not compile must not look like a pod without a policy.
+func TestPodWithInvalidPolicy(t *testing.T) {
 	m := newMemoryCache(t)
-	m.put(t, testPod("a", "1", nil), egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
-		p.Spec.GranularityMode = v1alpha1.ContextLeaseScope
+	m.put(t, testPod("a", "1", nil), testPod("other", "1", func(p *corev1.Pod) { p.Labels, p.Status.PodIPs[0].IP = nil, "10.0.0.2" }),
+		egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+			p.Spec.GranularityMode = v1alpha1.ContextLeaseScope
+			p.Spec.SinkGuards[0].Target.CIDRBlocks = []v1alpha1.CIDR{"10.0.0.0/99"}
+		}))
+	st := build(t, newBuilder(m))
+	want := map[string]*pb.Resource{
+		"namespace/ns": {Name: "namespace/ns", Kind: &pb.Resource_NamespaceDefault{NamespaceDefault: &pb.NamespaceDefault{
+			Namespace: "ns", Initial: lattice.Bottom.Proto(),
+		}}},
+		"peer/10.0.0.1": {Name: "peer/10.0.0.1", Kind: &pb.Resource_Peer{Peer: &pb.Peer{Ip: "10.0.0.1", Node: "n", LeaseScope: true}}},
+	}
+	got := maps.Clone(st.global.all())
+	delete(got, "settings")
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("resources for all nodes (-want +got):\n%s", diff)
+	}
+	if got, want := names(st.nodes["n"].all(), ""), []string{"pod/other"}; !slices.Equal(got, want) {
+		t.Errorf("resources of the node = %v, want %v", got, want)
+	}
+}
+
+// An invalid policy must not remove the guards of the other policies from the gateways.
+func TestGatewayWithInvalidPolicy(t *testing.T) {
+	m := newMemoryCache(t)
+	m.put(t, egressPolicy("ns", "good", "app", nil), egressPolicy("ns", "bad", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.WorkloadSelector.MatchLabels["app"] = "not valid"
 		p.Spec.SinkGuards[0].Target.CIDRBlocks = []v1alpha1.CIDR{"10.0.0.0/99"}
 	}))
 	st := build(t, newBuilder(m))
-	want := &pb.Peer{Ip: "10.0.0.1", Node: "n", LeaseScope: true}
-	if diff := cmp.Diff(want, st.global.resources["peer/10.0.0.1"].GetPeer(), protocmp.Transform()); diff != "" {
-		t.Errorf("peer (-want +got):\n%s", diff)
+	guards := map[string]bool{}
+	for _, r := range st.gateway.all() {
+		for _, rule := range r.GetPolicySet().GetRules() {
+			for _, g := range rule.SinkGuards {
+				guards[g.Name] = true
+			}
+		}
 	}
-	if got := names(st.nodes["n"].all(), "pod/"); len(got) != 0 {
-		t.Errorf("the node has %v, want no pod, so that the agent blocks it", got)
+	if diff := cmp.Diff(map[string]bool{"ns/good/egress": true}, guards); diff != "" {
+		t.Errorf("guards of the gateway (-want +got):\n%s", diff)
 	}
+
+	got := map[string]string{}
+	for _, p := range st.report.policies {
+		next := p.object.DeepCopy()
+		new(statusReconciler).setPolicyConditions(next, p, st.report, nil)
+		c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionAccepted)
+		message, _, _ := strings.Cut(c.Message, "\n")
+		got[p.object.Name] = c.Reason + ": " + message
+	}
+	const fault = "ns/bad/egress: invalid CIDR address: 10.0.0.0/99"
+	want := map[string]string{"bad": "Invalid: " + fault, "good": "Invalid: a different policy of the namespace is not valid: " + fault}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Accepted (-want +got):\n%s", diff)
+	}
+}
+
+func TestServices(t *testing.T) {
+	m := newMemoryCache(t)
+	pod := func(name, node, ip, app string) *corev1.Pod {
+		return testPod(name, "1", func(p *corev1.Pod) { p.Spec.NodeName, p.Status.PodIPs[0].IP, p.Labels["app"] = node, ip, app })
+	}
+	m.put(t, egressPolicy("ns", "p", "app", nil),
+		&v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}}},
+		pod("a", "n", "10.0.0.1", "app"), pod("b", "n", "10.0.0.2", "app"), pod("no-policy", "n", "10.0.0.3", "other"), pod("no-geneve", "other", "10.0.0.4", "app"))
+	const a, b, noPolicy, noGeneve = "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"
+	udp := corev1.ServicePort{Name: "dns", Port: 53, Protocol: corev1.ProtocolUDP}
+	tcp := corev1.ServicePort{Name: "http", Port: 80}
+	ports := []*pb.Service_Port{{Port: 80, Endpoints: []*pb.Service_Endpoint{{Ip: a, Port: 8080}}}}
+	ips := []string{"10.1.0.1", "fd00::1"} // not the external addresses
+	tests := []struct {
+		name      string
+		ports     []corev1.ServicePort
+		endpoints []string // the first one is ready, and the others terminate
+		want      *pb.Service
+	}{
+		{"tcp", []corev1.ServicePort{tcp}, []string{a, b}, &pb.Service{Ports: ports, GeneveIps: ips}},
+		{"udp_only", []corev1.ServicePort{udp}, []string{a, b}, &pb.Service{GeneveIps: ips}},
+		{"tcp_and_udp", []corev1.ServicePort{tcp, udp}, []string{a}, &pb.Service{Ports: ports, GeneveIps: ips}},
+		{"endpoint_without_policy", []corev1.ServicePort{udp}, []string{a, noPolicy}, &pb.Service{}},
+		{"node_without_geneve", []corev1.ServicePort{udp}, []string{a, noGeneve}, &pb.Service{}},
+		{"endpoint_without_pod", []corev1.ServicePort{udp}, []string{a, "192.0.2.1"}, &pb.Service{}},
+		{"no_governed_endpoint", []corev1.ServicePort{udp}, []string{noPolicy}, nil},
+		{"no_endpoint", []corev1.ServicePort{udp}, nil, nil},
+	}
+	for _, tt := range tests {
+		s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name}, Spec: corev1.ServiceSpec{ClusterIPs: ips, ExternalIPs: []string{"192.0.2.2"}, Ports: tt.ports}}
+		s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "192.0.2.3"}}
+		slice := &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name, Labels: map[string]string{discoveryv1.LabelServiceName: tt.name}},
+			Ports:      []discoveryv1.EndpointPort{{Name: new("http"), Port: new(int32(8080))}, {Name: new("dns"), Port: new(int32(53)), Protocol: new(corev1.ProtocolUDP)}},
+		}
+		for i, ip := range tt.endpoints {
+			slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: new(i == 0), Serving: new(true), Terminating: new(i > 0)}})
+		}
+		m.put(t, s, slice)
+	}
+	st := build(t, newBuilder(m))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.want != nil {
+				tt.want.ClusterIps = []string{"10.1.0.1", "fd00::1", "192.0.2.2", "192.0.2.3"}
+			}
+			if diff := cmp.Diff(tt.want, st.global.resources["service/ns/"+tt.name].GetService(), protocmp.Transform()); diff != "" {
+				t.Errorf("service (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPodsConfinedCondition(t *testing.T) {
+	m := newMemoryCache(t)
+	m.put(t, egressPolicy("ns", "app", "app", nil), egressPolicy("ns", "other", "other", nil),
+		egressPolicy("ns", "invalid", "invalid", func(p *v1alpha1.FlowLatticePolicy) { p.Spec.SinkGuards[0].Target.CIDRBlocks[0] = "10.0.0.0/99" }))
+	hostPID := func(app string) func(*corev1.Pod) {
+		return func(p *corev1.Pod) { p.Labels["app"], p.Spec.HostPID = app, true }
+	}
+	for i := range 6 {
+		m.put(t, testPod(fmt.Sprint("p", i), "1", hostPID("app")))
+	}
+	m.put(t, testPod("normal", "1", nil), testPod("invalid", "1", hostPID("invalid")), testPod("without-policy", "1", hostPID("")),
+		testPod("no-node", "1", func(p *corev1.Pod) { p.Spec.HostPID, p.Spec.NodeName = true, "" }),
+		testPod("stopped", "1", func(p *corev1.Pod) { p.Spec.HostPID, p.Status.Phase = true, corev1.PodFailed }))
+	b := newBuilder(m)
+	check := func(want map[string]string, pods float64) {
+		t.Helper()
+		st := build(t, b)
+		got := map[string]string{}
+		for _, p := range st.report.policies {
+			next := p.object.DeepCopy()
+			new(statusReconciler).setPolicyConditions(next, p, st.report, nil)
+			c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionPodsConfined)
+			_, count, _ := strings.Cut(c.Message, "capability: ")
+			got[p.object.Name] = fmt.Sprintln(c.Status, c.Reason, count)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("PodsConfined (-want +got):\n%s", diff)
+		}
+		if got := testutil.ToFloat64(privilegedPods); got != pods {
+			t.Errorf("laminar_controller_privileged_pods = %v, want %v", got, pods)
+		}
+	}
+	want := map[string]string{
+		"app":     "False PrivilegedPods 6 (p0, p1, p2, p3, p4, ...)\n",
+		"invalid": "False PrivilegedPods 1 (invalid)\n",
+		"other":   "True PodsConfined \n",
+	}
+	check(want, 7)
+	m.put(t, testPod("p0", "2", nil))
+	want["app"] = "False PrivilegedPods 5 (p1, p2, p3, p4, p5)\n"
+	check(want, 6)
 }
 
 // A replica must not use an epoch that is not in the record.
@@ -264,8 +411,12 @@ func TestEpochBeforeTheLeaderStoresIt(t *testing.T) {
 	m := newMemoryCache(t)
 	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
 	secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "token", Annotations: annotated("128", "PII")}}
-	m.put(t, newDictionary(2, 5), secret, testPod("a", "1", nil))
+	m.put(t, newDictionary(2, 5), secret, testPod("a", "1", nil), egressPolicy("ns", "p", "app", nil))
 	b := newBuilder(m)
+	policySet := func(st *state) *pb.PolicySet {
+		return st.global.resources[st.global.resources["namespace/ns"].GetNamespaceDefault().PolicySet].GetPolicySet()
+	}
+	var last *state
 	for _, stored := range []bool{false, true} {
 		want := &pb.Dictionary{Epoch: 1, Bits: map[string]uint32{"PII": 0}}
 		if stored {
@@ -282,6 +433,15 @@ func TestEpochBeforeTheLeaderStoresIt(t *testing.T) {
 		if got := st.report.stored != nil; got != stored {
 			t.Errorf("the status gets a result = %v, want %v", got, stored)
 		}
+		if got := policySet(st).GetDictionaryEpoch(); got != want.Epoch {
+			t.Errorf("epoch of the policy set with stored = %v: %d, want %d", stored, got, want.Epoch)
+		}
+		last = st
+	}
+	// A new compartment does not increase the epoch, and it must not change the sets.
+	m.storeEpoch(t, 2, map[string]int32{"PII": 5, "New": 6})
+	if st := build(t, newBuilder(m)); !proto.Equal(policySet(last), policySet(st)) {
+		t.Errorf("policy set after a new compartment = %v, want %v", policySet(st), policySet(last))
 	}
 }
 

@@ -34,6 +34,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="ResolvedRefs")].status
       name: Resolved
       type: string
+    - jsonPath: .status.conditions[?(@.type=="PodsConfined")].status
+      name: Confined
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -355,6 +358,10 @@ spec:
                           so protocol must not be set
                         rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
                           || has(self.mcpServers))'
+                      - message: tls.mode Originate needs HTTP, so protocol must not
+                          be set
+                        rule: '!has(self.protocol) || !has(self.tls) || !has(self.tls.mode)
+                          || self.tls.mode != ''Originate'''
                   required:
                   - bounds
                   - name
@@ -560,6 +567,10 @@ spec:
                           so protocol must not be set
                         rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
                           || has(self.mcpServers))'
+                      - message: tls.mode Originate needs HTTP, so protocol must not
+                          be set
+                        rule: '!has(self.protocol) || !has(self.tls) || !has(self.tls.mode)
+                          || self.tls.mode != ''Originate'''
                     name:
                       description: Name is unique in the policy.
                       maxLength: 63
@@ -644,7 +655,7 @@ spec:
             description: FlowLatticePolicyStatus is the state of a policy.
             properties:
               conditions:
-                description: Conditions are Accepted and ResolvedRefs.
+                description: Conditions are Accepted, ResolvedRefs, and PodsConfined.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
@@ -250,7 +251,7 @@ func relevant(e event.UpdateEvent) bool {
 		return !ok || old.UID != o.UID || !equality.Semantic.DeepEqual(old.Status.Addresses, o.Status.Addresses)
 	case *v1alpha1.FlowNode:
 		o, ok := e.ObjectNew.(*v1alpha1.FlowNode)
-		return !ok || !equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
+		return !ok || hasGeneve(old) != hasGeneve(o) || !equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
 	default:
 		return true
 	}
@@ -274,6 +275,10 @@ func addSecretController(mgr manager.Manager, r *secretReconciler) error {
 		})).
 		Watches(&v1alpha1.FlowLatticePolicy{}, enqueueAll(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1alpha1.CompartmentDictionary{}, enqueueAll(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// An operator deletes a Secret to replace a key.
+		Watches(&corev1.Secret{}, enqueueAll(), builder.OnlyMetadata, onlyDeletion(func(o client.Object) bool {
+			return o.GetNamespace() == r.opts.Namespace && slices.Contains(secretNames, o.GetName())
+		})).
 		Complete(r)
 }
 
@@ -283,10 +288,16 @@ func addNodeController(mgr manager.Manager, r *nodeReconciler) error {
 		For(&v1alpha1.FlowNode{}).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
 			return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: o.GetName()}}}
-		}), builder.WithPredicates(predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return false },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
-			GenericFunc: func(event.GenericEvent) bool { return false },
-		})).
+		}), onlyDeletion(func(client.Object) bool { return true })).
 		Complete(r)
+}
+
+// onlyDeletion ignores all events but the deletion of an object that filter accepts.
+func onlyDeletion(filter func(client.Object) bool) builder.Predicates {
+	return builder.WithPredicates(predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return filter(e.Object) },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	})
 }

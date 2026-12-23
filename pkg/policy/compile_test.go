@@ -237,7 +237,7 @@ func (g generator) destination() v1alpha1.Destination {
 	if g.IntN(6) == 0 {
 		d.TLS = &v1alpha1.TLSOptions{Mode: pick(g, v1alpha1.TLSOriginate, v1alpha1.TLSIntercept)}
 	}
-	if g.IntN(6) == 0 {
+	if g.IntN(6) == 0 && (d.TLS == nil || d.TLS.Mode != v1alpha1.TLSOriginate) {
 		d.Protocol = v1alpha1.ProtocolKafka
 	}
 	return d
@@ -467,8 +467,9 @@ func TestConflictIsOpaque(t *testing.T) {
 		tls      pb.TlsMode
 	}{
 		{"one_side", target(v1alpha1.ProtocolNATS, nil), target("", intercept), pb.Protocol_PROTOCOL_NATS, pb.TlsMode_TLS_MODE_INTERCEPT},
-		{"equal", target(v1alpha1.ProtocolKafka, originate), target(v1alpha1.ProtocolKafka, originate), pb.Protocol_PROTOCOL_KAFKA, pb.TlsMode_TLS_MODE_ORIGINATE},
-		{"conflict", target(v1alpha1.ProtocolNATS, originate), target(v1alpha1.ProtocolKafka, intercept), pb.Protocol_PROTOCOL_AUTO, pb.TlsMode_TLS_MODE_PASSTHROUGH},
+		{"equal", target(v1alpha1.ProtocolKafka, intercept), target(v1alpha1.ProtocolKafka, intercept), pb.Protocol_PROTOCOL_KAFKA, pb.TlsMode_TLS_MODE_INTERCEPT},
+		{"protocol_conflict", target(v1alpha1.ProtocolNATS, nil), target(v1alpha1.ProtocolKafka, nil), pb.Protocol_PROTOCOL_AUTO, pb.TlsMode_TLS_MODE_PASSTHROUGH},
+		{"tls_conflict", target("", originate), target("", intercept), pb.Protocol_PROTOCOL_AUTO, pb.TlsMode_TLS_MODE_PASSTHROUGH},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -544,6 +545,9 @@ func TestNameChangesWithContent(t *testing.T) {
 
 func TestCompileRejectsInvalidInput(t *testing.T) {
 	tests := map[string]*v1alpha1.FlowLatticePolicy{
+		"originate": newPolicy("p", nil, guard("g", v1alpha1.Destination{
+			CIDRBlocks: []v1alpha1.CIDR{"10.0.0.0/8"}, Protocol: v1alpha1.ProtocolKafka, TLS: &v1alpha1.TLSOptions{Mode: v1alpha1.TLSOriginate},
+		})),
 		"cidr":  newPolicy("p", nil, guard("g", cidrs("10.0.0.0/33"))),
 		"tier":  newPolicy("p", []v1alpha1.Source{source("s", cidrs("10.0.0.0/8"), v1alpha1.LatticeLabel{SecrecyTier: 256})}),
 		"mcp":   newPolicy("p", nil, guard("g", v1alpha1.Destination{MCPServers: []v1alpha1.MCPServer{"mcp://host:99999"}})),

@@ -111,6 +111,43 @@ func TestPodLabels(t *testing.T) {
 	}
 }
 
+func TestPrivileged(t *testing.T) {
+	add := func(names ...corev1.Capability) *corev1.SecurityContext {
+		return &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: names}}
+	}
+	container := func(s *corev1.SecurityContext) corev1.PodSpec {
+		return corev1.PodSpec{Containers: []corev1.Container{{}, {SecurityContext: s}}}
+	}
+	yes, no := true, false
+	tests := []struct {
+		name string
+		spec corev1.PodSpec
+		want bool
+	}{
+		{"normal", container(&corev1.SecurityContext{Privileged: &no}), false},
+		{"baseline_capabilities", container(add(baselineCapabilities...)), false},
+		{"dropped", container(&corev1.SecurityContext{Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}), false},
+		{"host_network", corev1.PodSpec{HostNetwork: true}, false},
+		{"host_pid", corev1.PodSpec{HostPID: true}, true},
+		{"privileged", container(&corev1.SecurityContext{Privileged: &yes}), true},
+		{"net_admin", container(add("CHOWN", "NET_ADMIN")), true},
+		{"sys_module", container(add("SYS_MODULE")), true},
+		{"all", container(add("ALL")), true},
+		{"not_a_known_name", container(add("cap_net_admin")), true},
+		{"host_ipc", corev1.PodSpec{HostIPC: true}, true},
+		{"host_path", corev1.PodSpec{Volumes: []corev1.Volume{{}, {VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}}, true},
+		{"init_container", corev1.PodSpec{InitContainers: []corev1.Container{{SecurityContext: add("BPF")}}}, true},
+		{"ephemeral_container", corev1.PodSpec{EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{SecurityContext: add("BPF")}}}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := privileged(&corev1.Pod{Spec: tt.spec}); got != tt.want {
+				t.Errorf("privileged = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestEndpoints(t *testing.T) {
 	port, yes, no := int32(8080), true, false
 	slice := func(name string, endpoints ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {

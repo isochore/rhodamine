@@ -148,9 +148,6 @@ func TestStream(t *testing.T) {
 		if resources["settings"].GetSettings().GetTrustDomain() != "example.org" || resources["dictionary"].GetDictionary().GetBits()["PII"] != 0 {
 			return errors.New("the settings or the dictionary are not correct")
 		}
-		if len(names(resources, "geneve/")) == 0 {
-			return errors.New("a node with Geneve has no key")
-		}
 		return nil
 	})
 	second.check(t, func(resources map[string]*pb.Resource) error {
@@ -208,7 +205,7 @@ func TestGateway(t *testing.T) {
 	create(t, egressPolicy(ns, "p", "app", nil))
 	createPod(t, ns, "app", "gateway-1", "10.2.1.1", nil)
 	pod := createPod(t, systemNamespace, "enforcer-1", "gateway-1", "10.2.1.2", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "enforcer" })
-	r := start(t, 1, token(t, "enforcer", TokenAudience, pod), pb.Hello_ROLE_GATEWAY)
+	r := start(t, 1, token(t, "enforcer", TokenAudience, pod), hello(pb.Hello_ROLE_GATEWAY))
 	r.check(t, func(resources map[string]*pb.Resource) error {
 		for name := range resources {
 			kind, _, _ := strings.Cut(name, "/")
@@ -585,6 +582,118 @@ func TestInterceptionCA(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// The kernel programs of a node continue to run after its stream ends.
+func TestGeneveOfPeer(t *testing.T) {
+	createNode(t, "geneve-1")
+	createNode(t, "geneve-2")
+	ns := createNamespace(t, "geneve")
+	create(t, egressPolicy(ns, "p", "app", nil))
+	watcher := startAgent(t, 0, "geneve-1")
+	addPeer := func(name, ip string) {
+		createPod(t, ns, name, "geneve-2", ip, func(p *corev1.Pod) { p.Labels["app"] = "app" })
+	}
+	check := func(want bool, ips ...string) {
+		t.Helper()
+		watcher.check(t, func(resources map[string]*pb.Resource) error {
+			for _, ip := range ips {
+				if p := resources["peer/"+ip].GetPeer(); p == nil || p.Geneve != want {
+					return fmt.Errorf("peer %s = %v, want geneve = %v", ip, p, want)
+				}
+			}
+			return nil
+		})
+	}
+	addPeer("a", "10.7.1.1")
+	check(false, "10.7.1.1")
+	t.Run("stream_open", func(t *testing.T) {
+		startAgent(t, 1, "geneve-2")
+		check(true, "10.7.1.1")
+	})
+	flowNode := &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "geneve-2"}}
+	eventually(t, func() error {
+		if err := get(t.Context(), flowNode); err != nil {
+			return err
+		}
+		return condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionFalse, "StreamClosed")
+	})
+	addPeer("b", "10.7.1.2") // the state with this peer is newer than the end of the stream
+	check(true, "10.7.1.1", "10.7.1.2")
+}
+
+// An agent attaches its Geneve programs only after it has a key.
+func TestGeneveKeyBeforeGeneve(t *testing.T) {
+	createNode(t, "no-geneve")
+	pod := createPod(t, systemNamespace, "agent-no-geneve", "no-geneve", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
+	first := hello(pb.Hello_ROLE_NODE)
+	first.GetHello().Capabilities.Geneve = false
+	start(t, 0, token(t, "agent", TokenAudience, pod), first).check(t, func(resources map[string]*pb.Resource) error {
+		if len(names(resources, "geneve/")) == 0 {
+			return errors.New("the node has no Geneve key")
+		}
+		return nil
+	})
+}
+
+// The sequence of an operator after the compromise of a node: delete the node, and
+// then delete the Secret of the Geneve keys.
+func TestCompromisedNode(t *testing.T) {
+	compromised := createNode(t, "compromised")
+	createNode(t, "good-1")
+	createNode(t, "good-2")
+	thief := startAgent(t, 0, "compromised")
+	good := []*receiver{startAgent(t, 0, "good-1"), startAgent(t, 1, "good-2")}
+	epochs := func(resources map[string]*pb.Resource) []uint32 {
+		var out []uint32
+		for _, name := range names(resources, "geneve/") {
+			out = append(out, resources[name].GetGeneveKey().Epoch)
+		}
+		return out
+	}
+	var old uint32
+	for _, agent := range append(good, thief) {
+		agent.check(t, func(resources map[string]*pb.Resource) error {
+			got := epochs(resources)
+			if len(got) != 1 || got[0] >= uint32(time.Now().Unix()) {
+				return fmt.Errorf("the epochs are %v, want one epoch before now", got)
+			}
+			old = got[0]
+			return nil
+		})
+	}
+
+	if err := cluster.client.Delete(t.Context(), compromised); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		thief.mu.Lock()
+		defer thief.mu.Unlock()
+		if status.Code(thief.err) != codes.PermissionDenied {
+			return fmt.Errorf("error of the stream = %w, want PermissionDenied", thief.err)
+		}
+		return nil
+	})
+	reg := &registry{client: cluster.client, live: cluster.client}
+	if err := reg.publish(t.Context(), "compromised", []*pb.PublicKey{newKey(t, pb.Usage_USAGE_STORED, 9)}); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("publish of a node that does not exist = %v, want PermissionDenied", err)
+	}
+
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: systemNamespace, Name: geneveSecret}}
+	if err := cluster.client.Delete(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range good {
+		agent.check(t, func(resources map[string]*pb.Resource) error {
+			if got := epochs(resources); len(got) != 1 || got[0] <= old {
+				return fmt.Errorf("the epochs are %v, want one epoch after %d", got, old)
+			}
+			return nil
+		})
+	}
+	if got := epochs(thief.resources); !slices.Equal(got, []uint32{old}) {
+		t.Errorf("the epochs of the compromised node are %v, want only %d", got, old)
+	}
 }
 
 // A selector that the API server accepts but that is not valid selects all pods.

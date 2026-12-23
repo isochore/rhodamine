@@ -10,6 +10,9 @@ const (
 	ConditionAccepted = "Accepted"
 	// ConditionResolvedRefs is true if each object that a policy refers to exists.
 	ConditionResolvedRefs = "ResolvedRefs"
+	// ConditionPodsConfined is true if no selected pod has a privilege that can let it
+	// avoid the guards.
+	ConditionPodsConfined = "PodsConfined"
 	// ConditionConnected is true if the agent of the node has a stream to the controller.
 	ConditionConnected = "Connected"
 )
@@ -26,6 +29,7 @@ const (
 // +kubebuilder:printcolumn:name="Pods",type=integer,JSONPath=`.status.selectedPods`
 // +kubebuilder:printcolumn:name="Accepted",type=string,JSONPath=`.status.conditions[?(@.type=="Accepted")].status`
 // +kubebuilder:printcolumn:name="Resolved",type=string,JSONPath=`.status.conditions[?(@.type=="ResolvedRefs")].status`
+// +kubebuilder:printcolumn:name="Confined",type=string,JSONPath=`.status.conditions[?(@.type=="PodsConfined")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type FlowLatticePolicy struct {
 	metav1.TypeMeta `json:",inline"`
@@ -298,6 +302,7 @@ type ViolationResponse struct {
 // +kubebuilder:validation:XValidation:rule="has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService) || has(self.mcpServers)",message="at least one of cidrBlocks, dnsPatterns, kubernetesService, and mcpServers is necessary"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludeCIDRs) || has(self.cidrBlocks)",message="excludeCIDRs needs cidrBlocks"
 // +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools) || has(self.mcpServers))",message="httpMethods, mcpTools, and mcpServers need HTTP, so protocol must not be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'Originate'",message="tls.mode Originate needs HTTP, so protocol must not be set"
 type Destination struct {
 	// CIDRBlocks select addresses. A block selects only addresses of its own family.
 	//
@@ -473,7 +478,7 @@ type FlowLatticePolicyStatus struct {
 	// +optional
 	SelectedPods int32 `json:"selectedPods"`
 
-	// Conditions are Accepted and ResolvedRefs.
+	// Conditions are Accepted, ResolvedRefs, and PodsConfined.
 	//
 	// +listType=map
 	// +listMapKey=type

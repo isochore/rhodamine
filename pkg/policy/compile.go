@@ -39,6 +39,12 @@ type Input struct {
 	Settings Settings
 }
 
+// DefaultInternalCIDRs has the private and link-local blocks. The link-local blocks
+// have the metadata servers and the DNS caches of nodes.
+var DefaultInternalCIDRs = []string{
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10",
+}
+
 // Settings are properties of the cluster.
 type Settings struct {
 	// InternalCIDRs are the addresses that do not get the default external label.
@@ -145,6 +151,9 @@ func Compile(in Input) (*pb.PolicySet, error) {
 		c.set.Policies = append(c.set.Policies, p.Namespace+"/"+p.Name)
 	}
 	c.set.Granularity, c.set.StrictHeapIsolation = Granularity(in.Policies)
+	if in.Dictionary != nil {
+		c.set.DictionaryEpoch = uint32(in.Dictionary.Spec.Epoch)
+	}
 	if err := errors.Join(c.addItems(), c.addExternal()); err != nil {
 		return nil, err
 	}
@@ -248,6 +257,9 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 	c.items = append(c.items, it)
 
 	var errs []error
+	if it.protocol != 0 && it.tls == pb.TlsMode_TLS_MODE_ORIGINATE {
+		errs = append(errs, fmt.Errorf("tls.mode Originate needs HTTP, so protocol must not be %s", d.Protocol))
+	}
 	spaces := portSpaces(d.Ports)
 	for _, s := range spaces {
 		for _, block := range d.CIDRBlocks {

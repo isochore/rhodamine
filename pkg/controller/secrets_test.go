@@ -92,6 +92,10 @@ func TestGeneveRotation(t *testing.T) {
 		if len(keys) > 2 {
 			t.Fatalf("%v: %d keys, want 1 or 2", now, len(keys))
 		}
+		// An operator deletes the Secret, and nodes must prefer the new key.
+		if old, epoch := keys[len(keys)-1].Epoch, rotateGeneveKeys(nil, now.Add(time.Second))[0].Epoch; epoch <= old {
+			t.Fatalf("%v: the epoch after a deletion = %d, want more than %d", now, epoch, old)
+		}
 		var sender *pb.GeneveKey
 		for _, r := range history[len(history)-1] {
 			if k := r.GetGeneveKey(); k.NotBeforeUnixMs <= now.UnixMilli() && (sender == nil || k.Epoch > sender.Epoch) {
