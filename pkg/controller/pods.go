@@ -151,12 +151,27 @@ func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedN
 	return initial, volumes
 }
 
-// commandOverridden reports whether a container can run a program that its image
-// does not select.
-func commandOverridden(p *corev1.Pod) bool {
+// accountPath is where the API server mounts the ServiceAccount token of each pod.
+const accountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+// imageOverridden reports whether the specification of a pod changes the program of an
+// image or its input. The digest of the image then does not tell what the pod does.
+func imageOverridden(p *corev1.Pod) bool {
+	empty := map[string]bool{}
+	for _, v := range p.Spec.Volumes {
+		empty[v.Name] = v.EmptyDir != nil
+	}
+	mount := func(m corev1.VolumeMount) bool {
+		return m.MountPath != accountPath && !empty[m.Name] || m.SubPath != "" || m.SubPathExpr != ""
+	}
+	probe := func(p *corev1.Probe) bool { return p != nil && p.Exec != nil }
+	hook := func(h *corev1.LifecycleHandler) bool { return h != nil && h.Exec != nil }
 	return len(p.Spec.EphemeralContainers) > 0 ||
 		slices.ContainsFunc(slices.Concat(p.Spec.InitContainers, p.Spec.Containers), func(c corev1.Container) bool {
-			return len(c.Command) > 0 || len(c.Args) > 0
+			return len(c.Command) > 0 || len(c.Args) > 0 || c.WorkingDir != "" || len(c.Env) > 0 || len(c.EnvFrom) > 0 ||
+				probe(c.LivenessProbe) || probe(c.ReadinessProbe) || probe(c.StartupProbe) ||
+				c.Lifecycle != nil && (hook(c.Lifecycle.PostStart) || hook(c.Lifecycle.PreStop)) ||
+				len(c.VolumeDevices) > 0 || slices.ContainsFunc(c.VolumeMounts, mount)
 		})
 }
 

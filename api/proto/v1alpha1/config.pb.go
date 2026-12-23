@@ -1761,18 +1761,22 @@ func (x *FqdnRule) GetRule() uint32 {
 }
 
 type Pod struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Uid               string                 `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
-	Namespace         string                 `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	Name              string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	ServiceAccount    string                 `protobuf:"bytes,4,opt,name=service_account,json=serviceAccount,proto3" json:"service_account,omitempty"`
-	Ips               []string               `protobuf:"bytes,5,rep,name=ips,proto3" json:"ips,omitempty"`
-	HostNetwork       bool                   `protobuf:"varint,6,opt,name=host_network,json=hostNetwork,proto3" json:"host_network,omitempty"`
-	PolicySet         string                 `protobuf:"bytes,7,opt,name=policy_set,json=policySet,proto3" json:"policy_set,omitempty"`                                                      // resource name; empty = ungoverned
-	Initial           *Label                 `protobuf:"bytes,8,opt,name=initial,proto3" json:"initial,omitempty"`                                                                           // taint that is present before the first read
-	Volumes           map[string]*Label      `protobuf:"bytes,9,rep,name=volumes,proto3" json:"volumes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // by volume name
-	Binding           string                 `protobuf:"bytes,10,opt,name=binding,proto3" json:"binding,omitempty"`                                                                          // <namespace>/<name> if the pod is a declassifier candidate
-	CommandOverridden bool                   `protobuf:"varint,11,opt,name=command_overridden,json=commandOverridden,proto3" json:"command_overridden,omitempty"`                            // command, args, or an ephemeral container is set
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Uid            string                 `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
+	Namespace      string                 `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Name           string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	ServiceAccount string                 `protobuf:"bytes,4,opt,name=service_account,json=serviceAccount,proto3" json:"service_account,omitempty"`
+	Ips            []string               `protobuf:"bytes,5,rep,name=ips,proto3" json:"ips,omitempty"`
+	HostNetwork    bool                   `protobuf:"varint,6,opt,name=host_network,json=hostNetwork,proto3" json:"host_network,omitempty"`
+	PolicySet      string                 `protobuf:"bytes,7,opt,name=policy_set,json=policySet,proto3" json:"policy_set,omitempty"`                                                      // resource name; empty = ungoverned
+	Initial        *Label                 `protobuf:"bytes,8,opt,name=initial,proto3" json:"initial,omitempty"`                                                                           // taint that is present before the first read
+	Volumes        map[string]*Label      `protobuf:"bytes,9,rep,name=volumes,proto3" json:"volumes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // by volume name
+	Binding        string                 `protobuf:"bytes,10,opt,name=binding,proto3" json:"binding,omitempty"`                                                                          // <namespace>/<name> if the pod is a declassifier candidate
+	// The pod specification changes the program of an image or its input: an ephemeral
+	// container, a command, arguments, a working directory, an environment variable, an
+	// exec probe or hook, a device, or a mount. The mount of the ServiceAccount token
+	// and of an emptyDir without a subPath have no effect.
+	ImageOverridden bool `protobuf:"varint,11,opt,name=image_overridden,json=imageOverridden,proto3" json:"image_overridden,omitempty"`
 	// Set by the agent for the wire proxy.
 	CgroupId      uint64   `protobuf:"varint,12,opt,name=cgroup_id,json=cgroupId,proto3" json:"cgroup_id,omitempty"`
 	Slot          uint32   `protobuf:"varint,13,opt,name=slot,proto3" json:"slot,omitempty"`
@@ -1884,9 +1888,9 @@ func (x *Pod) GetBinding() string {
 	return ""
 }
 
-func (x *Pod) GetCommandOverridden() bool {
+func (x *Pod) GetImageOverridden() bool {
 	if x != nil {
-		return x.CommandOverridden
+		return x.ImageOverridden
 	}
 	return false
 }
@@ -2006,13 +2010,15 @@ func (x *Peer) GetGeneve() bool {
 
 // Service is a Service with at least one governed endpoint.
 type Service struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	ClusterIps []string               `protobuf:"bytes,1,rep,name=cluster_ips,json=clusterIps,proto3" json:"cluster_ips,omitempty"`
-	Ports      []*Service_Port        `protobuf:"bytes,2,rep,name=ports,proto3" json:"ports,omitempty"` // only TCP
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Each pair of an address and a port belongs to only one Service.
+	ClusterIps []string `protobuf:"bytes,1,rep,name=cluster_ips,json=clusterIps,proto3" json:"cluster_ips,omitempty"`
+	Ports      []uint32 `protobuf:"varint,2,rep,packed,name=ports,proto3" json:"ports,omitempty"` // only TCP; also a port without endpoints
 	// The part of cluster_ips to which a packet with a label can go without the wire
 	// proxy. Each endpoint of each protocol is then a governed pod on a node that
 	// reads the Geneve option, and no program replaces the source address.
-	GeneveIps     []string `protobuf:"bytes,3,rep,name=geneve_ips,json=geneveIps,proto3" json:"geneve_ips,omitempty"`
+	GeneveIps     []string             `protobuf:"bytes,3,rep,name=geneve_ips,json=geneveIps,proto3" json:"geneve_ips,omitempty"`
+	Endpoints     []*Service_Endpoints `protobuf:"bytes,4,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2054,7 +2060,7 @@ func (x *Service) GetClusterIps() []string {
 	return nil
 }
 
-func (x *Service) GetPorts() []*Service_Port {
+func (x *Service) GetPorts() []uint32 {
 	if x != nil {
 		return x.Ports
 	}
@@ -2064,6 +2070,13 @@ func (x *Service) GetPorts() []*Service_Port {
 func (x *Service) GetGeneveIps() []string {
 	if x != nil {
 		return x.GeneveIps
+	}
+	return nil
+}
+
+func (x *Service) GetEndpoints() []*Service_Endpoints {
+	if x != nil {
+		return x.Endpoints
 	}
 	return nil
 }
@@ -2120,8 +2133,12 @@ type PublicKey struct {
 	Key             []byte                 `protobuf:"bytes,4,opt,name=key,proto3" json:"key,omitempty"` // Ed25519, 32 bytes
 	NotBeforeUnixMs int64                  `protobuf:"varint,5,opt,name=not_before_unix_ms,json=notBeforeUnixMs,proto3" json:"not_before_unix_ms,omitempty"`
 	NotAfterUnixMs  int64                  `protobuf:"varint,6,opt,name=not_after_unix_ms,json=notAfterUnixMs,proto3" json:"not_after_unix_ms,omitempty"` // end of verification
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Only in a report: the signature of this key for "laminar/node-key/v1", a zero
+	// byte, the usage in 1 byte, the epoch in 4 bytes (big endian), and the node name.
+	// It shows that the node has the private key.
+	Proof         []byte `protobuf:"bytes,7,opt,name=proof,proto3" json:"proof,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PublicKey) Reset() {
@@ -2194,6 +2211,13 @@ func (x *PublicKey) GetNotAfterUnixMs() int64 {
 		return x.NotAfterUnixMs
 	}
 	return 0
+}
+
+func (x *PublicKey) GetProof() []byte {
+	if x != nil {
+		return x.Proof
+	}
+	return nil
 }
 
 type DeclassifierBinding struct {
@@ -2861,28 +2885,30 @@ func (x *ListPodsResponse) GetWireConnected() bool {
 	return false
 }
 
-type Service_Port struct {
+// Endpoints with the same ports. The message does not repeat them for each port,
+// because a Service can have thousands of both.
+type Service_Endpoints struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Port          uint32                 `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
-	Endpoints     []*Service_Endpoint    `protobuf:"bytes,2,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
+	Ips           []string               `protobuf:"bytes,1,rep,name=ips,proto3" json:"ips,omitempty"`
+	Ports         map[uint32]uint32      `protobuf:"bytes,2,rep,name=ports,proto3" json:"ports,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // port of the Service to the port of the endpoint
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Service_Port) Reset() {
-	*x = Service_Port{}
+func (x *Service_Endpoints) Reset() {
+	*x = Service_Endpoints{}
 	mi := &file_config_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Service_Port) String() string {
+func (x *Service_Endpoints) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Service_Port) ProtoMessage() {}
+func (*Service_Endpoints) ProtoMessage() {}
 
-func (x *Service_Port) ProtoReflect() protoreflect.Message {
+func (x *Service_Endpoints) ProtoReflect() protoreflect.Message {
 	mi := &file_config_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -2894,75 +2920,23 @@ func (x *Service_Port) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Service_Port.ProtoReflect.Descriptor instead.
-func (*Service_Port) Descriptor() ([]byte, []int) {
+// Deprecated: Use Service_Endpoints.ProtoReflect.Descriptor instead.
+func (*Service_Endpoints) Descriptor() ([]byte, []int) {
 	return file_config_proto_rawDescGZIP(), []int{16, 0}
 }
 
-func (x *Service_Port) GetPort() uint32 {
+func (x *Service_Endpoints) GetIps() []string {
 	if x != nil {
-		return x.Port
-	}
-	return 0
-}
-
-func (x *Service_Port) GetEndpoints() []*Service_Endpoint {
-	if x != nil {
-		return x.Endpoints
+		return x.Ips
 	}
 	return nil
 }
 
-type Service_Endpoint struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ip            string                 `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`
-	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Service_Endpoint) Reset() {
-	*x = Service_Endpoint{}
-	mi := &file_config_proto_msgTypes[32]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Service_Endpoint) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Service_Endpoint) ProtoMessage() {}
-
-func (x *Service_Endpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[32]
+func (x *Service_Endpoints) GetPorts() map[uint32]uint32 {
 	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
+		return x.Ports
 	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Service_Endpoint.ProtoReflect.Descriptor instead.
-func (*Service_Endpoint) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{16, 1}
-}
-
-func (x *Service_Endpoint) GetIp() string {
-	if x != nil {
-		return x.Ip
-	}
-	return ""
-}
-
-func (x *Service_Endpoint) GetPort() uint32 {
-	if x != nil {
-		return x.Port
-	}
-	return 0
+	return nil
 }
 
 type ListPodsResponse_Entry struct {
@@ -3163,7 +3137,7 @@ const file_config_proto_rawDesc = "" +
 	"\apattern\x18\x01 \x01(\tR\apattern\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
 	"\bprotocol\x18\x03 \x01(\rR\bprotocol\x12\x12\n" +
-	"\x04rule\x18\x04 \x01(\rR\x04rule\"\x86\x05\n" +
+	"\x04rule\x18\x04 \x01(\rR\x04rule\"\x82\x05\n" +
 	"\x03Pod\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
@@ -3176,8 +3150,8 @@ const file_config_proto_rawDesc = "" +
 	"\ainitial\x18\b \x01(\v2\x17.laminar.v1alpha1.LabelR\ainitial\x12<\n" +
 	"\avolumes\x18\t \x03(\v2\".laminar.v1alpha1.Pod.VolumesEntryR\avolumes\x12\x18\n" +
 	"\abinding\x18\n" +
-	" \x01(\tR\abinding\x12-\n" +
-	"\x12command_overridden\x18\v \x01(\bR\x11commandOverridden\x12\x1b\n" +
+	" \x01(\tR\abinding\x12)\n" +
+	"\x10image_overridden\x18\v \x01(\bR\x0fimageOverridden\x12\x1b\n" +
 	"\tcgroup_id\x18\f \x01(\x04R\bcgroupId\x12\x12\n" +
 	"\x04slot\x18\r \x01(\rR\x04slot\x12\x1d\n" +
 	"\n" +
@@ -3195,29 +3169,32 @@ const file_config_proto_rawDesc = "" +
 	"\x04node\x18\x02 \x01(\tR\x04node\x12\x1f\n" +
 	"\vlease_scope\x18\x03 \x01(\bR\n" +
 	"leaseScope\x12\x16\n" +
-	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\x8d\x02\n" +
+	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\xc2\x02\n" +
 	"\aService\x12\x1f\n" +
 	"\vcluster_ips\x18\x01 \x03(\tR\n" +
-	"clusterIps\x124\n" +
-	"\x05ports\x18\x02 \x03(\v2\x1e.laminar.v1alpha1.Service.PortR\x05ports\x12\x1d\n" +
+	"clusterIps\x12\x14\n" +
+	"\x05ports\x18\x02 \x03(\rR\x05ports\x12\x1d\n" +
 	"\n" +
-	"geneve_ips\x18\x03 \x03(\tR\tgeneveIps\x1a\\\n" +
-	"\x04Port\x12\x12\n" +
-	"\x04port\x18\x01 \x01(\rR\x04port\x12@\n" +
-	"\tendpoints\x18\x02 \x03(\v2\".laminar.v1alpha1.Service.EndpointR\tendpoints\x1a.\n" +
-	"\bEndpoint\x12\x0e\n" +
-	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x12\n" +
-	"\x04port\x18\x02 \x01(\rR\x04port\"=\n" +
+	"geneve_ips\x18\x03 \x03(\tR\tgeneveIps\x12A\n" +
+	"\tendpoints\x18\x04 \x03(\v2#.laminar.v1alpha1.Service.EndpointsR\tendpoints\x1a\x9d\x01\n" +
+	"\tEndpoints\x12\x10\n" +
+	"\x03ips\x18\x01 \x03(\tR\x03ips\x12D\n" +
+	"\x05ports\x18\x02 \x03(\v2..laminar.v1alpha1.Service.Endpoints.PortsEntryR\x05ports\x1a8\n" +
+	"\n" +
+	"PortsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"=\n" +
 	"\n" +
 	"PublicKeys\x12/\n" +
-	"\x04keys\x18\x01 \x03(\v2\x1b.laminar.v1alpha1.PublicKeyR\x04keys\"\xce\x01\n" +
+	"\x04keys\x18\x01 \x03(\v2\x1b.laminar.v1alpha1.PublicKeyR\x04keys\"\xe4\x01\n" +
 	"\tPublicKey\x12\x12\n" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12-\n" +
 	"\x05usage\x18\x02 \x01(\x0e2\x17.laminar.v1alpha1.UsageR\x05usage\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\rR\x05epoch\x12\x10\n" +
 	"\x03key\x18\x04 \x01(\fR\x03key\x12+\n" +
 	"\x12not_before_unix_ms\x18\x05 \x01(\x03R\x0fnotBeforeUnixMs\x12)\n" +
-	"\x11not_after_unix_ms\x18\x06 \x01(\x03R\x0enotAfterUnixMs\"\xcb\x02\n" +
+	"\x11not_after_unix_ms\x18\x06 \x01(\x03R\x0enotAfterUnixMs\x12\x14\n" +
+	"\x05proof\x18\a \x01(\fR\x05proof\"\xcb\x02\n" +
 	"\x13DeclassifierBinding\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12'\n" +
@@ -3357,8 +3334,8 @@ var file_config_proto_goTypes = []any{
 	nil,                            // 36: laminar.v1alpha1.Dictionary.BitsEntry
 	nil,                            // 37: laminar.v1alpha1.Dictionary.PreviousBitsEntry
 	nil,                            // 38: laminar.v1alpha1.Pod.VolumesEntry
-	(*Service_Port)(nil),           // 39: laminar.v1alpha1.Service.Port
-	(*Service_Endpoint)(nil),       // 40: laminar.v1alpha1.Service.Endpoint
+	(*Service_Endpoints)(nil),      // 39: laminar.v1alpha1.Service.Endpoints
+	nil,                            // 40: laminar.v1alpha1.Service.Endpoints.PortsEntry
 	(*ListPodsResponse_Entry)(nil), // 41: laminar.v1alpha1.ListPodsResponse.Entry
 	(*timestamppb.Timestamp)(nil),  // 42: google.protobuf.Timestamp
 	(*Label)(nil),                  // 43: laminar.v1alpha1.Label
@@ -3405,7 +3382,7 @@ var file_config_proto_depIdxs = []int32{
 	6,  // 37: laminar.v1alpha1.SinkGuard.action:type_name -> laminar.v1alpha1.SinkGuard.Action
 	43, // 38: laminar.v1alpha1.Pod.initial:type_name -> laminar.v1alpha1.Label
 	38, // 39: laminar.v1alpha1.Pod.volumes:type_name -> laminar.v1alpha1.Pod.VolumesEntry
-	39, // 40: laminar.v1alpha1.Service.ports:type_name -> laminar.v1alpha1.Service.Port
+	39, // 40: laminar.v1alpha1.Service.endpoints:type_name -> laminar.v1alpha1.Service.Endpoints
 	26, // 41: laminar.v1alpha1.PublicKeys.keys:type_name -> laminar.v1alpha1.PublicKey
 	44, // 42: laminar.v1alpha1.PublicKey.usage:type_name -> laminar.v1alpha1.Usage
 	43, // 43: laminar.v1alpha1.NamespaceDefault.initial:type_name -> laminar.v1alpha1.Label
@@ -3415,7 +3392,7 @@ var file_config_proto_depIdxs = []int32{
 	41, // 47: laminar.v1alpha1.ListPodsResponse.pods:type_name -> laminar.v1alpha1.ListPodsResponse.Entry
 	11, // 48: laminar.v1alpha1.ListPodsResponse.capabilities:type_name -> laminar.v1alpha1.Capabilities
 	43, // 49: laminar.v1alpha1.Pod.VolumesEntry.value:type_name -> laminar.v1alpha1.Label
-	40, // 50: laminar.v1alpha1.Service.Port.endpoints:type_name -> laminar.v1alpha1.Service.Endpoint
+	40, // 50: laminar.v1alpha1.Service.Endpoints.ports:type_name -> laminar.v1alpha1.Service.Endpoints.PortsEntry
 	22, // 51: laminar.v1alpha1.ListPodsResponse.Entry.pod:type_name -> laminar.v1alpha1.Pod
 	43, // 52: laminar.v1alpha1.ListPodsResponse.Entry.label:type_name -> laminar.v1alpha1.Label
 	8,  // 53: laminar.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> laminar.v1alpha1.NodeReport

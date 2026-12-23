@@ -4,7 +4,6 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 )
@@ -25,11 +24,8 @@ func TestResolveService(t *testing.T) {
 	}
 	nodes := []netip.Addr{netip.MustParseAddr("10.9.0.1")}
 	port := corev1.ServicePort{Name: "http", Port: 80, NodePort: 30080, Protocol: corev1.ProtocolTCP}
-	ports := func(values ...string) (out []ServiceAddress) {
-		for _, v := range values {
-			out = append(out, ServiceAddress{80, netip.MustParseAddrPort(v), protoTCP})
-		}
-		return out
+	group := func(number uint16, addrs ...string) AddressGroup {
+		return AddressGroup{parseAddrs(addrs), []ServicePort{{80, number, protoTCP}}}
 	}
 	tests := []struct {
 		name string
@@ -46,14 +42,16 @@ func TestResolveService(t *testing.T) {
 				Status: corev1.ServiceStatus{LoadBalancer: corev1.LoadBalancerStatus{Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.1"}, {Hostname: "LB.example.com."}}}},
 			},
 			want: Service{
-				Names:     []string{"lb.example.com"},
-				Addresses: ports("10.1.0.1:8080", "10.2.0.1:80", "10.9.0.1:30080", "198.51.100.1:80", "203.0.113.1:80", "[fd00::1]:8081", "[fd02::1]:80"),
+				Names: []string{"lb.example.com"},
+				Groups: []AddressGroup{
+					group(80, "10.2.0.1", "fd02::1", "198.51.100.1", "203.0.113.1"), group(30080, "10.9.0.1"), group(8080, "10.1.0.1"), group(8081, "fd00::1"),
+				},
 			},
 		},
 		{
 			name: "headless",
 			svc:  corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: "None", ClusterIPs: []string{"None"}, Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}},
-			want: Service{Addresses: ports("10.1.0.1:8080", "[fd00::1]:8081")},
+			want: Service{Groups: []AddressGroup{group(8080, "10.1.0.1"), group(8081, "fd00::1")}},
 		},
 		{
 			name: "external_name",
@@ -64,8 +62,8 @@ func TestResolveService(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := ResolveService(&tt.svc, endpoints, nodes)
-			if diff := cmp.Diff(tt.want, got, cmp.Comparer(func(a, b netip.AddrPort) bool { return a == b })); diff != "" {
-				t.Errorf("ResolveService (-want +got):\n%s", diff)
+			if !got.Equal(tt.want) {
+				t.Errorf("ResolveService = %v, want %v", got, tt.want)
 			}
 		})
 	}

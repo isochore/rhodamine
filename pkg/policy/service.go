@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"cmp"
 	"net/netip"
 	"slices"
 	"strings"
@@ -19,17 +18,31 @@ const (
 
 // Service has each address at which a client can reach a Kubernetes Service.
 type Service struct {
-	Addresses []ServiceAddress
+	Groups []AddressGroup
 	// Names are DNS names outside the cluster: an external name, or the host names of
 	// a load balancer.
 	Names []string
 }
 
-// ServiceAddress is one address of a Service port.
-type ServiceAddress struct {
-	ServicePort uint16
-	Address     netip.AddrPort
-	Protocol    uint8
+// AddressGroup has addresses with the same ports. A list of all pairs could be much
+// larger than the objects in the API.
+type AddressGroup struct {
+	Addresses []netip.Addr
+	Ports     []ServicePort
+}
+
+// ServicePort is a port of a Service, and its number at the addresses of a group.
+type ServicePort struct {
+	Service  uint16
+	Number   uint16
+	Protocol uint8
+}
+
+// Equal reports whether a policy set for s is also correct for other.
+func (s Service) Equal(other Service) bool {
+	return slices.Equal(s.Names, other.Names) && slices.EqualFunc(s.Groups, other.Groups, func(a, b AddressGroup) bool {
+		return slices.Equal(a.Addresses, b.Addresses) && slices.Equal(a.Ports, b.Ports)
+	})
 }
 
 // ResolveService returns the addresses of a Service: the service port on its
@@ -44,47 +57,52 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 		}
 		return out
 	}
-	frontends := Frontends(svc)
 	for _, ingress := range svc.Status.LoadBalancer.Ingress {
 		if name := normalizeName(ingress.Hostname); name != "" {
 			out.Names = append(out.Names, name)
 		}
 	}
-	for _, port := range svc.Spec.Ports {
-		add := func(addr netip.Addr, number int32) {
-			out.Addresses = append(out.Addresses, ServiceAddress{
-				ServicePort: uint16(port.Port),
-				Address:     netip.AddrPortFrom(addr, uint16(number)),
-				Protocol:    protocolNumber(port.Protocol),
-			})
-		}
-		for _, addr := range frontends {
-			add(addr, port.Port)
-		}
-		if port.NodePort != 0 {
-			for _, addr := range nodes {
-				add(addr, port.NodePort)
-			}
-		}
-		for _, slice := range endpoints {
-			for _, target := range slice.Ports {
-				if target.Port == nil || !samePort(target, port) {
-					continue
-				}
-				for _, endpoint := range slice.Endpoints {
-					for _, addr := range parseAddrs(endpoint.Addresses) {
-						add(addr, *target.Port)
-					}
-				}
-			}
+	slices.Sort(out.Names)
+	add := func(addrs []netip.Addr, ports []ServicePort) {
+		if len(addrs) > 0 && len(ports) > 0 {
+			out.Groups = append(out.Groups, AddressGroup{addrs, ports})
 		}
 	}
-	slices.SortFunc(out.Addresses, func(a, b ServiceAddress) int {
-		return cmp.Or(a.Address.Compare(b.Address), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.ServicePort, b.ServicePort))
-	})
-	out.Addresses = slices.Compact(out.Addresses)
-	slices.Sort(out.Names)
+	var service, node []ServicePort
+	named := map[string]ServicePort{} // the API server permits each name one time
+	for _, port := range svc.Spec.Ports {
+		p := ServicePort{uint16(port.Port), uint16(port.Port), protocolNumber(port.Protocol)}
+		service = append(service, p)
+		named[port.Name] = p
+		if p.Number = uint16(port.NodePort); p.Number != 0 {
+			node = append(node, p)
+		}
+	}
+	add(append(ClusterIPs(svc), ExternalIPs(svc)...), service)
+	add(nodes, node)
+	for _, slice := range endpoints {
+		var addrs []netip.Addr
+		for _, endpoint := range slice.Endpoints {
+			addrs = append(addrs, parseAddrs(endpoint.Addresses)...)
+		}
+		var targets []ServicePort
+		for _, target := range slice.Ports {
+			p, ok := named[value(target.Name)]
+			if ok && target.Port != nil && protocolNumber(value(target.Protocol)) == p.Protocol {
+				p.Number = uint16(*target.Port)
+				targets = append(targets, p)
+			}
+		}
+		add(addrs, targets)
+	}
 	return out
+}
+
+func value[T any](p *T) (v T) {
+	if p != nil {
+		v = *p
+	}
+	return v
 }
 
 // ClusterIPs returns the addresses of svc in the cluster.
@@ -95,25 +113,13 @@ func ClusterIPs(svc *corev1.Service) []netip.Addr {
 	return parseAddrs(svc.Spec.ClusterIPs)
 }
 
-// Frontends returns the addresses that serve the service ports of svc.
-func Frontends(svc *corev1.Service) []netip.Addr {
-	addrs := append(ClusterIPs(svc), parseAddrs(svc.Spec.ExternalIPs)...)
+// ExternalIPs returns the external and load balancer addresses of svc.
+func ExternalIPs(svc *corev1.Service) []netip.Addr {
+	addrs := parseAddrs(svc.Spec.ExternalIPs)
 	for _, ingress := range svc.Status.LoadBalancer.Ingress {
 		addrs = append(addrs, parseAddrs([]string{ingress.IP})...)
 	}
 	return addrs
-}
-
-func samePort(target discoveryv1.EndpointPort, port corev1.ServicePort) bool {
-	var name string
-	if target.Name != nil {
-		name = *target.Name
-	}
-	protocol := corev1.ProtocolTCP
-	if target.Protocol != nil {
-		protocol = *target.Protocol
-	}
-	return name == port.Name && protocolNumber(protocol) == protocolNumber(port.Protocol)
 }
 
 func protocolNumber(p corev1.Protocol) uint8 {

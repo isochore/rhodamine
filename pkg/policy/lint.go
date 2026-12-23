@@ -88,7 +88,7 @@ func lintDestination(in Input, p *v1alpha1.FlowLatticePolicy, item v1alpha1.Item
 			switch {
 			case !ok:
 				report(item, UnresolvedService, "the Service %s does not exist", ref)
-			case len(service.Names) == 0 && !slices.ContainsFunc(service.Addresses, ref.selects):
+			case len(service.Names) == 0 && !slices.ContainsFunc(service.Groups, func(g AddressGroup) bool { return slices.ContainsFunc(g.Ports, ref.selects) }):
 				report(item, UnresolvedService, "the Service %s has no address for the selected ports", ref)
 			}
 		}
@@ -155,9 +155,11 @@ func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, r
 	}
 	ports := slices.Clone(g.Target.Ports)
 	for _, ref := range references(p, &g.Target, in.Settings.ClusterDomain) {
-		for _, a := range in.Services[ref.NamespacedName].Addresses {
-			if ref.selects(a) {
-				ports = append(ports, int32(a.ServicePort))
+		for _, g := range in.Services[ref.NamespacedName].Groups {
+			for _, p := range g.Ports {
+				if ref.selects(p) {
+					ports = append(ports, int32(p.Service))
+				}
 			}
 		}
 	}

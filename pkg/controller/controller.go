@@ -144,7 +144,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (manager.Manager, 
 	nodes := &registry{client: mgr.GetClient(), live: live, opts: opts}
 	authenticate := authenticator(spiffeAuthenticator)
 	if opts.SPIFFE == nil {
-		authenticate = tokenAuthenticator(mgr.GetClient(), live, opts)
+		authenticate = onePerAddress(tokenAuthenticator(mgr.GetClient(), live, opts))
 	}
 	built := make(chan event.GenericEvent, 1)
 	return mgr, errors.Join(

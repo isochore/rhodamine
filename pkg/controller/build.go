@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -51,6 +52,7 @@ type compiled struct {
 	services map[types.NamespacedName]policy.Service
 
 	resource  *pb.Resource
+	size      int // of the resource, in bytes
 	bindings  []string
 	intercept bool
 	lease     bool
@@ -74,7 +76,9 @@ type dictionaryReport struct {
 type policyReport struct {
 	object     *v1alpha1.FlowLatticePolicy
 	selector   labels.Selector
+	size       policy.Size
 	selected   int32
+	combined   int32    // selected pods that have the default set of the namespace
 	unconfined []string // names of selected pods and the causes, with the oldest first
 	findings   []policy.Finding
 	err        error
@@ -83,7 +87,9 @@ type policyReport struct {
 // faults returns the reasons to not accept the policy.
 func (r *policyReport) faults() []policy.Finding {
 	var out []policy.Finding
-	if r.err != nil {
+	if errors.Is(r.err, policy.ErrTooLarge) {
+		out = append(out, policy.Finding{Code: "TooLarge", Message: r.err.Error()})
+	} else if r.err != nil {
 		out = append(out, policy.Finding{Code: "Invalid", Message: r.err.Error()})
 	}
 	for _, f := range r.findings {
@@ -145,22 +151,25 @@ func (b *stateBuilder) listObjects(ctx context.Context) (objects, error) {
 	for _, n := range nodes {
 		o.nodes[n.Name] = n
 	}
+	slices.SortFunc(endpoints, byAge) // the order is a part of a policy.Service
 	o.slices = map[types.NamespacedName][]*discoveryv1.EndpointSlice{}
 	for _, s := range endpoints {
 		name := types.NamespacedName{Namespace: s.Namespace, Name: s.Labels[discoveryv1.LabelServiceName]}
 		o.slices[name] = append(o.slices[name], s)
 	}
-	slices.SortFunc(o.policies, func(a, b *v1alpha1.FlowLatticePolicy) int {
-		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
-	})
+	// A new object must not take the space or the address of an older one.
+	slices.SortFunc(o.policies, byAge)
+	slices.SortFunc(o.services, byAge)
 	slices.SortFunc(o.bindings, func(a, b *v1alpha1.DeclassifierBinding) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
 	// The newest pod has an address that two pods report.
-	slices.SortFunc(o.pods, func(a, b *corev1.Pod) int {
-		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.UID, b.UID))
-	})
+	slices.SortFunc(o.pods, byAge)
 	return o, errors.Join(errs[:]...)
+}
+
+func byAge[T metav1.Object](a, b T) int {
+	return cmp.Or(a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time), cmp.Compare(a.GetUID(), b.GetUID()))
 }
 
 // build returns the state for the objects in the cache.
@@ -200,7 +209,9 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		secrets:    secretLabels(secrets, dictionary, faults),
 		claims:     claims,
 		resolved:   b.resolve(o),
+		faults:     faults,
 		sets:       map[string]*compiled{},
+		defaults:   map[string]*compiled{},
 		pods:       make(map[types.UID]*podResources, len(b.pods)),
 		peers:      map[netip.Addr]*pb.Resource{},
 		intercept:  map[string]struct{}{},
@@ -347,6 +358,7 @@ func (b *stateBuilder) resolve(o objects) map[types.NamespacedName]policy.Servic
 			}
 		}
 	}
+	slices.SortFunc(nodes, netip.Addr.Compare)
 	out := make(map[types.NamespacedName]policy.Service, len(referenced))
 	for _, s := range o.services {
 		name := client.ObjectKeyFromObject(s)
@@ -366,9 +378,11 @@ type pass struct {
 	secrets    objectLabels
 	claims     map[types.NamespacedName]claim
 	resolved   map[types.NamespacedName]policy.Service
+	faults     map[string]string
 
 	report    report
 	sets      map[string]*compiled
+	defaults  map[string]*compiled // by namespace
 	pods      map[types.UID]*podResources
 	granted   map[string]*bindingReport
 	peers     map[netip.Addr]*pb.Resource
@@ -491,16 +505,18 @@ func (s *pass) effective(b *v1alpha1.DeclassifierBinding, grant v1alpha1.Transfo
 // available.
 func (s *pass) addNamespaces() {
 	byNamespace := map[string][]*policyReport{}
+	alone, together := newBudget(), newBudget()
 	for i := range s.report.policies {
 		r := &s.report.policies[i]
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
+		r.size = policy.SizeOf(policy.Input{Policies: []*v1alpha1.FlowLatticePolicy{r.object}, Services: s.resolved, Settings: s.b.settings})
 		// A gateway has one set for each policy, so that an invalid policy does not remove
 		// the guards of the others.
-		set := s.compile([]*policyReport{r})
+		set := s.compile([]*policyReport{r}, alone)
 		if set.err == nil {
 			s.gateway[set.resource.Name] = set.resource
 		}
-		r.findings = set.findings
+		r.findings, r.err = set.findings, set.err
 	}
 	initial := map[string]lattice.Label{}
 	join := func(namespace string, l lattice.Label) {
@@ -521,9 +537,22 @@ func (s *pass) addNamespaces() {
 		// If the set does not compile, its name is empty. The agent then does not register
 		// a pod that has no resource. Without the default, it would register the pod
 		// without guards.
-		set := s.compile(policies)
+		set := s.compile(policies, together)
+		s.defaults[namespace] = set
 		if set.err == nil {
 			s.addSet(s.global, set)
+		}
+		for _, r := range policies {
+			switch {
+			case set.err == nil || r.err != nil:
+			case errors.Is(set.err, policy.ErrTooLarge):
+				r.err = fmt.Errorf("all policies of the namespace together: %w", set.err)
+			default:
+				r.err = fmt.Errorf("a different policy of the namespace is not valid: %w", set.err)
+			}
+		}
+		if errors.Is(set.err, policy.ErrTooLarge) {
+			s.faults["policies/"+namespace] = fmt.Sprintf("nodes do not register a new pod of the namespace %s if it has no policy set of its own: %v", namespace, set.err)
 		}
 		label, ok := initial[namespace]
 		if !ok {
@@ -552,16 +581,51 @@ func (s *pass) addBinding(resources map[string]*pb.Resource, name string) {
 	}
 }
 
-// compile returns the policy set for policies in one namespace. It uses the result
-// of the previous build if no input changed.
-func (s *pass) compile(policies []*policyReport) *compiled {
-	var key strings.Builder
+// budget limits the entries and the bytes of policy sets for each namespace.
+type budget struct {
+	sets           map[string]*compiled
+	entries, bytes map[string]int
+}
+
+func newBudget() budget {
+	return budget{sets: map[string]*compiled{}, entries: map[string]int{}, bytes: map[string]int{}}
+}
+
+// compile returns the policy set for policies in one namespace. The error is
+// ErrTooLarge if b does not have space for a new set. The result of the previous build
+// applies if no input changed.
+func (s *pass) compile(policies []*policyReport, b budget) *compiled {
+	var name strings.Builder
+	var size policy.Size
 	for _, r := range policies {
-		key.WriteString(r.object.Namespace + "/" + r.object.Name + ",")
+		name.WriteString(r.object.Namespace + "/" + r.object.Name + ",")
+		size = size.Add(r.size)
 	}
-	if c := s.sets[key.String()]; c != nil {
+	key, namespace := name.String(), policies[0].object.Namespace
+	if c := b.sets[key]; c != nil {
 		return c
 	}
+	if err := size.Check(policy.MaxEntries - b.entries[namespace]); err != nil {
+		b.sets[key] = &compiled{err: err}
+		return b.sets[key]
+	}
+	b.entries[namespace] += size.Entries
+	if s.sets[key] == nil {
+		s.sets[key] = s.newSet(policies, s.b.compiled[key])
+	}
+	set := s.sets[key]
+	if b.bytes[namespace] += set.size; b.bytes[namespace] > policy.MaxSize {
+		set = &compiled{err: fmt.Errorf("%w: the sets of the namespace need more than %d MiB", policy.ErrTooLarge, policy.MaxSize>>20)}
+	}
+	if errors.Is(set.err, policy.ErrTooLarge) {
+		b.entries[namespace] = policy.MaxEntries // Only Compile knows the bytes, and each try needs time.
+	}
+	b.sets[key] = set
+	return set
+}
+
+// newSet compiles policies. It returns prev if no input changed.
+func (s *pass) newSet(policies []*policyReport, prev *compiled) *compiled {
 	in := policy.Input{Dictionary: s.dictionary, Services: map[types.NamespacedName]policy.Service{}, Settings: s.b.settings}
 	var inputs []string
 	if s.dictionary != nil {
@@ -576,23 +640,11 @@ func (s *pass) compile(policies []*policyReport) *compiled {
 			}
 		}
 	}
-	c := s.b.compiled[key.String()]
-	if c == nil || !slices.Equal(c.inputs, inputs) || !maps.EqualFunc(c.services, in.Services, func(a, b policy.Service) bool {
-		return slices.Equal(a.Addresses, b.Addresses) && slices.Equal(a.Names, b.Names)
-	}) {
-		c = compileSet(in)
-		c.inputs, c.services = inputs, in.Services
+	if prev != nil && slices.Equal(prev.inputs, inputs) && maps.EqualFunc(prev.services, in.Services, policy.Service.Equal) {
+		return prev
 	}
-	s.sets[key.String()] = c
-	for _, r := range policies {
-		switch {
-		case c.err == nil || r.err != nil:
-		case len(policies) == 1:
-			r.err = c.err
-		default: // Each policy was alone before, so this one is valid.
-			r.err = fmt.Errorf("a different policy of the namespace is not valid: %w", c.err)
-		}
-	}
+	c := compileSet(in)
+	c.inputs, c.services = inputs, in.Services
 	return c
 }
 
@@ -619,6 +671,7 @@ func compileSet(in policy.Input) *compiled {
 		return c
 	}
 	c.resource = &pb.Resource{Name: name, Kind: &pb.Resource_PolicySet{PolicySet: set}}
+	c.size = proto.Size(set)
 	for _, rule := range set.Rules {
 		c.intercept = c.intercept || slices.Contains(rule.Tls, pb.TlsMode_TLS_MODE_INTERCEPT)
 		for _, g := range rule.SinkGuards {
@@ -649,6 +702,7 @@ func (s *pass) addPods() {
 		candidates[types.NamespacedName{Namespace: r.object.Namespace, Name: r.object.Spec.WorkloadSelector.ServiceAccountName}] = name
 	}
 	var unconfined int
+	own := newBudget()
 	for _, p := range s.in.pods {
 		if terminated(p) {
 			continue
@@ -660,12 +714,23 @@ func (s *pass) addPods() {
 				selected = append(selected, r)
 			}
 		}
-		var set *compiled
-		if len(selected) > 0 {
-			set = s.compile(selected)
-		}
 		if p.Spec.NodeName == "" {
 			continue
+		}
+		var set *compiled
+		if len(selected) > 0 {
+			// A pod without its own set gets the guards of all policies. This includes a pod
+			// that a user assigned to a node that does not exist.
+			set = s.defaults[p.Namespace]
+			if s.in.nodes[p.Spec.NodeName] != nil {
+				if c := s.compile(selected, own); !errors.Is(c.err, policy.ErrTooLarge) {
+					set = c
+				} else {
+					for _, r := range selected {
+						r.combined++
+					}
+				}
+			}
 		}
 		s.addPod(p, podInput{
 			version: p.ResourceVersion,
@@ -745,15 +810,15 @@ func (s *pass) addPod(p *corev1.Pod, in podInput) {
 func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	initial, volumes := podLabels(p, s.secrets, s.claims)
 	pod := &pb.Pod{
-		Uid:               string(in.uid),
-		Namespace:         p.Namespace,
-		Name:              p.Name,
-		ServiceAccount:    p.Spec.ServiceAccountName,
-		HostNetwork:       p.Spec.HostNetwork,
-		Initial:           initial.Proto(),
-		Volumes:           volumes,
-		Binding:           in.binding,
-		CommandOverridden: commandOverridden(p),
+		Uid:             string(in.uid),
+		Namespace:       p.Namespace,
+		Name:            p.Name,
+		ServiceAccount:  p.Spec.ServiceAccountName,
+		HostNetwork:     p.Spec.HostNetwork,
+		Initial:         initial.Proto(),
+		Volumes:         volumes,
+		Binding:         in.binding,
+		ImageOverridden: imageOverridden(p),
 	}
 	if in.set != nil {
 		pod.PolicySet = in.set.resource.GetName()
@@ -771,88 +836,6 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	}
 	out.pod = &pb.Resource{Name: "pod/" + string(in.uid), Kind: &pb.Resource_Pod{Pod: pod}}
 	return out
-}
-
-// addServices adds each Service that has a governed endpoint. The proxy selects
-// the endpoint of a TCP port, because it needs the identity of the peer. For other
-// protocols, the kernel needs only the addresses.
-func (s *pass) addServices() {
-	for _, svc := range s.in.services {
-		endpointSlices := s.in.slices[client.ObjectKeyFromObject(svc)]
-		frontends := policy.Frontends(svc)
-		if len(frontends) == 0 || !s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return p != nil }) {
-			continue
-		}
-		out := &pb.Service{}
-		for _, addr := range frontends {
-			out.ClusterIps = append(out.ClusterIps, addr.String())
-		}
-		// kube-proxy replaces the source of a packet to an external address, and the
-		// receiver then cannot verify the label.
-		if !s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return !p.GetGeneve() }) {
-			for _, addr := range policy.ClusterIPs(svc) {
-				out.GeneveIps = append(out.GeneveIps, addr.String())
-			}
-		}
-		for _, port := range svc.Spec.Ports {
-			if port.Protocol == corev1.ProtocolTCP || port.Protocol == "" {
-				out.Ports = append(out.Ports, &pb.Service_Port{Port: uint32(port.Port), Endpoints: endpoints(endpointSlices, port.Name)})
-			}
-		}
-		resource := "service/" + svc.Namespace + "/" + svc.Name
-		s.global[resource] = &pb.Resource{Name: resource, Kind: &pb.Resource_Service{Service: out}}
-	}
-}
-
-// anyEndpoint reports whether f is true for an endpoint of any protocol, also if it is
-// not ready or terminates: kube-proxy can use it if no other is ready. The peer is nil
-// if the endpoint is not a governed pod.
-func (s *pass) anyEndpoint(all []*discoveryv1.EndpointSlice, f func(*pb.Peer) bool) bool {
-	for _, slice := range all {
-		for _, e := range slice.Endpoints {
-			for _, ip := range e.Addresses {
-				addr, _ := netip.ParseAddr(ip) // the zero value is not a peer
-				if f(s.peers[addr.Unmap()].GetPeer()) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// endpoints returns the ready endpoints of a TCP port. If there are none, it returns
-// those that terminate but serve, the same as kube-proxy.
-func endpoints(all []*discoveryv1.EndpointSlice, port string) []*pb.Service_Endpoint {
-	var ready, serving []*pb.Service_Endpoint
-	for _, slice := range all {
-		for _, p := range slice.Ports {
-			if p.Port == nil || value(p.Name, "") != port || value(p.Protocol, corev1.ProtocolTCP) != corev1.ProtocolTCP {
-				continue
-			}
-			for _, e := range slice.Endpoints {
-				for _, ip := range e.Addresses {
-					addr, err := netip.ParseAddr(ip)
-					if err != nil {
-						continue
-					}
-					endpoint := &pb.Service_Endpoint{Ip: addr.Unmap().String(), Port: uint32(*p.Port)}
-					if value(e.Conditions.Ready, true) {
-						ready = append(ready, endpoint)
-					} else if value(e.Conditions.Serving, false) {
-						serving = append(serving, endpoint)
-					}
-				}
-			}
-		}
-	}
-	if len(ready) == 0 {
-		ready = serving
-	}
-	slices.SortFunc(ready, func(a, b *pb.Service_Endpoint) int {
-		return cmp.Or(cmp.Compare(a.Ip, b.Ip), cmp.Compare(a.Port, b.Port))
-	})
-	return slices.CompactFunc(ready, func(a, b *pb.Service_Endpoint) bool { return a.Ip == b.Ip && a.Port == b.Port })
 }
 
 func value[T any](p *T, absent T) T {

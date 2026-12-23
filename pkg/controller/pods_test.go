@@ -4,13 +4,10 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"google.golang.org/protobuf/testing/protocmp"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
@@ -151,35 +148,55 @@ func TestPrivileged(t *testing.T) {
 	}
 }
 
-func TestEndpoints(t *testing.T) {
-	port, yes, no := int32(8080), true, false
-	slice := func(name string, endpoints ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {
-		return &discoveryv1.EndpointSlice{Ports: []discoveryv1.EndpointPort{{Name: &name, Port: &port}}, Endpoints: endpoints}
+func TestImageOverridden(t *testing.T) {
+	exec := &corev1.ExecAction{Command: []string{"/bin/sh"}}
+	probe := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: exec}}
+	http := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/"}}}
+	mount := func(volume string, m corev1.VolumeMount) corev1.Container {
+		m.Name = volume
+		return corev1.Container{VolumeMounts: []corev1.VolumeMount{m}}
 	}
-	endpoint := func(ip string, ready, serving *bool) discoveryv1.Endpoint {
-		return discoveryv1.Endpoint{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: ready, Serving: serving}}
-	}
-	tests := []struct {
-		name   string
-		slices []*discoveryv1.EndpointSlice
-		want   []*pb.Service_Endpoint
+	tests := map[string]struct {
+		container corev1.Container
+		want      bool
 	}{
-		{
-			"ready_only",
-			[]*discoveryv1.EndpointSlice{slice("http", endpoint("10.0.0.2", nil, nil), endpoint("10.0.0.1", &yes, &yes), endpoint("10.0.0.3", &no, &yes)), slice("http", endpoint("10.0.0.1", &yes, nil)), slice("other", endpoint("10.0.0.4", &yes, nil))},
-			[]*pb.Service_Endpoint{{Ip: "10.0.0.1", Port: 8080}, {Ip: "10.0.0.2", Port: 8080}},
-		},
-		{
-			"terminating",
-			[]*discoveryv1.EndpointSlice{slice("http", endpoint("10.0.0.1", &no, &yes), endpoint("10.0.0.2", &no, &no))},
-			[]*pb.Service_Endpoint{{Ip: "10.0.0.1", Port: 8080}},
-		},
+		"normal":           {corev1.Container{Image: "i", LivenessProbe: http, Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 1}}}}, false},
+		"command":          {corev1.Container{Command: []string{"sh"}}, true},
+		"args":             {corev1.Container{Args: []string{"--mode"}}, true},
+		"working_dir":      {corev1.Container{WorkingDir: "/tmp"}, true},
+		"env":              {corev1.Container{Env: []corev1.EnvVar{{Name: "LD_PRELOAD"}}}, true},
+		"env_from":         {corev1.Container{EnvFrom: []corev1.EnvFromSource{{}}}, true},
+		"liveness_probe":   {corev1.Container{LivenessProbe: probe}, true},
+		"readiness_probe":  {corev1.Container{ReadinessProbe: probe}, true},
+		"startup_probe":    {corev1.Container{StartupProbe: probe}, true},
+		"post_start":       {corev1.Container{Lifecycle: &corev1.Lifecycle{PostStart: &corev1.LifecycleHandler{Exec: exec}}}, true},
+		"pre_stop":         {corev1.Container{Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: exec}}}, true},
+		"device":           {corev1.Container{VolumeDevices: []corev1.VolumeDevice{{Name: "claim"}}}, true},
+		"config_map":       {mount("config", corev1.VolumeMount{MountPath: "/etc/app"}), true},
+		"token":            {mount("config", corev1.VolumeMount{MountPath: accountPath}), false},
+		"token_file":       {mount("config", corev1.VolumeMount{MountPath: accountPath, SubPath: "token"}), true},
+		"below_token":      {mount("config", corev1.VolumeMount{MountPath: accountPath + "/x"}), true},
+		"empty_dir":        {mount("empty", corev1.VolumeMount{MountPath: "/tmp"}), false},
+		"empty_dir_file":   {mount("empty", corev1.VolumeMount{MountPath: "/app/program", SubPath: "program"}), true},
+		"empty_dir_expand": {mount("empty", corev1.VolumeMount{MountPath: "/app/program", SubPathExpr: "$(NAME)"}), true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if diff := cmp.Diff(tt.want, endpoints(tt.slices, "http"), protocmp.Transform()); diff != "" {
-				t.Errorf("endpoints (-want +got):\n%s", diff)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := corev1.PodSpec{Volumes: []corev1.Volume{
+				{Name: "empty", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}}},
+			}}
+			spec.Containers = []corev1.Container{{}, tt.container}
+			if got := imageOverridden(&corev1.Pod{Spec: spec}); got != tt.want {
+				t.Errorf("imageOverridden with a container = %v, want %v", got, tt.want)
+			}
+			spec.Containers, spec.InitContainers = nil, []corev1.Container{tt.container}
+			if got := imageOverridden(&corev1.Pod{Spec: spec}); got != tt.want {
+				t.Errorf("imageOverridden with an init container = %v, want %v", got, tt.want)
 			}
 		})
+	}
+	if !imageOverridden(&corev1.Pod{Spec: corev1.PodSpec{EphemeralContainers: []corev1.EphemeralContainer{{}}}}) {
+		t.Error("imageOverridden with an ephemeral container = false, want true")
 	}
 }

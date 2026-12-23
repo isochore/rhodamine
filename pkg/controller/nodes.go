@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -23,6 +24,7 @@ import (
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
 const (
@@ -155,6 +157,9 @@ func (r *registry) publish(ctx context.Context, node string, keys []*pb.PublicKe
 		default:
 			return status.Errorf(codes.InvalidArgument, "a public key cannot have the usage %v", k.GetUsage())
 		}
+		if !lattice.VerifyStrict(k.GetKey(), proofMessage(node, k), k.GetProof()) {
+			return status.Errorf(codes.InvalidArgument, "the %s key %d has no proof that the node has the private key", out.Usage, out.Epoch)
+		}
 		if slices.ContainsFunc(reported, func(o v1alpha1.NodeKey) bool { return o.Usage == out.Usage && o.Epoch == out.Epoch }) {
 			return status.Errorf(codes.InvalidArgument, "the report has two %s keys with the epoch %d", out.Usage, out.Epoch)
 		}
@@ -169,6 +174,14 @@ func (r *registry) publish(ctx context.Context, node string, keys []*pb.PublicKe
 	return r.update(ctx, node, func(n *v1alpha1.FlowNode) {
 		n.Status.Keys = r.merge(node, n.Status.Keys, reported, time.Now())
 	})
+}
+
+// proofMessage returns what a node signs with the private key of k. Without this proof, a
+// node could publish the key of a different node before that node, and checkOwner would
+// then reject the real owner.
+func proofMessage(node string, k *pb.PublicKey) []byte {
+	b := append([]byte("laminar/node-key/v1\x00"), byte(k.GetUsage()))
+	return append(binary.BigEndian.AppendUint32(b, k.GetEpoch()), node...)
 }
 
 // checkOwner rejects a key of a different node. A tunnel identifies its peer by the
@@ -224,21 +237,21 @@ func (r *registry) merge(node string, old, reported []v1alpha1.NodeKey, now time
 		out = append(out, o)
 	}
 	out = slices.DeleteFunc(out, func(k v1alpha1.NodeKey) bool { return !k.NotAfter.After(now) })
-	slices.SortStableFunc(out, func(a, b v1alpha1.NodeKey) int { return b.NotAfter.Compare(a.NotAfter.Time) })
 	// The limit removes the retired keys that end first.
-	slices.SortStableFunc(out, func(a, b v1alpha1.NodeKey) int { return boolToInt(a.Retired) - boolToInt(b.Retired) })
+	slices.SortStableFunc(out, func(a, b v1alpha1.NodeKey) int {
+		if a.Retired != b.Retired {
+			if a.Retired {
+				return 1
+			}
+			return -1
+		}
+		return b.NotAfter.Compare(a.NotAfter.Time)
+	})
 	if len(out) > maxNodeKeys {
 		slog.Warn("the node has too many keys, so verifiers reject the messages of its oldest valid keys", "node", node, "removed", len(out)-maxNodeKeys)
 		out = out[:maxNodeKeys]
 	}
 	return out
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // retire limits the validity of a key that a node does not use now.

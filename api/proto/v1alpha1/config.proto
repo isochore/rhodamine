@@ -225,7 +225,11 @@ message Pod {
   Label initial = 8; // taint that is present before the first read
   map<string, Label> volumes = 9; // by volume name
   string binding = 10; // <namespace>/<name> if the pod is a declassifier candidate
-  bool command_overridden = 11; // command, args, or an ephemeral container is set
+  // The pod specification changes the program of an image or its input: an ephemeral
+  // container, a command, arguments, a working directory, an environment variable, an
+  // exec probe or hook, a device, or a mount. The mount of the ServiceAccount token
+  // and of an emptyDir without a subPath have no effect.
+  bool image_overridden = 11;
   // Set by the agent for the wire proxy.
   uint64 cgroup_id = 12;
   uint32 slot = 13;
@@ -247,20 +251,20 @@ message Peer {
 
 // Service is a Service with at least one governed endpoint.
 message Service {
+  // Each pair of an address and a port belongs to only one Service.
   repeated string cluster_ips = 1;
-  message Port {
-    uint32 port = 1;
-    repeated Endpoint endpoints = 2;
-  }
-  repeated Port ports = 2; // only TCP
-  message Endpoint {
-    string ip = 1;
-    uint32 port = 2;
-  }
+  repeated uint32 ports = 2; // only TCP; also a port without endpoints
   // The part of cluster_ips to which a packet with a label can go without the wire
   // proxy. Each endpoint of each protocol is then a governed pod on a node that
   // reads the Geneve option, and no program replaces the source address.
   repeated string geneve_ips = 3;
+  // Endpoints with the same ports. The message does not repeat them for each port,
+  // because a Service can have thousands of both.
+  message Endpoints {
+    repeated string ips = 1;
+    map<uint32, uint32> ports = 2; // port of the Service to the port of the endpoint
+  }
+  repeated Endpoints endpoints = 4;
 }
 
 message PublicKeys {
@@ -274,6 +278,10 @@ message PublicKey {
   bytes key = 4; // Ed25519, 32 bytes
   int64 not_before_unix_ms = 5;
   int64 not_after_unix_ms = 6; // end of verification
+  // Only in a report: the signature of this key for "laminar/node-key/v1", a zero
+  // byte, the usage in 1 byte, the epoch in 4 bytes (big endian), and the node name.
+  // It shows that the node has the private key.
+  bytes proof = 7;
 }
 
 message DeclassifierBinding {

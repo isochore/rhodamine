@@ -28,6 +28,10 @@ var (
 		Name: "laminar_controller_rejected_policies",
 		Help: "Policies with the condition Accepted = False.",
 	})
+	rejectedServices = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "laminar_controller_rejected_services",
+		Help: "Services with a governed endpoint that nodes do not get, because of a limit.",
+	})
 	unconfinedPods = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "laminar_controller_unconfined_pods",
 		Help: "Governed pods that can avoid the guards, because of a privilege, a runtime class, or a node without enforcement.",
@@ -45,7 +49,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(streams, authenticationFailures, sentResources, policySets, rejectedPolicies, unconfinedPods, compileSeconds, buildSeconds)
+	metrics.Registry.MustRegister(streams, authenticationFailures, sentResources, policySets, rejectedPolicies, rejectedServices, unconfinedPods, compileSeconds, buildSeconds)
 }
 
 func observe(h prometheus.Histogram, start time.Time) { h.Observe(time.Since(start).Seconds()) }

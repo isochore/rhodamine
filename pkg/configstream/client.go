@@ -22,12 +22,43 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
 
 const maxMessage = 64 << 20
+
+// MaxDelta is the size at which a message is sent. One resource can be larger.
+const MaxDelta = 1 << 20
+
+// Divide returns the messages for upserts and then for removed, at least one. The last
+// message of a snapshot has the mark that the snapshot is complete.
+func Divide(upserts []*pb.Resource, removed []string, snapshot bool) []*pb.ConfigDelta {
+	const header = 8 // more than the tag and the length of an element
+	out := []*pb.ConfigDelta{{}}
+	size := 0
+	last := func(add int) *pb.ConfigDelta {
+		if size > 0 && size+add > MaxDelta {
+			out, size = append(out, &pb.ConfigDelta{}), 0
+		}
+		size += add
+		return out[len(out)-1]
+	}
+	for _, r := range upserts {
+		d := last(proto.Size(r) + header)
+		d.Upserts = append(d.Upserts, r)
+	}
+	for _, name := range removed {
+		d := last(len(name) + header)
+		d.Removed = append(d.Removed, name)
+	}
+	for i, d := range out {
+		d.Synced = !snapshot || i == len(out)-1
+	}
+	return out
+}
 
 // Options tell a client how to connect to the controller.
 type Options struct {

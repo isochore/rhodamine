@@ -198,7 +198,11 @@ func TestBuildAfterChange(t *testing.T) {
 			p.ObjectMeta = object("p", version)
 			p.Spec.GranularityMode, p.Spec.SinkGuards[0].Target.CIDRBlocks[0] = mode, block
 			p.Spec.SinkGuards[0].Bounds.AllowedCompartments = []v1alpha1.CompartmentName{"PII"}
+			p.Spec.SinkGuards[0].Target.KubernetesService = &v1alpha1.ServiceReference{Name: "s"}
 		})
+	}
+	service := func(version, address string) client.Object {
+		return &corev1.Service{ObjectMeta: object("s", version), Spec: corev1.ServiceSpec{ClusterIP: address, Ports: []corev1.ServicePort{{Port: 80}}}}
 	}
 	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
 	m.put(t, newDictionary(1, 0), testPod("a", "1", nil), testPod("b", "1", func(p *corev1.Pod) { p.Status.PodIPs[0].IP = "10.0.0.2" }))
@@ -220,6 +224,8 @@ func TestBuildAfterChange(t *testing.T) {
 		{"policy_mode", flowPolicy("2", v1alpha1.ContextLeaseScope, "0.0.0.0/0")},
 		{"policy_that_does_not_compile", flowPolicy("3", v1alpha1.ContextLeaseScope, "10.0.0.0/99")},
 		{"policy_that_compiles_again", flowPolicy("4", v1alpha1.ContextLeaseScope, "0.0.0.0/0")},
+		{"service_of_policy", service("1", "10.1.0.1")},
+		{"address_of_service", service("2", "10.1.0.2")},
 		{"dictionary", newDictionary(2, 5)},
 		{"dictionary_with_equal_bits", newDictionary(3, 5)},
 		{"node_with_geneve", &v1alpha1.FlowNode{ObjectMeta: object("other", "1"), Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}}}},
@@ -247,6 +253,29 @@ func TestBuildAfterChange(t *testing.T) {
 				t.Errorf("state (-new builder +builder with results):\n%s", diff)
 			}
 		})
+	}
+}
+
+// The lists of the cache have no order, and the compilation of a set needs much time.
+func TestBuildWithoutChange(t *testing.T) {
+	m := newMemoryCache(t)
+	m.put(t, egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.SinkGuards[0].Target.KubernetesService = &v1alpha1.ServiceReference{Name: "s"}
+	}), &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s"}, Spec: corev1.ServiceSpec{ClusterIP: "10.1.0.1", Ports: []corev1.ServicePort{{Port: 80, NodePort: 30080}}}})
+	for i := range 10 {
+		name := fmt.Sprint(i)
+		m.put(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Address: "10.2.0." + name}}}},
+			&discoveryv1.EndpointSlice{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: types.UID(name), Labels: map[string]string{discoveryv1.LabelServiceName: "s"}},
+				Ports:      []discoveryv1.EndpointPort{{Name: new(""), Port: new(int32(8080))}},
+				Endpoints:  []discoveryv1.Endpoint{{Addresses: []string{"10.3.0." + name}}},
+			})
+	}
+	b := newBuilder(m)
+	first := build(t, b)
+	sets := b.compiled
+	if second := build(t, b); second.global != first.global || !maps.Equal(b.compiled, sets) {
+		t.Error("the builder compiled a policy set again")
 	}
 }
 
@@ -310,54 +339,206 @@ func TestGatewayWithInvalidPolicy(t *testing.T) {
 	}
 }
 
-func TestServices(t *testing.T) {
+// largePolicy has 256 blocks. With the entry for 0.0.0.0/0, and for TCP and UDP, it has
+// 514 entries for each port, and 3 more.
+func largePolicy(name string, age int64, ports int) *v1alpha1.FlowLatticePolicy {
+	return egressPolicy("ns", name, "", func(p *v1alpha1.FlowLatticePolicy) {
+		p.UID, p.CreationTimestamp = types.UID(name), metav1.Unix(1000-age, 0)
+		p.Spec.WorkloadSelector.MatchLabels = map[string]string{name: "1"}
+		target := &p.Spec.SinkGuards[0].Target
+		target.CIDRBlocks = nil
+		for i := range 256 {
+			target.CIDRBlocks = append(target.CIDRBlocks, v1alpha1.CIDR(fmt.Sprintf("192.0.%d.0/24", i)))
+		}
+		for i := range ports {
+			target.Ports = append(target.Ports, int32(i+1))
+		}
+	})
+}
+
+func accepted(st *state) map[string]string {
+	out := map[string]string{}
+	for _, p := range st.report.policies {
+		next := p.object.DeepCopy()
+		setPolicyConditions(next, p, nil)
+		c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionAccepted)
+		out[p.object.Name] = strings.TrimSpace(fmt.Sprint(c.Status, " ", c.Reason, " ", c.Message))
+	}
+	return out
+}
+
+// checkSets compares the names of the policies in the set of each pod.
+func checkSets(t *testing.T, st *state, want map[string]string) {
+	t.Helper()
+	got := map[string]string{}
+	for _, segment := range st.nodes {
+		for _, r := range segment.all() {
+			if p := r.GetPod(); p != nil {
+				set := segment.all()[p.PolicySet]
+				if set == nil {
+					t.Errorf("the node does not have the policy set of %s", p.Name)
+				}
+				got[p.Name] = strings.ReplaceAll(strings.Join(set.GetPolicySet().GetPolicies(), ""), "ns/", "")
+			}
+		}
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("policies of the pods (-want +got):\n%s", diff)
+	}
+}
+
+// A pod whose own set does not fit gets all policies of the namespace. A new pod must
+// not take the space of an older one.
+func TestPolicySetsOfNamespace(t *testing.T) {
 	m := newMemoryCache(t)
-	pod := func(name, node, ip, app string) *corev1.Pod {
-		return testPod(name, "1", func(p *corev1.Pod) { p.Spec.NodeName, p.Status.PodIPs[0].IP, p.Labels["app"] = node, ip, app })
+	secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "token", Annotations: annotated("100", "")}}
+	binding := &v1alpha1.DeclassifierBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "b"}, Spec: v1alpha1.DeclassifierBindingSpec{WorkloadSelector: v1alpha1.DeclassifierSelector{ServiceAccountName: "declassifier"}}}
+	pod := func(name string, age int64, node string, policies ...string) *corev1.Pod {
+		return testPod(name, "1", func(p *corev1.Pod) {
+			p.CreationTimestamp, p.Spec.NodeName, p.Labels = metav1.Unix(1000-age, 0), node, map[string]string{}
+			for _, name := range policies {
+				p.Labels[name] = "1"
+			}
+		})
 	}
-	m.put(t, egressPolicy("ns", "p", "app", nil),
-		&v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}}},
-		pod("a", "n", "10.0.0.1", "app"), pod("b", "n", "10.0.0.2", "app"), pod("no-policy", "n", "10.0.0.3", "other"), pod("no-geneve", "other", "10.0.0.4", "app"))
-	const a, b, noPolicy, noGeneve = "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"
-	udp := corev1.ServicePort{Name: "dns", Port: 53, Protocol: corev1.ProtocolUDP}
-	tcp := corev1.ServicePort{Name: "http", Port: 80}
-	ports := []*pb.Service_Port{{Port: 80, Endpoints: []*pb.Service_Endpoint{{Ip: a, Port: 8080}}}}
-	ips := []string{"10.1.0.1", "fd00::1"} // not the external addresses
-	tests := []struct {
-		name      string
-		ports     []corev1.ServicePort
-		endpoints []string // the first one is ready, and the others terminate
-		want      *pb.Service
-	}{
-		{"tcp", []corev1.ServicePort{tcp}, []string{a, b}, &pb.Service{Ports: ports, GeneveIps: ips}},
-		{"udp_only", []corev1.ServicePort{udp}, []string{a, b}, &pb.Service{GeneveIps: ips}},
-		{"tcp_and_udp", []corev1.ServicePort{tcp, udp}, []string{a}, &pb.Service{Ports: ports, GeneveIps: ips}},
-		{"endpoint_without_policy", []corev1.ServicePort{udp}, []string{a, noPolicy}, &pb.Service{}},
-		{"node_without_geneve", []corev1.ServicePort{udp}, []string{a, noGeneve}, &pb.Service{}},
-		{"endpoint_without_pod", []corev1.ServicePort{udp}, []string{a, "192.0.2.1"}, &pb.Service{}},
-		{"no_governed_endpoint", []corev1.ServicePort{udp}, []string{noPolicy}, nil},
-		{"no_endpoint", []corev1.ServicePort{udp}, nil, nil},
+	// Two of them together have 32902 entries, thus two such sets do not fit.
+	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
+	m.put(t, newDictionary(1, 0), secret, binding, enforcedNode("n", "boot"), largePolicy("p", 9, 32), largePolicy("q", 8, 32), largePolicy("r", 7, 32),
+		pod("z-first", 6, "n", "p", "q"), pod("y-same", 5, "n", "p", "q"), pod("x-too-large", 4, "n", "q", "r"), pod("w-smaller", 3, "n", "r"),
+		pod("v-no-node", 100, "", "p", "r"), pod("u-unknown-node", 100, "absent", "p", "r"))
+	b := newBuilder(m)
+	check := func(want map[string]string) *state {
+		t.Helper()
+		st := build(t, b)
+		checkSets(t, st, want)
+		return st
 	}
-	for _, tt := range tests {
-		s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name}, Spec: corev1.ServiceSpec{ClusterIPs: ips, ExternalIPs: []string{"192.0.2.2"}, Ports: tt.ports}}
-		s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "192.0.2.3"}}
-		slice := &discoveryv1.EndpointSlice{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name, Labels: map[string]string{discoveryv1.LabelServiceName: tt.name}},
-			Ports:      []discoveryv1.EndpointPort{{Name: new("http"), Port: new(int32(8080))}, {Name: new("dns"), Port: new(int32(53)), Protocol: new(corev1.ProtocolUDP)}},
+	want := map[string]string{"z-first": "pq", "y-same": "pq", "x-too-large": "pqr", "w-smaller": "r", "u-unknown-node": "pqr"}
+	st := check(want)
+	other := st.nodes["n"].resources["pod/x-too-large"].GetPod()
+	if other.PolicySet != st.global.resources["namespace/ns"].GetNamespaceDefault().GetPolicySet() || other.Binding != "ns/b" || other.Volumes["token"].GetSecrecy() != 100 {
+		t.Errorf("pod without its own set = %v, want the default set of the namespace, and its own binding and volume labels", other)
+	}
+	const note = "1 of the selected pods have all policies of the namespace, because the policy sets of its pods have more than 65536 entries or 4 MiB"
+	if diff := cmp.Diff(map[string]string{"p": "True Accepted", "q": "True Accepted " + note, "r": "True Accepted " + note}, accepted(st)); diff != "" {
+		t.Errorf("Accepted (-want +got):\n%s", diff)
+	}
+
+	m.put(t, pod("a-newer", 2, "n", "p", "r"), largePolicy("o", 1, 1))
+	want["a-newer"], want["x-too-large"], want["u-unknown-node"] = "opqr", "opqr", "opqr"
+	check(want)
+	stopped := pod("y-same", 5, "n", "p", "q")
+	stopped.Status.Phase = corev1.PodSucceeded
+	first := stopped.DeepCopy()
+	first.Name = "z-first"
+	m.put(t, stopped, first)
+	delete(want, "z-first")
+	delete(want, "y-same")
+	want["x-too-large"] = "qr"
+	check(want)
+}
+
+// A few policies with large rules need few entries and much memory.
+func TestPolicySetBytes(t *testing.T) {
+	m := newMemoryCache(t)
+	policies := []string{"p", "q", "r"}
+	wide := func(name string, age int64) *v1alpha1.FlowLatticePolicy {
+		p := largePolicy(name, age, 1)
+		guards := make([]v1alpha1.SinkGuard, 64)
+		for i := range guards {
+			guards[i] = v1alpha1.SinkGuard{Name: v1alpha1.ItemName(fmt.Sprint(i)), Target: v1alpha1.Destination{CIDRBlocks: []v1alpha1.CIDR{v1alpha1.CIDR(fmt.Sprintf("192.0.%d.0/24", i))}}}
+			if i < 8 { // Each of the 57 rules has these guards, with 4 KiB each.
+				guards[i].Target.CIDRBlocks[0] = "0.0.0.0/0"
+				for range 64 {
+					guards[i].Target.MCPTools = append(guards[i].Target.MCPTools, v1alpha1.MCPToolPattern(strings.Repeat("t", 64)))
+				}
+			}
 		}
-		for i, ip := range tt.endpoints {
-			slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: new(i == 0), Serving: new(true), Terminating: new(i > 0)}})
-		}
-		m.put(t, s, slice)
+		p.Spec.SinkGuards = guards
+		return p
 	}
+	m.put(t, enforcedNode("n", "boot"), largePolicy("r", 7, 1), largePolicy("q", 8, 1), wide("p", 9))
+	want := map[string]string{"first": "p", "second": "pq", "third": "pqr", "fourth": "pqr"}
+	for i, labels := range []string{"p", "pq", "pr", "qr"} {
+		m.put(t, testPod([]string{"first", "second", "third", "fourth"}[i], "1", func(p *corev1.Pod) {
+			p.CreationTimestamp, p.Labels = metav1.Unix(int64(i), 0), map[string]string{}
+			for _, name := range policies {
+				if strings.Contains(labels, name) {
+					p.Labels[name] = "1"
+				}
+			}
+		}))
+	}
+	b := newBuilder(m)
+	checkSets(t, build(t, b), want)
+	// 3 for the gateways, the default, and those of the second and the third pod.
+	if got := len(b.compiled); got != 6 {
+		t.Errorf("%d policy sets, want 6: no set after the first one that is too large", got)
+	}
+
+	m.put(t, wide("q", 8), wide("r", 7))
 	st := build(t, newBuilder(m))
+	checkSets(t, st, map[string]string{"first": "p"})
+	const message = "the policy set is too large: "
+	if diff := cmp.Diff(map[string]string{
+		"p": "False TooLarge all policies of the namespace together: " + message + "it needs more than 4 MiB",
+		"q": "False TooLarge all policies of the namespace together: " + message + "it needs more than 4 MiB",
+		"r": "False TooLarge " + message + "the sets of the namespace need more than 4 MiB",
+	}, accepted(st)); diff != "" {
+		t.Errorf("Accepted (-want +got):\n%s", diff)
+	}
+}
+
+func TestTooLargePolicies(t *testing.T) {
+	pod := func(name, policy string) *corev1.Pod {
+		return testPod(name, "1", func(p *corev1.Pod) { p.Labels = map[string]string{policy: "1"} })
+	}
+	reference := largePolicy("q", 1, 1)
+	reference.Spec.SinkGuards[0].Target = v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Namespace: "a", Name: "s"}}
+	reference.Spec.SinkGuards = append(reference.Spec.SinkGuards, v1alpha1.SinkGuard{Name: "small", Target: v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Namespace: "a", Name: "small"}}})
+	tests := []struct {
+		name   string
+		newest *v1alpha1.FlowLatticePolicy
+		pods   []string // that nodes get
+		want   map[string]string
+	}{
+		{"fits", largePolicy("q", 1, 63), []string{"pod/a", "pod/b"}, map[string]string{"p": "True Accepted", "q": "True Accepted"}},
+		{
+			"newest_does_not_fit", largePolicy("q", 1, 64),
+			[]string{"pod/a"},
+			map[string]string{
+				"p": "False TooLarge all policies of the namespace together: the policy set is too large: it needs 65798 entries, and the limit of the namespace permits 65536",
+				"q": "False TooLarge the policy set is too large: it needs 32899 entries, and the limit of the namespace permits 32637",
+			},
+		},
+		{
+			"service_of_other_namespace", reference,
+			[]string{"pod/a"},
+			map[string]string{
+				"p": "False TooLarge all policies of the namespace together: the policy set is too large: it needs 102904 entries, and the limit of the namespace permits 65536; the Service a/s has 70000 entries",
+				"q": "False TooLarge the policy set is too large: it needs 70005 entries, and the limit of the namespace permits 32637; the Service a/s has 70000 entries",
+			},
+		},
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.want != nil {
-				tt.want.ClusterIps = []string{"10.1.0.1", "fd00::1", "192.0.2.2", "192.0.2.3"}
+			m := newMemoryCache(t)
+			large, _ := governedService("a", "s", 0, "", func(s *corev1.Service) { s.Spec.ExternalIPs, s.Spec.Ports = externalIPs(7000), portRange(10) })
+			small, _ := governedService("a", "small", 0, "", func(s *corev1.Service) { s.Spec.ExternalIPs, s.Spec.Ports = externalIPs(2), portRange(1) })
+			oldest := largePolicy("p", 9, 64)
+			m.put(t, enforcedNode("n", "boot"), tt.newest, oldest, pod("a", "p"), pod("b", "q"), large, small)
+			st := build(t, newBuilder(m))
+			if got := names(st.nodes["n"].all(), "pod/"); !slices.Equal(got, tt.pods) {
+				t.Errorf("pods of the node = %v, want %v", got, tt.pods)
 			}
-			if diff := cmp.Diff(tt.want, st.global.resources["service/ns/"+tt.name].GetService(), protocmp.Transform()); diff != "" {
-				t.Errorf("service (-want +got):\n%s", diff)
+			if got := len(st.gateway.all()); got != len(tt.pods) {
+				t.Errorf("a gateway has %d policy sets, want %d", got, len(tt.pods))
+			}
+			if set := st.global.resources["namespace/ns"].GetNamespaceDefault().GetPolicySet(); (set != "") != (len(tt.pods) == 2) {
+				t.Errorf("the default of the namespace has the policy set %q", set)
+			}
+			if diff := cmp.Diff(tt.want, accepted(st)); diff != "" {
+				t.Errorf("Accepted (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -508,6 +689,7 @@ func TestRejectedPolicies(t *testing.T) {
 				got = append(got, next.Namespace+"/"+next.Name+" "+c.Reason)
 			}
 		}
+		slices.Sort(got)
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("policies that are not accepted (-want +got):\n%s", diff)
 		}

@@ -139,6 +139,7 @@ func controllerConfig(ctx context.Context, env *envtest.Environment, refused *re
 		return nil, err
 	}
 	config := user.Config()
+	config.QPS = -1 // the same as ctrl.GetConfig
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTripper(func(req *http.Request) (*http.Response, error) { return refused.record(next.RoundTrip(req)) })
 	})
@@ -430,5 +431,14 @@ func start(t *testing.T, replica int, token string, first *pb.NodeReport) *recei
 	}
 	r := newReceiver(t, stream)
 	t.Cleanup(cancel)
+	// All clients have the same address, thus the next one must wait for the authentication.
+	eventually(t, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !r.synced && r.err == nil {
+			return errors.New("the stream has no answer")
+		}
+		return nil
+	})
 	return r
 }

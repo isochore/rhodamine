@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/spiffe/go-spiffe/v2/spiffegrpc/grpccredentials"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +38,29 @@ const (
 type authenticator func(context.Context) (identity, error)
 
 var errUnauthenticated = status.Error(codes.Unauthenticated, "the client has no valid credentials")
+
+// onePerAddress runs f for only one stream of a client address at a time. A client that
+// fails keeps its place for one second. Without this limit, a pod without credentials could
+// send so many tokens to the API server that the agents get no answer.
+func onePerAddress(f authenticator) authenticator {
+	var busy sync.Map
+	return func(ctx context.Context) (identity, error) {
+		var client netip.AddrPort // all clients without an address have one place
+		if p, ok := peer.FromContext(ctx); ok {
+			client, _ = netip.ParseAddrPort(p.Addr.String())
+		}
+		address := client.Addr()
+		if _, taken := busy.LoadOrStore(address, nil); taken {
+			return identity{}, status.Error(codes.ResourceExhausted, "the authentication of a different stream from this address is not complete")
+		}
+		defer busy.Delete(address)
+		id, err := f(ctx)
+		if err != nil {
+			time.Sleep(time.Second) // also if the client does not wait for the answer
+		}
+		return id, err
+	}
+}
 
 // tokenAuthenticator accepts the ServiceAccount tokens of agents and enforcers. The
 // token must be bound to a pod, and the node name comes from that pod in the API.

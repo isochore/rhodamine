@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/testing/protocmp"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
@@ -195,6 +196,31 @@ func TestRunConnectsAgain(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("Run() = %v, want nil after cancellation", err)
+	}
+}
+
+func TestDivide(t *testing.T) {
+	large := func(name string) *pb.Resource {
+		return &pb.Resource{Name: name + strings.Repeat("x", MaxDelta/2)}
+	}
+	upserts := []*pb.Resource{large("a"), large("b"), {Name: "c"}}
+	removed := []string{"d", large("e").Name}
+	for _, tt := range []struct {
+		name     string
+		snapshot bool
+		want     []*pb.ConfigDelta
+	}{
+		{"snapshot", true, []*pb.ConfigDelta{{Upserts: upserts[:1]}, {Upserts: upserts[1:], Removed: removed[:1]}, {Removed: removed[1:], Synced: true}}},
+		{"update", false, []*pb.ConfigDelta{{Upserts: upserts[:1], Synced: true}, {Upserts: upserts[1:], Removed: removed[:1], Synced: true}, {Removed: removed[1:], Synced: true}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if diff := cmp.Diff(tt.want, Divide(upserts, removed, tt.snapshot), protocmp.Transform()); diff != "" {
+				t.Errorf("messages (-want +got):\n%s", diff[:min(len(diff), 1000)])
+			}
+		})
+	}
+	if got := Divide(nil, nil, true); len(got) != 1 || !got[0].Synced {
+		t.Errorf("messages of an empty snapshot = %v, want one with synced = true", got)
 	}
 }
 

@@ -83,6 +83,9 @@ func setPolicyConditions(next *v1alpha1.FlowLatticePolicy, p policyReport, bindi
 			unresolved = append(unresolved, policy.Finding{Item: string(g.Name), Code: "UnresolvedBinding", Message: fmt.Sprintf("the DeclassifierBinding %q has no effect: %s", ref, b.message)})
 		}
 	}
+	if p.combined > 0 {
+		warnings = append(warnings, policy.Finding{Message: fmt.Sprintf("%d of the selected pods have all policies of the namespace, because the policy sets of its pods have more than %d entries or %d MiB", p.combined, policy.MaxEntries, policy.MaxSize>>20)})
+	}
 	set := func(condition, reason string, faults, notes []policy.Finding) {
 		ok := len(faults) == 0
 		if !ok {

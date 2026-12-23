@@ -2,8 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -138,7 +138,7 @@ func TestStream(t *testing.T) {
 		}
 		governed := resources["service/"+ns+"/db"].GetService()
 		if governed == nil || !slices.Equal(governed.ClusterIps, []string{service.Spec.ClusterIP}) || len(governed.Ports) != 1 ||
-			governed.Ports[0].Port != 5432 || len(governed.Ports[0].Endpoints) != 1 || governed.Ports[0].Endpoints[0].Port != 15432 {
+			governed.Ports[0] != 5432 || len(governed.Endpoints) != 1 || !slices.Equal(governed.Endpoints[0].Ips, []string{"10.1.2.1"}) || governed.Endpoints[0].Ports[5432] != 15432 {
 			return fmt.Errorf("service = %v, want port 5432 of %s to 10.1.2.1:15432", governed, service.Spec.ClusterIP)
 		}
 		def := resources["namespace/"+ns].GetNamespaceDefault()
@@ -221,7 +221,7 @@ func TestGateway(t *testing.T) {
 		return errors.New("the policy set of the policy is absent")
 	})
 
-	key := &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: []*pb.PublicKey{newKey(t, pb.Usage_USAGE_LIVE, 1)}}}}
+	key := &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{}}}
 	if err := r.stream.Send(key); err != nil {
 		t.Fatal(err)
 	}
@@ -254,10 +254,11 @@ func TestAuthentication(t *testing.T) {
 		change(h.GetHello())
 		return []*pb.NodeReport{h}
 	}
-	foreign := newKey(t, pb.Usage_USAGE_LIVE, 1)
+	foreign, _ := newKey(t, "auth-1", pb.Usage_USAGE_LIVE, 1)
 	foreign.Node = "auth-2"
-	short := newKey(t, pb.Usage_USAGE_LIVE, 1)
+	short, _ := newKey(t, "auth-1", pb.Usage_USAGE_LIVE, 1)
 	short.Key = short.Key[:31]
+	response, _ := newKey(t, "auth-1", pb.Usage_USAGE_RESPONSE, 1)
 
 	tests := []struct {
 		name     string
@@ -273,12 +274,12 @@ func TestAuthentication(t *testing.T) {
 		{"pod_without_node", token(t, "agent", TokenAudience, unscheduled), nil, codes.Unauthenticated},
 		{"other_service_account", token(t, "other", TokenAudience, other), nil, codes.PermissionDenied},
 		{"gateway_role_for_agent", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_GATEWAY)}, codes.PermissionDenied},
-		{"no_hello", valid, []*pb.NodeReport{keys(newKey(t, pb.Usage_USAGE_LIVE, 1))}, codes.InvalidArgument},
+		{"no_hello", valid, []*pb.NodeReport{keys(response)}, codes.InvalidArgument},
 		{"long_boot_id", valid, badHello(func(h *pb.Hello) { h.BootId = strings.Repeat("a", 257) }), codes.InvalidArgument},
 		{"invalid_start_of_enforcement", valid, badHello(func(h *pb.Hello) { h.EnforcedSince.Nanos = -1 }), codes.InvalidArgument},
 		{"key_of_other_node", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(foreign)}, codes.PermissionDenied},
 		{"short_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(short)}, codes.InvalidArgument},
-		{"response_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(newKey(t, pb.Usage_USAGE_RESPONSE, 1))}, codes.InvalidArgument},
+		{"response_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(response)}, codes.InvalidArgument},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -301,13 +302,18 @@ func TestAuthentication(t *testing.T) {
 	}
 }
 
-func newKey(t *testing.T, usage pb.Usage, epoch uint32) *pb.PublicKey {
-	t.Helper()
-	public, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+func TestAuthenticationLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	streams := []grpc.BidiStreamingClient[pb.NodeReport, pb.ConfigDelta]{dial(ctx, t, 0, "abc"), dial(ctx, t, 0, "abc")}
+	got := map[codes.Code]int{}
+	for _, s := range streams {
+		_, err := s.Recv()
+		got[status.Code(err)]++
 	}
-	return &pb.PublicKey{Usage: usage, Epoch: epoch, Key: public}
+	if diff := cmp.Diff(map[codes.Code]int{codes.Unauthenticated: 1, codes.ResourceExhausted: 1}, got); diff != "" {
+		t.Errorf("status of two streams from one address (-want +got):\n%s", diff)
+	}
 }
 
 func (r *receiver) publish(t *testing.T, keys ...*pb.PublicKey) {
@@ -324,7 +330,8 @@ func TestKeys(t *testing.T) {
 	first, second := startAgent(t, 0, "keys-1"), startAgent(t, 1, "keys-2")
 	flowNode := &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "keys-1"}}
 
-	live, stored := newKey(t, pb.Usage_USAGE_LIVE, 1), newKey(t, pb.Usage_USAGE_STORED, 1)
+	live, private := newKey(t, "keys-1", pb.Usage_USAGE_LIVE, 1)
+	stored, _ := newKey(t, "keys-1", pb.Usage_USAGE_STORED, 1)
 	first.publish(t, live, stored)
 	// The stream of the other node is on the other replica.
 	second.check(t, func(resources map[string]*pb.Resource) error {
@@ -335,7 +342,8 @@ func TestKeys(t *testing.T) {
 		return validFor(got, 23*time.Hour, 25*time.Hour)
 	})
 
-	first.publish(t, newKey(t, pb.Usage_USAGE_LIVE, 2))
+	next, _ := newKey(t, "keys-1", pb.Usage_USAGE_LIVE, 2)
+	first.publish(t, next)
 	second.check(t, func(resources map[string]*pb.Resource) error {
 		if resources["key/keys-1/live/2"] == nil {
 			return errors.New("the new live key is absent")
@@ -359,8 +367,8 @@ func TestKeys(t *testing.T) {
 		t.Error(err)
 	}
 
-	// A node cannot take the key of a different node.
-	second.publish(t, &pb.PublicKey{Usage: pb.Usage_USAGE_LIVE, Epoch: 1, Key: live.Key})
+	// Two nodes cannot have the same key, also if both have the private key.
+	second.publish(t, signedKey(private, "keys-2", pb.Usage_USAGE_LIVE, 1))
 	eventually(t, func() error {
 		second.mu.Lock()
 		defer second.mu.Unlock()
@@ -546,8 +554,8 @@ func TestGrant(t *testing.T) {
 		if got := names(resources, "binding/"); len(got) != 1 {
 			return fmt.Errorf("bindings = %v, want only that of the pod", got)
 		}
-		if p := resources["pod/"+string(pod.UID)].GetPod(); p.GetBinding() != granted+"/b" || !p.GetCommandOverridden() {
-			return fmt.Errorf("pod = %v, want the binding %s/b and commandOverridden", p, granted)
+		if p := resources["pod/"+string(pod.UID)].GetPod(); p.GetBinding() != granted+"/b" || !p.GetImageOverridden() {
+			return fmt.Errorf("pod = %v, want the binding %s/b and imageOverridden", p, granted)
 		}
 		return nil
 	})
@@ -693,7 +701,8 @@ func TestCompromisedNode(t *testing.T) {
 		return nil
 	})
 	reg := &registry{client: cluster.client, live: cluster.client}
-	if err := reg.publish(t.Context(), "compromised", []*pb.PublicKey{newKey(t, pb.Usage_USAGE_STORED, 9)}); status.Code(err) != codes.PermissionDenied {
+	key, _ := newKey(t, "compromised", pb.Usage_USAGE_STORED, 9)
+	if err := reg.publish(t.Context(), "compromised", []*pb.PublicKey{key}); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("publish of a node that does not exist = %v, want PermissionDenied", err)
 	}
 

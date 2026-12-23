@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/configstream"
 )
 
 func peers(n int, node string) map[string]*pb.Resource {
@@ -118,8 +119,8 @@ func TestSnapshotChunks(t *testing.T) {
 	}
 	var order []string
 	for i, m := range messages {
-		if size := proto.Size(m); size > maxChunk {
-			t.Errorf("message %d has %d bytes, want %d or less", i, size, maxChunk)
+		if size := proto.Size(m); size > configstream.MaxDelta {
+			t.Errorf("message %d has %d bytes, want %d or less", i, size, configstream.MaxDelta)
 		}
 		if last := i == len(messages)-1; m.Synced != last {
 			t.Errorf("message %d has synced = %v, want %v", i, m.Synced, last)

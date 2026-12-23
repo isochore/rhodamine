@@ -10,11 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/configstream"
 )
-
-// maxChunk is the size at which a message is sent. The limit of a gRPC client is
-// 4 MiB, so there is space for one large policy set.
-const maxChunk = 1 << 20
 
 // segment is an immutable set of resources that has the same content for each
 // client that receives it.
@@ -140,15 +137,7 @@ func deltas(prev, cur view) []*pb.ConfigDelta {
 	}
 	slices.SortFunc(names, compareNames)
 
-	var out []*pb.ConfigDelta
-	chunk, size := &pb.ConfigDelta{}, 0
-	add := func(n int) {
-		if size > 0 && size+n > maxChunk {
-			out = append(out, chunk)
-			chunk, size = &pb.ConfigDelta{}, 0
-		}
-		size += n
-	}
+	var upserts []*pb.Resource
 	var removed []string
 	for _, name := range slices.Compact(names) {
 		r := cur.get(name)
@@ -156,21 +145,13 @@ func deltas(prev, cur view) []*pb.ConfigDelta {
 		case r == nil:
 			removed = append(removed, name)
 		case r != prev.get(name):
-			add(proto.Size(r) + 8)
-			chunk.Upserts = append(chunk.Upserts, r)
+			upserts = append(upserts, r)
 		}
 	}
-	for _, name := range removed {
-		add(len(name) + 8)
-		chunk.Removed = append(chunk.Removed, name)
+	if prev != nil && len(upserts)+len(removed) == 0 {
+		return nil
 	}
-	if size > 0 || prev == nil {
-		out = append(out, chunk)
-	}
-	for i, d := range out {
-		d.Synced = prev != nil || i == len(out)-1
-	}
-	return out
+	return configstream.Divide(upserts, removed, prev == nil)
 }
 
 // store has the newest state. A reader that is slow misses states between two

@@ -1,4 +1,6 @@
 version: "2"
+run:
+  build-tags: [e2e, envoy]
 linters:
   enable: [errorlint, gocritic, gosec, misspell, nolintlint, revive, unconvert, unparam, usestdlibvars]
   settings:
@@ -7,7 +9,7 @@ linters:
   exclusions:
     generated: lax
     rules:
-      - path: _test\.go
+      - path: (_test\.go$|^test/|^crates/wire/tests/)
         linters: [gosec, unparam]
 formatters:
   enable: [gofumpt, goimports]

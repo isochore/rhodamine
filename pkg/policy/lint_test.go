@@ -76,8 +76,8 @@ func TestLint(t *testing.T) {
 				Policies:   []*v1alpha1.FlowLatticePolicy{tt.policy},
 				Dictionary: testDictionary,
 				Settings:   settings(),
-				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {Addresses: []ServiceAddress{
-					{80, netip.MustParseAddrPort("10.2.0.1:80"), protoTCP}, {443, netip.MustParseAddrPort("10.2.0.1:443"), protoTCP},
+				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {Groups: []AddressGroup{
+					{[]netip.Addr{netip.MustParseAddr("10.2.0.1")}, []ServicePort{{80, 80, protoTCP}, {443, 443, protoTCP}}},
 				}}},
 			})
 			var got []Code

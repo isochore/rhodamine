@@ -1,5 +1,5 @@
-// Command vectors writes envelope.json and ed25519.json, which the Go and Rust
-// tests read. Run it from the root of the repository: go run ./test/vectors.
+// Command vectors writes ed25519.json, envelope.json, and node_key.json, which the
+// Go and Rust tests read. Run it from the root of the repository: go run ./test/vectors.
 // The files label.json and sink.json are written by hand.
 package main
 
@@ -50,6 +50,15 @@ type key struct {
 	NotAfterMs  int64  `json:"not_after_ms"`
 }
 
+type nodeKey struct {
+	Node      string `json:"node"`
+	Usage     string `json:"usage"`
+	Epoch     uint32 `json:"epoch"`
+	Seed      string `json:"seed"`
+	PublicKey string `json:"public_key"`
+	Proof     string `json:"proof"`
+}
+
 type step struct {
 	Header  string `json:"header"`
 	Binding string `json:"binding"`
@@ -76,6 +85,7 @@ var order, _ = new(big.Int).SetString("72370055773322622139731865630429942408571
 func main() {
 	write("ed25519.json", signatureCases())
 	write("envelope.json", envelopes())
+	write("node_key.json", nodeKeys())
 }
 
 func write(name string, v any) {
@@ -83,7 +93,7 @@ func write(name string, v any) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), append(b, '\n'), 0o644); err != nil { //nolint:gosec // the vectors are public
+	if err := os.WriteFile(filepath.Join(dir, name), append(b, '\n'), 0o644); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -335,4 +345,23 @@ func signedBytes(e *pb.FlowEnvelope) string {
 	b.Write([]byte{0, 6})
 	b.WriteString("node-a")
 	return hex.EncodeToString(b.Bytes())
+}
+
+func nodeKeys() []nodeKey {
+	keys := []nodeKey{
+		{Node: "node-a", Usage: "LIVE", Epoch: 0x01020304},
+		{Node: "node-a", Usage: "STORED", Epoch: 7},
+		{Node: "nœud-b", Usage: "LIVE", Epoch: 7},
+	}
+	for i := range keys {
+		k := &keys[i]
+		s := seed("node key " + k.Node + k.Usage)
+		priv := ed25519.NewKeyFromSeed(s)
+		message := append([]byte("laminar/node-key/v1\x00"), byte(pb.Usage_value["USAGE_"+k.Usage]))
+		message = append(binary.BigEndian.AppendUint32(message, k.Epoch), k.Node...)
+		k.Seed = hex.EncodeToString(s)
+		k.PublicKey = hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+		k.Proof = hex.EncodeToString(ed25519.Sign(priv, message))
+	}
+	return keys
 }

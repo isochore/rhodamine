@@ -1,0 +1,26 @@
+[
+  {
+    "node": "node-a",
+    "usage": "LIVE",
+    "epoch": 16909060,
+    "seed": "b3aa0963e5270f77d957ae2b67a66cacf599fb3e43362bbdabefb6996c434319",
+    "public_key": "5e9c8e34311ae1832faf24eaf1e630caeda330e927ac084e2314936d3c3c3d43",
+    "proof": "5aab352ee3398eb3d3c4072ac98cc12215142eb6564b75d4372b9a65ee99e54e05640acaaf64f33ccfa8c09111ad02d2d74b3ca149857c8b1fc96badbe1fd000"
+  },
+  {
+    "node": "node-a",
+    "usage": "STORED",
+    "epoch": 7,
+    "seed": "92dc00b6efaaf90b1a92b2314ec55406079616306d770615597518a61b713b22",
+    "public_key": "b3c403766a99d48602f1b6c2b661ef043d24adac0cf9d1947c15df580ce299ab",
+    "proof": "c28449c801abb5f8336e93ac8292adac925afdc5850468da5580dec2904a3d0bb4b0f577ac47b9b0bdd8be238b4c49685e53614fdf6d7dff9851d4e3e3cb4d01"
+  },
+  {
+    "node": "nœud-b",
+    "usage": "LIVE",
+    "epoch": 7,
+    "seed": "cdcf1a39044380fbbe154456bb766eabffd0dfb95e71e67c015abeff95974e39",
+    "public_key": "4e9e78fcaa3a87779a22e723b4a3b9314cafd77f745bda3c2e9eed40e6d91c05",
+    "proof": "58c18e43878caf9049706b7ef096ca2fb3685c1132a543807d97746bf22be1b57b2e1c3b373030066cdd5be118d13dffd8288f038c2e9d207fe2d4800266c204"
+  }
+]

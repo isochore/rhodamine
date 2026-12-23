@@ -2,14 +2,21 @@ package controller
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,8 +27,78 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
 )
+
+func newKey(t *testing.T, node string, usage pb.Usage, epoch uint32) (*pb.PublicKey, ed25519.PrivateKey) {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signedKey(private, node, usage, epoch), private
+}
+
+func signedKey(private ed25519.PrivateKey, node string, usage pb.Usage, epoch uint32) *pb.PublicKey {
+	k := &pb.PublicKey{Usage: usage, Epoch: epoch, Key: private.Public().(ed25519.PublicKey)}
+	k.Proof = ed25519.Sign(private, proofMessage(node, k))
+	return k
+}
+
+func TestProofMessage(t *testing.T) {
+	data, err := os.ReadFile("../../test/vectors/node_key.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []struct {
+		Node, Usage, Seed, Proof string
+		Epoch                    uint32
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors) == 0 {
+		t.Error("the file has no vector")
+	}
+	for _, v := range vectors {
+		seed, err := hex.DecodeString(v.Seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usage := pb.Usage(pb.Usage_value["USAGE_"+v.Usage])
+		if got := hex.EncodeToString(signedKey(ed25519.NewKeyFromSeed(seed), v.Node, usage, v.Epoch).Proof); got != v.Proof {
+			t.Errorf("proof of the %s key %d of %s = %s, want %s", v.Usage, v.Epoch, v.Node, got, v.Proof)
+		}
+	}
+}
+
+func TestPublishNeedsProof(t *testing.T) {
+	const live, stored = pb.Usage_USAGE_LIVE, pb.Usage_USAGE_STORED
+	victim, private := newKey(t, "victim", live, 1)
+	own, _ := newKey(t, "thief", live, 1)
+	change := func(k *pb.PublicKey, f func(*pb.PublicKey)) *pb.PublicKey {
+		k = proto.CloneOf(k)
+		f(k)
+		return k
+	}
+	tests := map[string]*pb.PublicKey{
+		"no_proof":            change(own, func(k *pb.PublicKey) { k.Proof = nil }),
+		"key_of_other_node":   change(own, func(k *pb.PublicKey) { k.Key = victim.Key }),
+		"proof_of_other_node": victim,
+		"other_usage":         change(own, func(k *pb.PublicKey) { k.Usage = stored }),
+		"other_epoch":         change(own, func(k *pb.PublicKey) { k.Epoch = 2 }),
+		"long_node_name":      signedKey(private, "thief2", live, 1),
+	}
+	for name, k := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The registry has no client: the check comes before the first request.
+			if err := new(registry).publish(t.Context(), "thief", []*pb.PublicKey{k}); status.Code(err) != codes.InvalidArgument {
+				t.Errorf("publish = %v, want InvalidArgument", err)
+			}
+		})
+	}
+}
 
 func TestMergeKeys(t *testing.T) {
 	const day = 24 * time.Hour

@@ -234,6 +234,7 @@ fn envelopes() {
                 key: hex::decode(&k.public_key).unwrap(),
                 not_before_unix_ms: k.not_before_ms,
                 not_after_unix_ms: k.not_after_ms,
+                proof: vec![],
             })
             .unwrap();
     }

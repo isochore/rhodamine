@@ -26,6 +26,25 @@ import (
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
+// Limits for one namespace. Without them, a user who can write policies or Services in
+// one namespace could stop the configuration of all nodes.
+const (
+	// MaxEntries is the limit for the entries of all policies, and also for the sets
+	// that pods need in addition. The rules map of a node has 262,144.
+	MaxEntries = 1 << 16
+	// MaxServicePorts is the limit for the pairs of an address and a port of all Services.
+	MaxServicePorts = 1 << 16
+	// MaxExternalIPs is the limit for the external addresses of all Services. The peers
+	// map of a node has 262,144 addresses.
+	MaxExternalIPs = 1 << 12
+	// MaxSize is the limit for the policy sets that MaxEntries counts together, and for
+	// one Service, in bytes.
+	MaxSize = 4 << 20
+)
+
+// ErrTooLarge means that a policy set is above a limit.
+var ErrTooLarge = errors.New("the policy set is too large")
+
 // externalSource is the name of the default external label in rules and lineage.
 const externalSource = "external"
 
@@ -123,28 +142,98 @@ type space struct {
 	protocol uint8
 }
 
+// Size is an upper limit for the entries of a policy set. An entry is one address
+// block or one name, for one port and one protocol.
+type Size struct {
+	Entries int
+	service types.NamespacedName // the Service with the most entries
+	largest int                  // the entries of this Service
+}
+
+// Add returns the size of a set for the policies of s and of other.
+func (s Size) Add(other Size) Size {
+	total := s.Entries + other.Entries
+	if other.largest > s.largest {
+		s = other
+	}
+	s.Entries = total
+	return s
+}
+
+// Check returns ErrTooLarge if s has more than left entries.
+func (s Size) Check(left int) error {
+	switch {
+	case s.Entries <= left:
+		return nil
+	case s.largest == 0:
+		return fmt.Errorf("%w: it needs %d entries, and the limit of the namespace permits %d", ErrTooLarge, s.Entries, left)
+	default:
+		return fmt.Errorf("%w: it needs %d entries, and the limit of the namespace permits %d; the Service %s has %d entries", ErrTooLarge, s.Entries, left, s.service, s.largest)
+	}
+}
+
+// SizeOf returns the size of the set for in without the work of Compile.
+func SizeOf(in Input) Size {
+	var out Size
+	for _, p := range in.Policies {
+		out.Entries += 2 + len(in.Settings.InternalCIDRs) // the default external label
+		add := func(d *v1alpha1.Destination) {
+			blocks := len(d.CIDRBlocks) + len(d.ExcludeCIDRs)
+			if blocks > 0 && len(d.Ports) > 0 {
+				blocks++ // for 0.0.0.0/0, because ::/0 must not match IPv4
+			}
+			out.Entries += len(portSpaces(d.Ports)) * (blocks + len(d.DNSPatterns))
+			for _, ref := range references(p, d, in.Settings.ClusterDomain) {
+				service := in.Services[ref.NamespacedName]
+				n := len(portSpaces(ref.ports)) * len(service.Names)
+				for _, g := range service.Groups {
+					for _, port := range g.Ports {
+						if ref.selects(port) {
+							n += len(g.Addresses)
+						}
+					}
+				}
+				out = out.Add(Size{n, ref.NamespacedName, n})
+			}
+			out.Entries += len(d.MCPServers) * 2 * max(1, len(d.Ports))
+		}
+		for i := range p.Spec.Sources {
+			add(&p.Spec.Sources[i].Match)
+		}
+		for i := range p.Spec.SinkGuards {
+			add(&p.Spec.SinkGuards[i].Target)
+		}
+	}
+	return out
+}
+
 type compiler struct {
 	in       Input
+	size     int // of the rules and names, in bytes
 	items    []item
 	external int // index of the item for the default external label
 	sources  big.Int
+	scratch  big.Int
 	prefixes map[space]marks
-	names    map[space]map[string]*big.Int
-	rules    map[string]uint32
+	names    map[space]map[string][]int
+	rules    map[[sha256.Size]byte]uint32
 	set      *pb.PolicySet
 }
 
 // Compile combines the policies that select a pod. The result does not depend on
 // the order of the policies.
 func Compile(in Input) (*pb.PolicySet, error) {
+	if err := SizeOf(in).Check(MaxEntries); err != nil {
+		return nil, err
+	}
 	in.Policies = slices.SortedFunc(slices.Values(in.Policies), func(a, b *v1alpha1.FlowLatticePolicy) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
 	c := &compiler{
 		in:       in,
 		prefixes: map[space]marks{},
-		names:    map[space]map[string]*big.Int{},
-		rules:    map[string]uint32{},
+		names:    map[space]map[string][]int{},
+		rules:    map[[sha256.Size]byte]uint32{},
 		set:      &pb.PolicySet{},
 	}
 	for _, p := range in.Policies {
@@ -157,7 +246,9 @@ func Compile(in Input) (*pb.PolicySet, error) {
 	if err := errors.Join(c.addItems(), c.addExternal()); err != nil {
 		return nil, err
 	}
-	c.emit()
+	if err := c.emit(); err != nil {
+		return nil, err
+	}
 	return c.set, nil
 }
 
@@ -265,13 +356,14 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 		for _, block := range d.CIDRBlocks {
 			prefix, err := parseCIDR(block)
 			errs = append(errs, err)
-			c.include(s, prefix, blockSelector(index))
+			m := c.space(s).at(prefix)
+			m.blocks = append(m.blocks, index)
 		}
 		for _, block := range d.ExcludeCIDRs {
 			prefix, err := parseCIDR(block)
 			errs = append(errs, err)
 			m := c.space(s).at(prefix)
-			m.exclude.SetBit(&m.exclude, blockSelector(index), 1)
+			m.excluded = append(m.excluded, index)
 		}
 		for _, pattern := range d.DNSPatterns {
 			c.addName(s, string(pattern), index)
@@ -289,7 +381,7 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 		for _, s := range portSpaces(server.ports(d)) {
 			switch {
 			case server.addr.IsValid():
-				c.include(s, hostPrefix(server.addr), addressSelector(index))
+				c.addAddress(s, server.addr, index)
 			case server.name != "":
 				c.addName(s, server.name, index)
 			}
@@ -298,10 +390,6 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 	return errors.Join(errs...)
 }
 
-// Each item has two selectors, because excludeCIDRs applies only to cidrBlocks.
-func blockSelector(item int) int   { return 2 * item }
-func addressSelector(item int) int { return 2*item + 1 }
-
 func (c *compiler) space(s space) marks {
 	if c.prefixes[s] == nil {
 		c.prefixes[s] = marks{}
@@ -309,28 +397,28 @@ func (c *compiler) space(s space) marks {
 	return c.prefixes[s]
 }
 
-func (c *compiler) include(s space, p netip.Prefix, selector int) {
-	m := c.space(s).at(p)
-	m.include.SetBit(&m.include, selector, 1)
+func (c *compiler) addAddress(s space, addr netip.Addr, item int) {
+	m := c.space(s).at(hostPrefix(addr))
+	m.addresses = append(m.addresses, item)
 }
 
 func (c *compiler) addName(s space, pattern string, item int) {
 	if c.names[s] == nil {
-		c.names[s] = map[string]*big.Int{}
+		c.names[s] = map[string][]int{}
 	}
-	set := c.names[s][pattern]
-	if set == nil {
-		set = new(big.Int)
-		c.names[s][pattern] = set
-	}
-	set.SetBit(set, item, 1)
+	c.names[s][pattern] = append(c.names[s][pattern], item)
 }
 
 func (c *compiler) addService(ref reference, item int) {
 	service := c.in.Services[ref.NamespacedName]
-	for _, a := range service.Addresses {
-		if ref.selects(a) {
-			c.include(space{a.Address.Port(), a.Protocol}, hostPrefix(a.Address.Addr()), addressSelector(item))
+	for _, g := range service.Groups {
+		for _, port := range g.Ports {
+			if !ref.selects(port) {
+				continue
+			}
+			for _, addr := range g.Addresses {
+				c.addAddress(space{port.Number, port.Protocol}, addr, item)
+			}
 		}
 	}
 	for _, name := range service.Names {
@@ -433,8 +521,8 @@ type reference struct {
 	ports []int32 // empty = all
 }
 
-func (r reference) selects(a ServiceAddress) bool {
-	return len(r.ports) == 0 || slices.Contains(r.ports, int32(a.ServicePort))
+func (r reference) selects(p ServicePort) bool {
+	return len(r.ports) == 0 || slices.Contains(r.ports, int32(p.Service))
 }
 
 func references(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destination, clusterDomain string) []reference {
@@ -474,11 +562,13 @@ func (c *compiler) addExternal() error {
 	label, err := externalLabel(c.in)
 	c.external = len(c.items)
 	c.items = append(c.items, item{name: externalSource, source: &label})
-	c.include(space{}, ipv4Root, blockSelector(c.external))
-	c.include(space{}, ipv6Root, blockSelector(c.external))
+	for _, root := range []netip.Prefix{ipv4Root, ipv6Root} {
+		m := c.space(space{}).at(root)
+		m.blocks = append(m.blocks, c.external)
+	}
 	for _, block := range c.in.Settings.InternalCIDRs {
 		m := c.space(space{}).at(mapped(block))
-		m.exclude.SetBit(&m.exclude, blockSelector(c.external), 1)
+		m.excluded = append(m.excluded, c.external)
 	}
 	return err
 }
@@ -501,57 +591,72 @@ func externalLabel(in Input) (lattice.Label, error) {
 	return out, errors.Join(errs...)
 }
 
-// effective changes a set of selectors to a set of items.
-func (c *compiler) effective(covering *big.Int) *big.Int {
-	set := new(big.Int)
-	for i := range c.items {
-		if covering.Bit(blockSelector(i))|covering.Bit(addressSelector(i)) != 0 {
-			set.SetBit(set, i, 1)
-		}
-	}
-	if new(big.Int).And(set, &c.sources).Sign() != 0 {
+// effective removes the default external label from a set that has a source.
+func (c *compiler) effective(set *big.Int) {
+	if c.scratch.And(set, &c.sources).Sign() != 0 {
 		set.SetBit(set, c.external, 0)
 	}
-	return set
 }
 
-func (c *compiler) emit() {
+func (c *compiler) emit() error {
 	bySpace := func(a, b space) int {
 		return cmp.Or(cmp.Compare(a.port, b.port), cmp.Compare(a.protocol, b.protocol))
 	}
 	for _, s := range slices.SortedFunc(maps.Keys(c.prefixes), bySpace) {
-		prefixes, ipv4 := fold(c.prefixes[s], c.effective)
-		for _, f := range prefixes {
-			address := f.prefix.Addr().As16()
-			c.set.Prefixes = append(c.set.Prefixes, &pb.Prefix{
+		err := fold(c.prefixes[s], c.effective, func(p netip.Prefix, set *big.Int, redundant bool) error {
+			if s == (space{}) && p == ipv4Root && set.Sign() != 0 {
+				c.set.ExternalRule = c.rule(set)
+			}
+			if redundant {
+				return nil
+			}
+			address := p.Addr().As16()
+			prefix := &pb.Prefix{
 				Address:  address[:],
-				Length:   uint32(f.prefix.Bits()),
+				Length:   uint32(p.Bits()),
 				Port:     uint32(s.port),
 				Protocol: uint32(s.protocol),
-				Rule:     c.rule(f.set),
-			})
-		}
-		if s == (space{}) && ipv4.Sign() != 0 {
-			c.set.ExternalRule = c.rule(ipv4)
+				Rule:     c.rule(set),
+			}
+			c.set.Prefixes = append(c.set.Prefixes, prefix)
+			return c.grow(prefix)
+		})
+		if err != nil {
+			return err
 		}
 	}
 	for _, s := range slices.SortedFunc(maps.Keys(c.names), bySpace) {
-		names := foldNames(c.names[s])
-		for _, pattern := range slices.Sorted(maps.Keys(names)) {
-			c.set.Fqdns = append(c.set.Fqdns, &pb.FqdnRule{
+		err := foldNames(c.names[s], func(pattern string, items *big.Int) error {
+			name := &pb.FqdnRule{
 				Pattern:  pattern,
 				Port:     uint32(s.port),
 				Protocol: uint32(s.protocol),
-				Rule:     c.rule(names[pattern]),
-			})
+				Rule:     c.rule(items),
+			}
+			c.set.Fqdns = append(c.set.Fqdns, name)
+			return c.grow(name)
+		})
+		if err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// grow adds the size of a part of the set. It fails before the set uses much memory,
+// because each prefix can have a rule with all items.
+func (c *compiler) grow(part proto.Message) error {
+	const header = 4
+	if c.size += proto.Size(part) + header; c.size > MaxSize {
+		return fmt.Errorf("%w: it needs more than %d MiB", ErrTooLarge, MaxSize>>20)
+	}
+	return nil
 }
 
 // rule returns the index of the rule for a set of items. An empty set has a rule
 // also: it stops a wider prefix.
 func (c *compiler) rule(set *big.Int) uint32 {
-	key := set.Text(big.MaxBase)
+	key := sha256.Sum256(set.Bytes())
 	if index, ok := c.rules[key]; ok {
 		return index
 	}
@@ -571,10 +676,7 @@ func (c *compiler) rule(set *big.Int) uint32 {
 		}
 		guards[i] = &g
 	}
-	for i := range c.items {
-		if set.Bit(i) == 0 {
-			continue
-		}
+	for _, i := range elements(set) {
 		it := &c.items[i]
 		protocols |= 1 << it.protocol
 		if it.tls != 0 && !slices.Contains(rule.Tls, it.tls) {
@@ -617,5 +719,6 @@ func (c *compiler) rule(set *big.Int) uint32 {
 	}
 	c.set.Rules = append(c.set.Rules, rule)
 	c.rules[key] = rule.Index
+	c.size += proto.Size(rule)
 	return rule.Index
 }
