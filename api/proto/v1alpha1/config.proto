@@ -232,6 +232,9 @@ message Peer {
   string ip = 1;
   string node = 2;
   bool lease_scope = 3;
+  // The node of the pod reads the Geneve option, so a label can arrive there
+  // without the wire proxy.
+  bool geneve = 4;
 }
 
 // Service is a Service with at least one governed endpoint.
@@ -276,6 +279,8 @@ message DeclassifierBinding {
 
 message NamespaceDefault {
   string namespace = 1;
+  // Empty if the policies of the namespace are not valid. A node then does not
+  // register a pod that has no resource, and a registered pod keeps its policy set.
   string policy_set = 2;
   Label initial = 3;
 }

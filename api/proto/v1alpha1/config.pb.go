@@ -1906,10 +1906,13 @@ func (x *Pod) GetGeneration() uint64 {
 
 // Peer is an address of a governed pod in the cluster.
 type Peer struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ip            string                 `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`
-	Node          string                 `protobuf:"bytes,2,opt,name=node,proto3" json:"node,omitempty"`
-	LeaseScope    bool                   `protobuf:"varint,3,opt,name=lease_scope,json=leaseScope,proto3" json:"lease_scope,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Ip         string                 `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`
+	Node       string                 `protobuf:"bytes,2,opt,name=node,proto3" json:"node,omitempty"`
+	LeaseScope bool                   `protobuf:"varint,3,opt,name=lease_scope,json=leaseScope,proto3" json:"lease_scope,omitempty"`
+	// The node of the pod reads the Geneve option, so a label can arrive there
+	// without the wire proxy.
+	Geneve        bool `protobuf:"varint,4,opt,name=geneve,proto3" json:"geneve,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1961,6 +1964,13 @@ func (x *Peer) GetNode() string {
 func (x *Peer) GetLeaseScope() bool {
 	if x != nil {
 		return x.LeaseScope
+	}
+	return false
+}
+
+func (x *Peer) GetGeneve() bool {
+	if x != nil {
+		return x.Geneve
 	}
 	return false
 }
@@ -2256,10 +2266,12 @@ func (x *DeclassifierBinding) GetRemovableCompartments() uint64 {
 }
 
 type NamespaceDefault struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	PolicySet     string                 `protobuf:"bytes,2,opt,name=policy_set,json=policySet,proto3" json:"policy_set,omitempty"`
-	Initial       *Label                 `protobuf:"bytes,3,opt,name=initial,proto3" json:"initial,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Namespace string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	// Empty if the policies of the namespace are not valid. A node then does not
+	// register a pod that has no resource, and a registered pod keeps its policy set.
+	PolicySet     string `protobuf:"bytes,2,opt,name=policy_set,json=policySet,proto3" json:"policy_set,omitempty"`
+	Initial       *Label `protobuf:"bytes,3,opt,name=initial,proto3" json:"initial,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3134,12 +3146,13 @@ const file_config_proto_rawDesc = "" +
 	"generation\x1aS\n" +
 	"\fVolumesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
-	"\x05value\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x05value:\x028\x01\"K\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x05value:\x028\x01\"c\n" +
 	"\x04Peer\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x12\n" +
 	"\x04node\x18\x02 \x01(\tR\x04node\x12\x1f\n" +
 	"\vlease_scope\x18\x03 \x01(\bR\n" +
-	"leaseScope\"\xee\x01\n" +
+	"leaseScope\x12\x16\n" +
+	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\xee\x01\n" +
 	"\aService\x12\x1f\n" +
 	"\vcluster_ips\x18\x01 \x03(\tR\n" +
 	"clusterIps\x124\n" +
