@@ -249,7 +249,8 @@ More than one policy can select a pod. Their order has no effect:
 | `defaultExternalLabel` | The join of the labels of all policies that set it |
 | `granularityMode` | The strictest mode, in the order `SandboxScope`, `ContextLeaseScope`, `TaskScope` |
 | `strictHeapIsolation` | `true`, unless each policy with `ContextLeaseScope` sets `false` |
-| `protocol` and `tls.mode` | One value applies to all sources and guards of a destination. If two of them set different values, the proxy does not read the traffic, and all guards apply. |
+| `protocol` | One value applies to all sources and guards of a destination. If two of them set different values, the proxy does not read the messages, and all guards apply. |
+| `tls.mode` | All modes apply to a destination: `Originate` to plain HTTP, and `Intercept` to TLS. |
 
 A second policy cannot remove a source or a guard of the first one. It can make the default external label weaker, because `defaultExternalLabel` and a source with `cidrBlocks` replace the built-in label with integrity 0. A platform team that must have integrity 0 for all external data can add it as a source. All sources apply, so the policy of a different team cannot make this label weaker.
 

@@ -1373,9 +1373,10 @@ type Rule struct {
 	Redirect      bool                   `protobuf:"varint,7,opt,name=redirect,proto3" json:"redirect,omitempty"`
 	FailOpen      bool                   `protobuf:"varint,8,opt,name=fail_open,json=failOpen,proto3" json:"fail_open,omitempty"`
 	Protocol      Protocol               `protobuf:"varint,9,opt,name=protocol,proto3,enum=laminar.v1alpha1.Protocol" json:"protocol,omitempty"`
-	Tls           TlsMode                `protobuf:"varint,10,opt,name=tls,proto3,enum=laminar.v1alpha1.TlsMode" json:"tls,omitempty"`
-	SinkGuards    []*SinkGuard           `protobuf:"bytes,11,rep,name=sink_guards,json=sinkGuards,proto3" json:"sink_guards,omitempty"` // each guard, for L7 checks and for reports
-	Sources       []string               `protobuf:"bytes,12,rep,name=sources,proto3" json:"sources,omitempty"`                         // <namespace>/<policy>/<source>
+	// All modes of the sources and guards, sorted. PASSTHROUGH is never in the list.
+	Tls           []TlsMode    `protobuf:"varint,10,rep,packed,name=tls,proto3,enum=laminar.v1alpha1.TlsMode" json:"tls,omitempty"`
+	SinkGuards    []*SinkGuard `protobuf:"bytes,11,rep,name=sink_guards,json=sinkGuards,proto3" json:"sink_guards,omitempty"` // each guard, for L7 checks and for reports
+	Sources       []string     `protobuf:"bytes,12,rep,name=sources,proto3" json:"sources,omitempty"`                         // <namespace>/<policy>/<source>
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1473,11 +1474,11 @@ func (x *Rule) GetProtocol() Protocol {
 	return Protocol_PROTOCOL_AUTO
 }
 
-func (x *Rule) GetTls() TlsMode {
+func (x *Rule) GetTls() []TlsMode {
 	if x != nil {
 		return x.Tls
 	}
-	return TlsMode_TLS_MODE_PASSTHROUGH
+	return nil
 }
 
 func (x *Rule) GetSinkGuards() []*SinkGuard {
@@ -3115,7 +3116,7 @@ const file_config_proto_rawDesc = "" +
 	"\tfail_open\x18\b \x01(\bR\bfailOpen\x126\n" +
 	"\bprotocol\x18\t \x01(\x0e2\x1a.laminar.v1alpha1.ProtocolR\bprotocol\x12+\n" +
 	"\x03tls\x18\n" +
-	" \x01(\x0e2\x19.laminar.v1alpha1.TlsModeR\x03tls\x12<\n" +
+	" \x03(\x0e2\x19.laminar.v1alpha1.TlsModeR\x03tls\x12<\n" +
 	"\vsink_guards\x18\v \x03(\v2\x1b.laminar.v1alpha1.SinkGuardR\n" +
 	"sinkGuards\x12\x18\n" +
 	"\asources\x18\f \x03(\tR\asources\"\xd9\x02\n" +

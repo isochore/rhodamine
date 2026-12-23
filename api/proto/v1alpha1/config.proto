@@ -159,7 +159,8 @@ message Rule {
   bool redirect = 7;
   bool fail_open = 8;
   Protocol protocol = 9;
-  TlsMode tls = 10;
+  // All modes of the sources and guards, sorted. PASSTHROUGH is never in the list.
+  repeated TlsMode tls = 10;
   repeated SinkGuard sink_guards = 11; // each guard, for L7 checks and for reports
   repeated string sources = 12; // <namespace>/<policy>/<source>
 }

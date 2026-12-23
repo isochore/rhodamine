@@ -68,6 +68,7 @@ type result struct {
 	Source   lattice.Label
 	Guards   [4]lattice.Guard
 	Items    []string
+	TLS      []pb.TlsMode
 	Redirect bool
 	FailOpen bool
 }
@@ -83,6 +84,8 @@ func newResult() result {
 func (r *result) finish() {
 	slices.Sort(r.Items)
 	r.Items = slices.Compact(r.Items)
+	slices.Sort(r.TLS)
+	r.TLS = slices.Compact(r.TLS)
 	r.FailOpen = r.FailOpen && r.Redirect
 }
 
@@ -106,8 +109,18 @@ func (r *result) add(t *testing.T, rule *pb.Rule) {
 	for _, g := range rule.SinkGuards {
 		r.Items = append(r.Items, g.Name)
 	}
+	r.TLS = append(r.TLS, rule.Tls...)
 	r.Redirect = r.Redirect || rule.Redirect
 	r.FailOpen = r.FailOpen && (rule.FailOpen || !rule.Redirect)
+}
+
+func (r *result) addTLS(d v1alpha1.Destination) {
+	if d.TLS != nil {
+		r.TLS = append(r.TLS, map[v1alpha1.TLSMode]pb.TlsMode{
+			v1alpha1.TLSOriginate: pb.TlsMode_TLS_MODE_ORIGINATE,
+			v1alpha1.TLSIntercept: pb.TlsMode_TLS_MODE_INTERCEPT,
+		}[d.TLS.Mode])
+	}
 }
 
 // direct evaluates each source and each guard, without prefixes.
@@ -126,6 +139,7 @@ func direct(in Input, addr netip.Addr, s space) result {
 			name := fmt.Sprintf("ns/%s/%s", p.Name, src.Name)
 			out.Source = out.Source.Join(directLabel(src.ApplyLabel, name))
 			out.Items = append(out.Items, name)
+			out.addTLS(src.Match)
 			blocks := src.Match
 			blocks.KubernetesService = nil
 			matched = matched || len(blocks.Ports) == 0 && directMatch(in, blocks, addr, s)
@@ -138,6 +152,7 @@ func direct(in Input, addr netip.Addr, s space) result {
 				continue
 			}
 			out.Items = append(out.Items, fmt.Sprintf("ns/%s/%s", p.Name, g.Name))
+			out.addTLS(g.Target)
 			bounds := lattice.Guard{
 				MaxSecrecy:          uint8(g.Bounds.MaxSecrecyTier),
 				MinIntegrity:        uint8(g.Bounds.MinIntegrityTier),
@@ -454,28 +469,31 @@ func TestNames(t *testing.T) {
 	}
 }
 
-// If two items do not agree on a TLS mode or a protocol, the traffic is opaque.
-func TestConflictIsOpaque(t *testing.T) {
+// If two items do not agree on a protocol, the traffic is opaque. Different TLS modes
+// all apply, because each mode is for different client traffic.
+func TestProtocolAndTLSOfRule(t *testing.T) {
 	target := func(protocol v1alpha1.Protocol, tls *v1alpha1.TLSOptions) v1alpha1.Destination {
 		return v1alpha1.Destination{CIDRBlocks: []v1alpha1.CIDR{"10.0.0.1/32"}, Protocol: protocol, TLS: tls}
 	}
-	originate, intercept := &v1alpha1.TLSOptions{Mode: v1alpha1.TLSOriginate}, &v1alpha1.TLSOptions{Mode: v1alpha1.TLSIntercept}
+	passthrough, originate, intercept := &v1alpha1.TLSOptions{Mode: v1alpha1.TLSPassthrough}, &v1alpha1.TLSOptions{Mode: v1alpha1.TLSOriginate}, &v1alpha1.TLSOptions{Mode: v1alpha1.TLSIntercept}
 	tests := []struct {
 		name     string
 		a, b     v1alpha1.Destination
 		protocol pb.Protocol
-		tls      pb.TlsMode
+		tls      []pb.TlsMode
 	}{
-		{"one_side", target(v1alpha1.ProtocolNATS, nil), target("", intercept), pb.Protocol_PROTOCOL_NATS, pb.TlsMode_TLS_MODE_INTERCEPT},
-		{"equal", target(v1alpha1.ProtocolKafka, intercept), target(v1alpha1.ProtocolKafka, intercept), pb.Protocol_PROTOCOL_KAFKA, pb.TlsMode_TLS_MODE_INTERCEPT},
-		{"protocol_conflict", target(v1alpha1.ProtocolNATS, nil), target(v1alpha1.ProtocolKafka, nil), pb.Protocol_PROTOCOL_AUTO, pb.TlsMode_TLS_MODE_PASSTHROUGH},
-		{"tls_conflict", target("", originate), target("", intercept), pb.Protocol_PROTOCOL_AUTO, pb.TlsMode_TLS_MODE_PASSTHROUGH},
+		{"one_side", target(v1alpha1.ProtocolNATS, nil), target("", intercept), pb.Protocol_PROTOCOL_NATS, []pb.TlsMode{pb.TlsMode_TLS_MODE_INTERCEPT}},
+		{"equal", target(v1alpha1.ProtocolKafka, intercept), target(v1alpha1.ProtocolKafka, intercept), pb.Protocol_PROTOCOL_KAFKA, []pb.TlsMode{pb.TlsMode_TLS_MODE_INTERCEPT}},
+		{"protocol_conflict", target(v1alpha1.ProtocolNATS, nil), target(v1alpha1.ProtocolKafka, nil), pb.Protocol_PROTOCOL_AUTO, nil},
+		{"tls_both", target("", originate), target("", intercept), pb.Protocol_PROTOCOL_AUTO, []pb.TlsMode{pb.TlsMode_TLS_MODE_ORIGINATE, pb.TlsMode_TLS_MODE_INTERCEPT}},
+		{"tls_other_order", target("", intercept), target("", originate), pb.Protocol_PROTOCOL_AUTO, []pb.TlsMode{pb.TlsMode_TLS_MODE_ORIGINATE, pb.TlsMode_TLS_MODE_INTERCEPT}},
+		{"tls_passthrough", target("", passthrough), target("", originate), pb.Protocol_PROTOCOL_AUTO, []pb.TlsMode{pb.TlsMode_TLS_MODE_ORIGINATE}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			set := mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil, guard("a", tt.a), guard("b", tt.b))}, Settings: settings()})
 			rule := lookup(set, netip.MustParseAddr("10.0.0.1"), space{})
-			if rule.Protocol != tt.protocol || rule.Tls != tt.tls {
+			if rule.Protocol != tt.protocol || !slices.Equal(rule.Tls, tt.tls) {
 				t.Errorf("protocol, tls = %v, %v, want %v, %v", rule.Protocol, rule.Tls, tt.protocol, tt.tls)
 			}
 		})

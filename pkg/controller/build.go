@@ -595,7 +595,7 @@ func compileSet(in policy.Input) *compiled {
 	}
 	c.resource = &pb.Resource{Name: name, Kind: &pb.Resource_PolicySet{PolicySet: set}}
 	for _, rule := range set.Rules {
-		c.intercept = c.intercept || rule.Tls == pb.TlsMode_TLS_MODE_INTERCEPT
+		c.intercept = c.intercept || slices.Contains(rule.Tls, pb.TlsMode_TLS_MODE_INTERCEPT)
 		for _, g := range rule.SinkGuards {
 			if g.Binding != "" {
 				c.bindings = append(c.bindings, g.Binding)

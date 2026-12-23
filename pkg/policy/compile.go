@@ -558,7 +558,7 @@ func (c *compiler) rule(set *big.Int) uint32 {
 	var (
 		source                = lattice.Bottom
 		guards                [4]*lattice.Guard // enforce, audit, opaque enforce, opaque audit
-		protocols, tlsModes   uint8
+		protocols             uint8
 		mustClose, redirected bool
 		rule                  = &pb.Rule{Index: uint32(len(c.set.Rules) + 1)}
 	)
@@ -574,7 +574,9 @@ func (c *compiler) rule(set *big.Int) uint32 {
 		}
 		it := &c.items[i]
 		protocols |= 1 << it.protocol
-		tlsModes |= 1 << it.tls
+		if it.tls != 0 && !slices.Contains(rule.Tls, it.tls) {
+			rule.Tls = append(rule.Tls, it.tls)
+		}
 		redirected = redirected || it.redirect
 		mustClose = mustClose || it.redirect && !it.guard.GetFailOpen()
 		if it.source != nil {
@@ -600,20 +602,13 @@ func (c *compiler) rule(set *big.Int) uint32 {
 	}
 	rule.Redirect = redirected
 	rule.FailOpen = redirected && !mustClose
-	rule.Protocol = pb.Protocol(single(protocols))
-	rule.Tls = pb.TlsMode(single(tlsModes))
+	slices.Sort(rule.Tls)
+	// If two items do not agree on the protocol, the proxy handles the traffic as
+	// opaque, and all guards apply.
+	if protocols &^= 1; bits.OnesCount8(protocols) == 1 {
+		rule.Protocol = pb.Protocol(bits.TrailingZeros8(protocols))
+	}
 	c.set.Rules = append(c.set.Rules, rule)
 	c.rules[key] = rule.Index
 	return rule.Index
-}
-
-// single returns the only value above zero in a set of values. If two items do not
-// agree, the result is zero: the proxy then handles the traffic as opaque, and all
-// guards apply.
-func single(set uint8) int32 {
-	set &^= 1
-	if bits.OnesCount8(set) != 1 {
-		return 0
-	}
-	return int32(bits.TrailingZeros8(set))
 }
