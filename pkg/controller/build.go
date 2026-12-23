@@ -212,6 +212,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		faults:     faults,
 		sets:       map[string]*compiled{},
 		defaults:   map[string]*compiled{},
+		sent:       newBudget(),
 		pods:       make(map[types.UID]*podResources, len(b.pods)),
 		peers:      map[netip.Addr]*pb.Resource{},
 		intercept:  map[string]struct{}{},
@@ -383,6 +384,7 @@ type pass struct {
 	report    report
 	sets      map[string]*compiled
 	defaults  map[string]*compiled // by namespace
+	sent      budget               // of the sets that nodes get
 	pods      map[types.UID]*podResources
 	granted   map[string]*bindingReport
 	peers     map[netip.Addr]*pb.Resource
@@ -505,7 +507,7 @@ func (s *pass) effective(b *v1alpha1.DeclassifierBinding, grant v1alpha1.Transfo
 // available.
 func (s *pass) addNamespaces() {
 	byNamespace := map[string][]*policyReport{}
-	alone, together := newBudget(), newBudget()
+	alone := newBudget()
 	for i := range s.report.policies {
 		r := &s.report.policies[i]
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
@@ -537,10 +539,13 @@ func (s *pass) addNamespaces() {
 		// If the set does not compile, its name is empty. The agent then does not register
 		// a pod that has no resource. Without the default, it would register the pod
 		// without guards.
-		set := s.compile(policies, together)
+		set := s.compile(policies, s.sent)
 		s.defaults[namespace] = set
 		if set.err == nil {
 			s.addSet(s.global, set)
+		} else { // Nodes do not get this set, so the pods can use the complete budget.
+			delete(s.sent.entries, namespace)
+			delete(s.sent.bytes, namespace)
 		}
 		for _, r := range policies {
 			switch {
@@ -702,7 +707,6 @@ func (s *pass) addPods() {
 		candidates[types.NamespacedName{Namespace: r.object.Namespace, Name: r.object.Spec.WorkloadSelector.ServiceAccountName}] = name
 	}
 	var unconfined int
-	own := newBudget()
 	for _, p := range s.in.pods {
 		if terminated(p) {
 			continue
@@ -723,7 +727,7 @@ func (s *pass) addPods() {
 			// that a user assigned to a node that does not exist.
 			set = s.defaults[p.Namespace]
 			if s.in.nodes[p.Spec.NodeName] != nil {
-				if c := s.compile(selected, own); !errors.Is(c.err, policy.ErrTooLarge) {
+				if c := s.compile(selected, s.sent); !errors.Is(c.err, policy.ErrTooLarge) {
 					set = c
 				} else {
 					for _, r := range selected {

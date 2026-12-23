@@ -387,6 +387,9 @@ func checkSets(t *testing.T, st *state, want map[string]string) {
 	}
 }
 
+// acceptedForOne is the condition of a policy with one pod that has the default set.
+const acceptedForOne = "True Accepted 1 of the selected pods have all policies of the namespace, because the default set and the sets of its pods together have more than 65536 entries or 4 MiB"
+
 // A pod whose own set does not fit gets all policies of the namespace. A new pod must
 // not take the space of an older one.
 func TestPolicySetsOfNamespace(t *testing.T) {
@@ -401,9 +404,10 @@ func TestPolicySetsOfNamespace(t *testing.T) {
 			}
 		})
 	}
-	// Two of them together have 32902 entries, thus two such sets do not fit.
+	// Each one has 10283 entries, and 6 of them fit: 3 in the default, 2 in the set of the
+	// oldest pods, and 1. Without the default, all sets of the pods would fit.
 	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
-	m.put(t, newDictionary(1, 0), secret, binding, enforcedNode("n", "boot"), largePolicy("p", 9, 32), largePolicy("q", 8, 32), largePolicy("r", 7, 32),
+	m.put(t, newDictionary(1, 0), secret, binding, enforcedNode("n", "boot"), largePolicy("p", 9, 20), largePolicy("q", 8, 20), largePolicy("r", 7, 20),
 		pod("z-first", 6, "n", "p", "q"), pod("y-same", 5, "n", "p", "q"), pod("x-too-large", 4, "n", "q", "r"), pod("w-smaller", 3, "n", "r"),
 		pod("v-no-node", 100, "", "p", "r"), pod("u-unknown-node", 100, "absent", "p", "r"))
 	b := newBuilder(m)
@@ -419,8 +423,7 @@ func TestPolicySetsOfNamespace(t *testing.T) {
 	if other.PolicySet != st.global.resources["namespace/ns"].GetNamespaceDefault().GetPolicySet() || other.Binding != "ns/b" || other.Volumes["token"].GetSecrecy() != 100 {
 		t.Errorf("pod without its own set = %v, want the default set of the namespace, and its own binding and volume labels", other)
 	}
-	const note = "1 of the selected pods have all policies of the namespace, because the policy sets of its pods have more than 65536 entries or 4 MiB"
-	if diff := cmp.Diff(map[string]string{"p": "True Accepted", "q": "True Accepted " + note, "r": "True Accepted " + note}, accepted(st)); diff != "" {
+	if diff := cmp.Diff(map[string]string{"p": "True Accepted", "q": acceptedForOne, "r": acceptedForOne}, accepted(st)); diff != "" {
 		t.Errorf("Accepted (-want +got):\n%s", diff)
 	}
 
@@ -458,7 +461,7 @@ func TestPolicySetBytes(t *testing.T) {
 		return p
 	}
 	m.put(t, enforcedNode("n", "boot"), largePolicy("r", 7, 1), largePolicy("q", 8, 1), wide("p", 9))
-	want := map[string]string{"first": "p", "second": "pq", "third": "pqr", "fourth": "pqr"}
+	want := map[string]string{"first": "p", "second": "pqr", "third": "pqr", "fourth": "pqr"}
 	for i, labels := range []string{"p", "pq", "pr", "qr"} {
 		m.put(t, testPod([]string{"first", "second", "third", "fourth"}[i], "1", func(p *corev1.Pod) {
 			p.CreationTimestamp, p.Labels = metav1.Unix(int64(i), 0), map[string]string{}
@@ -471,11 +474,12 @@ func TestPolicySetBytes(t *testing.T) {
 	}
 	b := newBuilder(m)
 	checkSets(t, build(t, b), want)
-	// 3 for the gateways, the default, and those of the second and the third pod.
-	if got := len(b.compiled); got != 6 {
-		t.Errorf("%d policy sets, want 6: no set after the first one that is too large", got)
+	// 3 for the gateways, the default, and the one of the second pod.
+	if got := len(b.compiled); got != 5 {
+		t.Errorf("%d policy sets, want 5: no set after the first one that is too large", got)
 	}
 
+	// The default is now too large, and must not use the space of the first pod.
 	m.put(t, wide("q", 8), wide("r", 7))
 	st := build(t, newBuilder(m))
 	checkSets(t, st, map[string]string{"first": "p"})
@@ -496,13 +500,23 @@ func TestTooLargePolicies(t *testing.T) {
 	reference := largePolicy("q", 1, 1)
 	reference.Spec.SinkGuards[0].Target = v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Namespace: "a", Name: "s"}}
 	reference.Spec.SinkGuards = append(reference.Spec.SinkGuards, v1alpha1.SinkGuard{Name: "small", Target: v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Namespace: "a", Name: "small"}}})
+	invalid := largePolicy("q", 1, 0)
+	invalid.Spec.SinkGuards[0].Target.CIDRBlocks = []v1alpha1.CIDR{"10.0.0.0/99"}
 	tests := []struct {
 		name   string
 		newest *v1alpha1.FlowLatticePolicy
 		pods   []string // that nodes get
 		want   map[string]string
 	}{
-		{"fits", largePolicy("q", 1, 63), []string{"pod/a", "pod/b"}, map[string]string{"p": "True Accepted", "q": "True Accepted"}},
+		{"fits", largePolicy("q", 1, 63), []string{"pod/a", "pod/b"}, map[string]string{"p": acceptedForOne, "q": acceptedForOne}},
+		{
+			"newest_is_not_valid", invalid,
+			[]string{"pod/a"},
+			map[string]string{
+				"p": "False Invalid a different policy of the namespace is not valid: ns/q/egress: invalid CIDR address: 10.0.0.0/99",
+				"q": "False Invalid ns/q/egress: invalid CIDR address: 10.0.0.0/99",
+			},
+		},
 		{
 			"newest_does_not_fit", largePolicy("q", 1, 64),
 			[]string{"pod/a"},

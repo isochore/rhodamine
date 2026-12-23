@@ -29,8 +29,9 @@ import (
 // Limits for one namespace. Without them, a user who can write policies or Services in
 // one namespace could stop the configuration of all nodes.
 const (
-	// MaxEntries is the limit for the entries of all policies, and also for the sets
-	// that pods need in addition. The rules map of a node has 262,144.
+	// MaxEntries is the limit for the entries of the sets that nodes get, with the
+	// default set, and also for the sets of the gateways. A node permits two times this
+	// number, because it keeps old sets for some time. Its rules map has 262,144.
 	MaxEntries = 1 << 16
 	// MaxServicePorts is the limit for the pairs of an address and a port of all Services.
 	MaxServicePorts = 1 << 16
