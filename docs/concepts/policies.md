@@ -230,7 +230,7 @@ The kernel applies all other guards, and they do not depend on the proxy.
 > [!WARNING]
 > While a flow fails open, the guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect on it. The other guards still apply. Do not use `FailOpenWithAlert` for a guard that protects against an attacker, because the attacker can wait for a failure of the proxy.
 
-A destination fails open only if each guard that needs the proxy there has `FailOpenWithAlert`. A source that needs the proxy always fails closed.
+A destination fails open only if each guard that needs the proxy there has `FailOpenWithAlert`. A source that needs the proxy always fails closed. A destination with the TLS mode `Originate` always fails closed, because the kernel cannot add TLS.
 
 ## Granularity
 

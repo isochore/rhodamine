@@ -578,7 +578,8 @@ func (c *compiler) rule(set *big.Int) uint32 {
 			rule.Tls = append(rule.Tls, it.tls)
 		}
 		redirected = redirected || it.redirect
-		mustClose = mustClose || it.redirect && !it.guard.GetFailOpen()
+		// The kernel cannot add TLS, so it would send the data of an Originate item as plain text.
+		mustClose = mustClose || it.redirect && !it.guard.GetFailOpen() || it.tls == pb.TlsMode_TLS_MODE_ORIGINATE
 		if it.source != nil {
 			source = source.Join(*it.source)
 			rule.Sources = append(rule.Sources, it.name)

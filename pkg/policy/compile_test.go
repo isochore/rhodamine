@@ -169,7 +169,8 @@ func direct(in Input, addr netip.Addr, s space) result {
 			}
 			if l7 || g.Target.TLS != nil || g.Target.Protocol != "" {
 				out.Redirect = true
-				out.FailOpen = out.FailOpen && g.FailureMode == v1alpha1.FailOpenWithAlert
+				originate := g.Target.TLS != nil && g.Target.TLS.Mode == v1alpha1.TLSOriginate
+				out.FailOpen = out.FailOpen && g.FailureMode == v1alpha1.FailOpenWithAlert && !originate
 			}
 		}
 	}
@@ -495,6 +496,33 @@ func TestProtocolAndTLSOfRule(t *testing.T) {
 			rule := lookup(set, netip.MustParseAddr("10.0.0.1"), space{})
 			if rule.Protocol != tt.protocol || !slices.Equal(rule.Tls, tt.tls) {
 				t.Errorf("protocol, tls = %v, %v, want %v, %v", rule.Protocol, rule.Tls, tt.protocol, tt.tls)
+			}
+		})
+	}
+}
+
+// While wire is down, the kernel would send the plain HTTP of the application to the server.
+func TestOriginateFailsClosed(t *testing.T) {
+	open := func(name v1alpha1.ItemName, mode v1alpha1.TLSMode) v1alpha1.SinkGuard {
+		g := guard(name, v1alpha1.Destination{CIDRBlocks: []v1alpha1.CIDR{"10.0.0.1/32"}, TLS: &v1alpha1.TLSOptions{Mode: mode}})
+		g.FailureMode = v1alpha1.FailOpenWithAlert
+		return g
+	}
+	tests := []struct {
+		name     string
+		guards   []v1alpha1.SinkGuard
+		failOpen bool
+	}{
+		{"originate", []v1alpha1.SinkGuard{open("a", v1alpha1.TLSOriginate)}, false},
+		{"intercept", []v1alpha1.SinkGuard{open("a", v1alpha1.TLSIntercept)}, true},
+		{"originate_and_intercept", []v1alpha1.SinkGuard{open("a", v1alpha1.TLSOriginate), open("b", v1alpha1.TLSIntercept)}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			set := mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil, tt.guards...)}, Settings: settings()})
+			rule := lookup(set, netip.MustParseAddr("10.0.0.1"), space{})
+			if !rule.Redirect || rule.FailOpen != tt.failOpen {
+				t.Errorf("redirect, failOpen = %v, %v, want true, %v", rule.Redirect, rule.FailOpen, tt.failOpen)
 			}
 		})
 	}
