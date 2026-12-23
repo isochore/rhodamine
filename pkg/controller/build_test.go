@@ -385,7 +385,7 @@ func TestPodsConfinedCondition(t *testing.T) {
 			next := p.object.DeepCopy()
 			setPolicyConditions(next, p, nil)
 			c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionPodsConfined)
-			_, count, _ := strings.Cut(c.Message, "capability: ")
+			_, count, _ := strings.Cut(c.Message, "stack: ")
 			got[p.object.Name] = fmt.Sprintln(c.Status, c.Reason, count)
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
@@ -406,7 +406,8 @@ func TestPodsConfinedCondition(t *testing.T) {
 	}
 	check(want, 7)
 	m.put(t, testPod("p0", "2", nil))
-	want["app"] = "False PrivilegedPods 5 (p1, p2, p3, p4, p5)\n"
+	m.put(t, testPod("p1", "2", func(p *corev1.Pod) { p.Spec.RuntimeClassName = new("kata") }))
+	want["app"] = "False PrivilegedPods 5 (p1 with the runtime class kata, p2, p3, p4, p5)\n"
 	check(want, 6)
 }
 

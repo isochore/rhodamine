@@ -326,8 +326,8 @@ The columns `Accepted`, `Resolved`, and `Confined` show the three conditions. Th
 | `ResolvedRefs` | True | `ResolvedRefs` | Each Service and each binding exists. |
 | | False | `UnresolvedService` | A Service does not exist or has no address. The source or the guard has no effect for this Service. |
 | | False | `UnresolvedBinding` | A `DeclassifierBinding` does not exist or has no effect. A violation has the result `Deny`. |
-| `PodsConfined` | True | `PodsConfined` | No selected pod has a privilege that can avoid the guards. |
-| | False | `PrivilegedPods` | At least one selected pod has such a privilege. The policy stays in effect for all pods. The message has the number of these pods and the names of the first five. |
+| `PodsConfined` | True | `PodsConfined` | No selected pod has a privilege or a runtime class that can avoid the guards. |
+| | False | `PrivilegedPods` | At least one selected pod has such a property. The policy stays in effect for all pods. The message has the number of these pods and the names of the first five. If the runtime class is the cause, the message also has its name. |
 
 A policy that does not compile fails closed. A new pod that it selects has no network, unless `agent.unregisteredPods` is `Allow`. A pod that runs already keeps the rules that it had before. The validation of the API server normally rejects such a policy before this occurs.
 
@@ -345,10 +345,13 @@ The kernel finds the pod of a packet from its socket. A process with the capabil
 * a `hostPath` volume
 * `privileged: true` in a container
 * a capability in `capabilities.add` of a container that the Pod Security level `baseline` does not permit, for example `NET_ADMIN`, `SYS_ADMIN`, `BPF`, or `ALL`
+* a `runtimeClassName` that is not in the chart value `controller.nodeKernelRuntimeClasses`
 
 Init containers and ephemeral containers also count. `hostNetwork: true` does not count.
 
-Remove the privilege. To reject such pods, use the Pod Security level `baseline` for the namespace:
+The runtime class selects the program that starts the containers. Some of these programs, for example Kata Containers, give the pod its own network stack. The packets of such a pod do not have a socket on the node, so no guard applies to them. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
+
+Remove the privilege, or do not use a sandbox for the pod. The Pod Security level `baseline` rejects pods with one of the other properties, but it does not examine the runtime class. Use it for the namespace:
 
 ```sh
 kubectl label namespace claims-prod pod-security.kubernetes.io/enforce=baseline

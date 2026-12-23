@@ -40,6 +40,10 @@ spiffe:
 
 controller:
   replicas: 2
+  # Runtime classes whose containers use the kernel and the network stack of the node. No
+  # guard applies to a pod in a sandbox such as Kata Containers. The condition
+  # `PodsConfined` of a policy is thus false if it selects a pod with a different class.
+  nodeKernelRuntimeClasses: [nvidia, nvidia-cdi, nvidia-legacy]
   nodeSelector: {}
   tolerations: []
   resources:

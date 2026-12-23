@@ -99,7 +99,7 @@ func setPolicyConditions(next *v1alpha1.FlowLatticePolicy, p policyReport, bindi
 			names += ", ..."
 		}
 		privileged = append(privileged, policy.Finding{Code: "PrivilegedPods", Message: fmt.Sprintf(
-			"selected pods that can avoid the guards, because of privileged, hostPID, hostIPC, a hostPath volume, or an added capability: %d (%s)", n, names)})
+			"selected pods that can avoid the guards, because of privileged, hostPID, hostIPC, a hostPath volume, an added capability, or a sandbox with its own network stack: %d (%s)", n, names)})
 	}
 	set(v1alpha1.ConditionPodsConfined, "PodsConfined", privileged, nil)
 }

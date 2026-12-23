@@ -60,6 +60,10 @@ type Options struct {
 	// ranges that the API server reports.
 	InternalCIDRs []netip.Prefix
 
+	// NodeKernelRuntimeClasses are the runtime classes whose containers use the kernel
+	// and the network stack of the node. No guard applies to the pods of other classes.
+	NodeKernelRuntimeClasses []string
+
 	AgentServiceAccount    string
 	EnforcerServiceAccount string
 	// SPIFFE replaces the ServiceAccount tokens and the CA of the controller.

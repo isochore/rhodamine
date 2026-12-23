@@ -30,7 +30,7 @@ var (
 	})
 	privilegedPods = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "laminar_controller_privileged_pods",
-		Help: "Governed pods with a privilege that can let them avoid the guards.",
+		Help: "Governed pods with a privilege or a runtime class that can let them avoid the guards.",
 	})
 	compileSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "laminar_controller_compile_seconds",

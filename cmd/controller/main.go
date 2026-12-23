@@ -34,7 +34,7 @@ func run(ctx context.Context) error {
 	var (
 		opts                      controller.Options
 		address, socket, logLevel string
-		internal                  string
+		internal, runtimeClasses  string
 		level                     slog.Level
 	)
 	flag.StringVar(&address, "grpc-address", ":9443", "address for the streams of agents and enforcers")
@@ -43,6 +43,7 @@ func run(ctx context.Context) error {
 	flag.StringVar(&opts.TrustDomain, "trust-domain", "cluster.local", "SPIFFE trust domain of the workloads")
 	flag.StringVar(&opts.ClusterDomain, "cluster-domain", "cluster.local", "DNS domain of the cluster")
 	flag.StringVar(&internal, "internal-cidrs", strings.Join(policy.DefaultInternalCIDRs, ","), "address blocks that do not get the default external label; include the ranges of pods and nodes")
+	flag.StringVar(&runtimeClasses, "node-kernel-runtime-classes", "nvidia,nvidia-cdi,nvidia-legacy", "runtime classes whose containers use the kernel and the network stack of the node; the condition PodsConfined is false for a pod with a different class")
 	flag.StringVar(&opts.AgentServiceAccount, "agent-service-account", "agent", "ServiceAccount of the agents")
 	flag.StringVar(&opts.EnforcerServiceAccount, "enforcer-service-account", "enforcer", "ServiceAccount of the enforcers")
 	flag.StringVar(&socket, "spiffe-endpoint-socket", "", "URL of the SPIFFE Workload API, such as unix:///run/spire/agent.sock; if it is set, clients must use an SVID")
@@ -64,6 +65,7 @@ func run(ctx context.Context) error {
 	if opts.Namespace == "" {
 		return errors.New("--namespace or POD_NAMESPACE is necessary")
 	}
+	opts.NodeKernelRuntimeClasses = strings.Split(runtimeClasses, ",")
 	for block := range strings.SplitSeq(internal, ",") {
 		prefix, err := netip.ParsePrefix(strings.TrimSpace(block))
 		if err != nil {

@@ -167,16 +167,26 @@ var baselineCapabilities = []corev1.Capability{
 	"NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT",
 }
 
-// privileged reports whether a pod has a privilege that can let it avoid the guards.
+// sandbox returns the runtime class of a pod if its containers can have their own
+// kernel or network stack. Their packets have no socket on the node, so no guard
+// applies. The names of the other classes are in nodeKernelClasses.
+func sandbox(p *corev1.Pod, nodeKernelClasses []string) string {
+	if class := value(p.Spec.RuntimeClassName, ""); !slices.Contains(nodeKernelClasses, class) {
+		return class
+	}
+	return ""
+}
+
+// privileged reports whether a pod has a property that can let it avoid the guards.
 // A pod in the host network namespace has different rules, so hostNetwork is not such
 // a privilege.
-func privileged(p *corev1.Pod) bool {
+func privileged(p *corev1.Pod, nodeKernelClasses []string) bool {
 	has := func(s *corev1.SecurityContext) bool {
 		return s != nil && (value(s.Privileged, false) || s.Capabilities != nil && slices.ContainsFunc(s.Capabilities.Add, func(c corev1.Capability) bool {
 			return !slices.Contains(baselineCapabilities, c)
 		}))
 	}
-	return p.Spec.HostPID || p.Spec.HostIPC ||
+	return p.Spec.HostPID || p.Spec.HostIPC || sandbox(p, nodeKernelClasses) != "" ||
 		slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.HostPath != nil }) ||
 		slices.ContainsFunc(slices.Concat(p.Spec.InitContainers, p.Spec.Containers), func(c corev1.Container) bool { return has(c.SecurityContext) }) ||
 		slices.ContainsFunc(p.Spec.EphemeralContainers, func(c corev1.EphemeralContainer) bool { return has(c.SecurityContext) })

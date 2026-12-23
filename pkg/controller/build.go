@@ -676,8 +676,12 @@ func (s *pass) addPods() {
 		})
 		if len(selected) > 0 && s.pods[p.UID].privileged {
 			governedPrivileged++
+			name := p.Name
+			if class := sandbox(p, s.b.opts.NodeKernelRuntimeClasses); class != "" {
+				name += " with the runtime class " + class
+			}
 			for _, r := range selected {
-				r.privileged = append(r.privileged, p.Name)
+				r.privileged = append(r.privileged, name)
 			}
 		}
 	}
@@ -749,7 +753,7 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	if in.set != nil {
 		pod.PolicySet = in.set.resource.GetName()
 	}
-	out := &podResources{input: in, addrs: podAddrs(p), privileged: privileged(p)}
+	out := &podResources{input: in, addrs: podAddrs(p), privileged: privileged(p, s.b.opts.NodeKernelRuntimeClasses)}
 	for _, addr := range out.addrs {
 		ip := addr.String()
 		pod.Ips = append(pod.Ips, ip)
