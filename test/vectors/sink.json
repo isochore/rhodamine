@@ -1,0 +1,51 @@
+{
+  "mcp_tools": [
+    {"name": "call", "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"payout\",\"arguments\":{\"name\":\"x\"}}}", "want": ["payout"]},
+    {"name": "escaped_names", "body": "{\"m\\u0065thod\":\"tools\\/call\",\"params\":{\"name\":\"p\\u0061yout\"}}", "want": ["payout"]},
+    {"name": "other_method", "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "want": []},
+    {"name": "result", "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"method\":\"tools/call\"}}", "want": []},
+    {"name": "initialize", "body": "{\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"x\"}}}", "want": []},
+    {"name": "batch", "body": " [{\"method\":\"tools/list\"},{\"method\":\"tools/call\",\"params\":{\"name\":\"a\"}},{\"method\":\"tools/call\",\"params\":{\"name\":\"b\"}}]", "want": ["a", "b"]},
+    {"name": "empty_batch", "body": "[]", "want": []},
+    {"name": "names_in_other_case", "body": "{\"Method\":\"tools/call\",\"PARAMS\":{\"Name\":\"payout\"}}", "want": ["payout"]},
+    {"name": "name_with_long_s", "body": "{\"method\":\"tools/call\",\"param\\u017f\":{\"name\":\"payout\"}}", "want": ["payout"]},
+    {"name": "two_methods", "body": "{\"method\":\"tools/list\",\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null},
+    {"name": "two_methods_in_different_case", "body": "{\"method\":\"tools/list\",\"Method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null},
+    {"name": "two_tool_names", "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"safe\",\"name\":\"payout\"}}", "want": null},
+    {"name": "no_tool_name", "body": "{\"method\":\"tools/call\",\"params\":{}}", "want": null},
+    {"name": "no_params", "body": "{\"method\":\"tools/call\"}", "want": null},
+    {"name": "tool_name_is_a_number", "body": "{\"method\":\"tools/call\",\"params\":{\"name\":1}}", "want": null},
+    {"name": "params_is_an_array", "body": "{\"method\":\"tools/call\",\"params\":[\"payout\"]}", "want": null},
+    {"name": "batch_with_a_bad_message", "body": "[{\"method\":\"tools/list\"},1]", "want": null},
+    {"name": "two_documents", "body": "{\"method\":\"tools/list\"}{\"method\":\"tools/call\"}", "want": null},
+    {"name": "not_json", "body": "name=payout", "want": null},
+    {"name": "string", "body": "\"tools/call\"", "want": null},
+    {"name": "null", "body": "null", "want": null},
+    {"name": "empty", "body": "", "want": null}
+  ],
+  "guard_applies": [
+    {"name": "no_condition", "http_methods": [], "mcp_tools": [], "method": "GET", "tools": [], "want": true},
+    {"name": "method_in_list", "http_methods": ["POST", "PUT"], "mcp_tools": [], "method": "PUT", "tools": [], "want": true},
+    {"name": "method_in_other_case", "http_methods": ["POST"], "mcp_tools": [], "method": "post", "tools": [], "want": true},
+    {"name": "method_not_in_list", "http_methods": ["POST"], "mcp_tools": [], "method": "GET", "tools": [], "want": false},
+    {"name": "tool_in_list", "http_methods": [], "mcp_tools": ["payout"], "method": "POST", "tools": ["list", "payout"], "want": true},
+    {"name": "tool_not_in_list", "http_methods": [], "mcp_tools": ["payout"], "method": "POST", "tools": ["payouts"], "want": false},
+    {"name": "no_tool_call", "http_methods": [], "mcp_tools": ["*"], "method": "POST", "tools": [], "want": false},
+    {"name": "tools_not_known", "http_methods": [], "mcp_tools": ["payout"], "method": "POST", "tools": null, "want": true},
+    {"name": "tools_not_known_and_other_method", "http_methods": ["DELETE"], "mcp_tools": ["payout"], "method": "POST", "tools": null, "want": false},
+    {"name": "glob_all", "http_methods": [], "mcp_tools": ["*"], "method": "POST", "tools": ["x"], "want": true},
+    {"name": "glob_prefix", "http_methods": [], "mcp_tools": ["pay*"], "method": "POST", "tools": ["payout"], "want": true},
+    {"name": "glob_suffix", "http_methods": [], "mcp_tools": ["*_delete"], "method": "POST", "tools": ["db_delete"], "want": true},
+    {"name": "glob_suffix_needs_the_end", "http_methods": [], "mcp_tools": ["*_delete"], "method": "POST", "tools": ["db_delete_all"], "want": false},
+    {"name": "glob_middle", "http_methods": [], "mcp_tools": ["a*b*c"], "method": "POST", "tools": ["a-b-b-c"], "want": true},
+    {"name": "glob_parts_do_not_overlap", "http_methods": [], "mcp_tools": ["ab*ba"], "method": "POST", "tools": ["aba"], "want": false},
+    {"name": "glob_goes_back_after_a_wrong_match", "http_methods": [], "mcp_tools": ["*ab?d"], "method": "POST", "tools": ["abxabcd"], "want": true},
+    {"name": "glob_one_character", "http_methods": [], "mcp_tools": ["pay?ut"], "method": "POST", "tools": ["pay\u00f6ut"], "want": true},
+    {"name": "glob_one_character_is_not_optional", "http_methods": [], "mcp_tools": ["payout?"], "method": "POST", "tools": ["payout"], "want": false},
+    {"name": "glob_has_no_class", "http_methods": [], "mcp_tools": ["pay[o]ut"], "method": "POST", "tools": ["payout"], "want": false}
+  ],
+  "declassifier_uri": [
+    {"namespace": "claims-prod", "name": "validator", "endpoint": "http://validator.claims-prod.svc.cluster.local:8080/", "want": "http://validator.claims-prod.svc.cluster.local:8080/"},
+    {"namespace": "claims-prod", "name": "validator", "endpoint": "", "want": "/apis/laminar.yukiku.me/v1alpha1/namespaces/claims-prod/declassifierbindings/validator"}
+  ]
+}

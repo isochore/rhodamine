@@ -1,10 +1,29 @@
 [package]
 name = "lattice"
+description = "Label algebra, signed envelopes, and guard conditions of Laminar"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+prost-types = { version = "0.14", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc", "raw_value"] }
+sha2 = { version = "0.11", default-features = false }
+
+[build-dependencies]
+prost-build = { version = "0.14", default-features = false }
+protox = "0.10"
+
+[dev-dependencies]
+hex = "0.4"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
 
 [lints]
 workspace = true

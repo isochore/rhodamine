@@ -1,0 +1,105 @@
+{
+  "join": [
+    {
+      "a": {"secrecy": 0, "integrity": 255, "flags": 0, "lineage": 0, "compartments": 0},
+      "b": {"secrecy": 192, "integrity": 128, "flags": 0, "lineage": 3, "compartments": 1},
+      "want": {"secrecy": 192, "integrity": 128, "flags": 0, "lineage": 3, "compartments": 1}
+    },
+    {
+      "a": {"secrecy": 192, "integrity": 128, "flags": 0, "lineage": 3, "compartments": 1},
+      "b": {"secrecy": 64, "integrity": 0, "flags": 0, "lineage": 2147483652, "compartments": 9223372036854775808},
+      "want": {"secrecy": 192, "integrity": 0, "flags": 0, "lineage": 2147483655, "compartments": 9223372036854775809}
+    },
+    {
+      "a": {"secrecy": 255, "integrity": 0, "flags": 65535, "lineage": 4294967295, "compartments": 18446744073709551615},
+      "b": {"secrecy": 0, "integrity": 255, "flags": 0, "lineage": 0, "compartments": 0},
+      "want": {"secrecy": 255, "integrity": 0, "flags": 4, "lineage": 4294967295, "compartments": 18446744073709551615}
+    },
+    {
+      "a": {"secrecy": 1, "integrity": 1, "flags": 258, "lineage": 0, "compartments": 0},
+      "b": {"secrecy": 1, "integrity": 1, "flags": 258, "lineage": 0, "compartments": 0},
+      "want": {"secrecy": 1, "integrity": 1, "flags": 0, "lineage": 0, "compartments": 0}
+    }
+  ],
+  "satisfies": [
+    {
+      "label": {"secrecy": 64, "integrity": 128, "flags": 0, "lineage": 0, "compartments": 5},
+      "guard": {"max_secrecy": 64, "min_integrity": 128, "allowed_compartments": 7},
+      "want": true
+    },
+    {
+      "label": {"secrecy": 65, "integrity": 128, "flags": 0, "lineage": 0, "compartments": 5},
+      "guard": {"max_secrecy": 64, "min_integrity": 128, "allowed_compartments": 7},
+      "want": false
+    },
+    {
+      "label": {"secrecy": 64, "integrity": 127, "flags": 0, "lineage": 0, "compartments": 5},
+      "guard": {"max_secrecy": 64, "min_integrity": 128, "allowed_compartments": 7},
+      "want": false
+    },
+    {
+      "label": {"secrecy": 64, "integrity": 128, "flags": 0, "lineage": 0, "compartments": 9223372036854775808},
+      "guard": {"max_secrecy": 64, "min_integrity": 128, "allowed_compartments": 7},
+      "want": false
+    },
+    {
+      "label": {"secrecy": 255, "integrity": 0, "flags": 65535, "lineage": 4294967295, "compartments": 18446744073709551615},
+      "guard": {"max_secrecy": 255, "min_integrity": 0, "allowed_compartments": 18446744073709551615},
+      "want": true
+    },
+    {
+      "label": {"secrecy": 0, "integrity": 255, "flags": 65535, "lineage": 4294967295, "compartments": 0},
+      "guard": {"max_secrecy": 0, "min_integrity": 255, "allowed_compartments": 0},
+      "want": true
+    }
+  ],
+  "meet": [
+    {
+      "a": {"max_secrecy": 64, "min_integrity": 0, "allowed_compartments": 7},
+      "b": {"max_secrecy": 192, "min_integrity": 128, "allowed_compartments": 12},
+      "want": {"max_secrecy": 64, "min_integrity": 128, "allowed_compartments": 4}
+    }
+  ],
+  "bytes": [
+    {
+      "label": {"secrecy": 192, "integrity": 64, "flags": 516, "lineage": 2147483649, "compartments": 9223372036854775841},
+      "want": "c0400204800000018000000000000021"
+    },
+    {
+      "label": {"secrecy": 0, "integrity": 255, "flags": 0, "lineage": 0, "compartments": 0},
+      "want": "00ff0000000000000000000000000000"
+    }
+  ],
+  "lineage": [
+    {"source": "", "want": 33554440},
+    {"source": "a", "want": 1088},
+    {"source": "b", "want": 1073741832},
+    {"source": "claims-prod/claims-agent-protection/customer-claims-db", "want": 131074}
+  ],
+  "declassify": [
+    {
+      "label": {"secrecy": 192, "integrity": 0, "flags": 260, "lineage": 7, "compartments": 7},
+      "permitted": {"min_secrecy": 64, "max_integrity": 128, "removable": 3},
+      "requested": {"min_secrecy": 0, "max_integrity": 255, "removable": 18446744073709551615},
+      "want": {"secrecy": 64, "integrity": 128, "flags": 6, "lineage": 7, "compartments": 4}
+    },
+    {
+      "label": {"secrecy": 192, "integrity": 0, "flags": 0, "lineage": 7, "compartments": 7},
+      "permitted": {"min_secrecy": 64, "max_integrity": 128, "removable": 3},
+      "requested": {"min_secrecy": 128, "max_integrity": 64, "removable": 5},
+      "want": {"secrecy": 128, "integrity": 64, "flags": 2, "lineage": 7, "compartments": 6}
+    },
+    {
+      "label": {"secrecy": 32, "integrity": 200, "flags": 0, "lineage": 0, "compartments": 0},
+      "permitted": {"min_secrecy": 64, "max_integrity": 128, "removable": 3},
+      "requested": {"min_secrecy": 0, "max_integrity": 255, "removable": 18446744073709551615},
+      "want": {"secrecy": 32, "integrity": 200, "flags": 2, "lineage": 0, "compartments": 0}
+    },
+    {
+      "label": {"secrecy": 192, "integrity": 0, "flags": 0, "lineage": 0, "compartments": 1},
+      "permitted": {"min_secrecy": 255, "max_integrity": 0, "removable": 0},
+      "requested": {"min_secrecy": 0, "max_integrity": 255, "removable": 18446744073709551615},
+      "want": {"secrecy": 192, "integrity": 0, "flags": 2, "lineage": 0, "compartments": 1}
+    }
+  ]
+}

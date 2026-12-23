@@ -1,0 +1,26 @@
+//! Label algebra of RFC section 2, declassification clamp of section 7, signed
+//! envelope of section 5.4, and L7 conditions of guards. The Go package
+//! `pkg/lattice` is the same code, and `test/vectors` keeps the two equal.
+#![no_std]
+#![warn(missing_docs)]
+
+extern crate alloc;
+
+mod envelope;
+mod label;
+mod sink;
+mod verifier;
+
+pub use envelope::{
+    FLOW_HEADER, decode_header, encode_header, http_binding, message_binding, response_binding,
+    sign,
+};
+pub use label::{Guard, Label, OutOfRange, Transform, declassify, lineage};
+pub use sink::{declassifier_uri, guard_applies, mcp_tools};
+pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError};
+
+/// Generated types of `api/proto/v1alpha1`.
+#[allow(missing_docs, clippy::all)]
+pub mod proto {
+    include!(concat!(env!("OUT_DIR"), "/laminar.v1alpha1.rs"));
+}
