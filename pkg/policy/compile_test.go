@@ -127,6 +127,7 @@ func (r *result) addTLS(d v1alpha1.Destination) {
 func direct(in Input, addr netip.Addr, s space) result {
 	out := newResult()
 	matched := false
+	lease := in.Policies[0].Spec.GranularityMode == v1alpha1.ContextLeaseScope
 	external, explicit := lattice.Bottom, false
 	for _, p := range in.Policies {
 		if d := p.Spec.DefaultExternalLabel; d != nil {
@@ -143,7 +144,7 @@ func direct(in Input, addr netip.Addr, s space) result {
 			blocks := src.Match
 			blocks.KubernetesService = nil
 			matched = matched || len(blocks.Ports) == 0 && directMatch(in, blocks, addr, s)
-			if src.Match.TLS != nil || src.Match.Protocol != "" {
+			if lease || src.Match.TLS != nil || src.Match.Protocol != "" {
 				out.Redirect, out.FailOpen = true, false
 			}
 		}
@@ -164,13 +165,13 @@ func direct(in Input, addr netip.Addr, s space) result {
 			}
 			out.Guards[2+mode] = out.Guards[2+mode].Meet(bounds)
 			l7 := len(g.Target.HTTPMethods) > 0 || g.OnViolation.Action == v1alpha1.RedirectToDeclassifier
-			if !l7 {
+			if !l7 && !lease {
 				out.Guards[mode] = out.Guards[mode].Meet(bounds)
 			}
-			if l7 || g.Target.TLS != nil || g.Target.Protocol != "" {
+			if lease || l7 || g.Target.TLS != nil || g.Target.Protocol != "" {
 				out.Redirect = true
 				originate := g.Target.TLS != nil && g.Target.TLS.Mode == v1alpha1.TLSOriginate
-				out.FailOpen = out.FailOpen && g.FailureMode == v1alpha1.FailOpenWithAlert && !originate
+				out.FailOpen = out.FailOpen && g.FailureMode == v1alpha1.FailOpenWithAlert && !originate && (l7 || !lease)
 			}
 		}
 	}
@@ -181,6 +182,9 @@ func direct(in Input, addr netip.Addr, s space) result {
 		}
 		out.Source = out.Source.Join(external)
 		out.Items = append(out.Items, "external")
+		if lease {
+			out.Redirect, out.FailOpen = true, false
+		}
 	}
 	out.finish()
 	return out
@@ -323,7 +327,11 @@ func TestCompileEqualsDirectEvaluation(t *testing.T) {
 			},
 		}
 		for i := range 1 + g.IntN(3) {
-			in.Policies = append(in.Policies, g.policy(i))
+			p := g.policy(i)
+			if seed%2 == 1 {
+				p.Spec.GranularityMode = v1alpha1.ContextLeaseScope
+			}
+			in.Policies = append(in.Policies, p)
 		}
 		set := mustCompile(t, in)
 
@@ -523,6 +531,51 @@ func TestOriginateFailsClosed(t *testing.T) {
 			rule := lookup(set, netip.MustParseAddr("10.0.0.1"), space{})
 			if !rule.Redirect || rule.FailOpen != tt.failOpen {
 				t.Errorf("redirect, failOpen = %v, %v, want true, %v", rule.Redirect, rule.FailOpen, tt.failOpen)
+			}
+		})
+	}
+}
+
+// Only the proxy knows the lease of a flow. The label in the kernel has the labels of all leases.
+func TestLeaseScopeNeedsProxy(t *testing.T) {
+	target := cidrs("10.0.0.1/32")
+	post := target
+	post.HTTPMethods = []v1alpha1.HTTPMethod{"POST"}
+	kafka := target
+	kafka.Protocol = v1alpha1.ProtocolKafka
+	src := []v1alpha1.Source{source("s", target, v1alpha1.LatticeLabel{SecrecyTier: 128})}
+	open := func(name v1alpha1.ItemName, target v1alpha1.Destination) v1alpha1.SinkGuard {
+		g := guard(name, target)
+		g.FailureMode = v1alpha1.FailOpenWithAlert
+		return g
+	}
+	type effect struct{ Redirect, FailOpen, Enforce, OpaqueEnforce bool }
+	tests := []struct {
+		name           string
+		addr           string
+		policy         *v1alpha1.FlowLatticePolicy
+		sandbox, lease effect
+	}{
+		{"source", "10.0.0.1", newPolicy("p", src), effect{}, effect{Redirect: true}},
+		{"guard", "10.0.0.1", newPolicy("p", nil, guard("g", target)), effect{false, false, true, true}, effect{true, false, false, true}},
+		{"open_guard", "10.0.0.1", newPolicy("p", nil, open("g", target)), effect{false, false, true, true}, effect{true, false, false, true}},
+		{"open_protocol_guard", "10.0.0.1", newPolicy("p", nil, open("g", kafka)), effect{true, true, true, true}, effect{true, false, false, true}},
+		{"open_l7_guard", "10.0.0.1", newPolicy("p", nil, open("g", post)), effect{true, true, false, true}, effect{true, true, false, true}},
+		{"open_l7_guard_and_source", "10.0.0.1", newPolicy("p", src, open("g", post)), effect{true, true, false, true}, effect{true, false, false, true}},
+		{"open_l7_guard_and_guard", "10.0.0.1", newPolicy("p", nil, open("a", post), open("b", target)), effect{true, true, true, true}, effect{true, false, false, true}},
+		{"external_label", "203.0.113.7", newPolicy("p", nil), effect{}, effect{Redirect: true}},
+		{"no_item", "10.0.0.2", newPolicy("p", nil, guard("g", target)), effect{}, effect{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for mode, want := range map[v1alpha1.GranularityMode]effect{v1alpha1.SandboxScope: tt.sandbox, v1alpha1.ContextLeaseScope: tt.lease} {
+				tt.policy.Spec.EnforcementMode, tt.policy.Spec.GranularityMode = v1alpha1.Enforce, mode
+				set := mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{tt.policy}, Settings: settings()})
+				rule := lookup(set, netip.MustParseAddr(tt.addr), space{})
+				got := effect{rule.GetRedirect(), rule.GetFailOpen(), rule.GetEnforce() != nil, rule.GetOpaqueEnforce() != nil}
+				if got != want {
+					t.Errorf("%s: rule = %+v, want %+v", mode, got, want)
+				}
 			}
 		})
 	}

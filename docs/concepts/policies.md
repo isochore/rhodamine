@@ -219,6 +219,7 @@ These flows need the proxy:
 * flows to a destination that has a guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`
 * flows to a destination that has a source or a guard with `mcpServers`, `protocol`, or the TLS modes `Originate` and `Intercept`
 * flows to a governed pod, and DNS queries
+* in `ContextLeaseScope`, TCP connections to each destination that has a source, a guard, or the default external label
 
 The kernel applies all other guards, and they do not depend on the proxy.
 
@@ -231,6 +232,8 @@ The kernel applies all other guards, and they do not depend on the proxy.
 > While a flow fails open, the guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect on it. The other guards still apply. Do not use `FailOpenWithAlert` for a guard that protects against an attacker, because the attacker can wait for a failure of the proxy.
 
 A destination fails open only if each guard that needs the proxy there has `FailOpenWithAlert`. A source that needs the proxy always fails closed. A destination with the TLS mode `Originate` always fails closed, because the kernel cannot add TLS.
+
+In `ContextLeaseScope`, a destination fails open only if it has no source and no default external label, and if each of its guards has `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`. The kernel does not know the lease of a flow, so it cannot apply the other guards.
 
 ## Granularity
 

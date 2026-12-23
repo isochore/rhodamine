@@ -561,6 +561,9 @@ func (c *compiler) rule(set *big.Int) uint32 {
 		protocols             uint8
 		mustClose, redirected bool
 		rule                  = &pb.Rule{Index: uint32(len(c.set.Rules) + 1)}
+		// Only the proxy knows the lease of a flow. The kernel compares a guard with the
+		// label of the pod, which has the labels of all leases.
+		lease = c.set.Granularity == pb.Granularity_GRANULARITY_LEASE
 	)
 	meet := func(i int, g lattice.Guard) {
 		if guards[i] != nil {
@@ -577,9 +580,12 @@ func (c *compiler) rule(set *big.Int) uint32 {
 		if it.tls != 0 && !slices.Contains(rule.Tls, it.tls) {
 			rule.Tls = append(rule.Tls, it.tls)
 		}
-		redirected = redirected || it.redirect
+		redirected = redirected || it.redirect || lease
 		// The kernel cannot add TLS, so it would send the data of an Originate item as plain text.
-		mustClose = mustClose || it.redirect && !it.guard.GetFailOpen() || it.tls == pb.TlsMode_TLS_MODE_ORIGINATE
+		// In the lease scope, a flow without the proxy would not have the guards of the other
+		// items, and all leases would get its source label.
+		mustClose = mustClose || it.redirect && !it.guard.GetFailOpen() ||
+			it.tls == pb.TlsMode_TLS_MODE_ORIGINATE || lease && !it.proxied
 		if it.source != nil {
 			source = source.Join(*it.source)
 			rule.Sources = append(rule.Sources, it.name)
@@ -590,7 +596,7 @@ func (c *compiler) rule(set *big.Int) uint32 {
 		if it.guard.Audit {
 			mode = 1
 		}
-		if !it.proxied {
+		if !it.proxied && !lease {
 			meet(mode, it.bounds)
 		}
 		meet(2+mode, it.bounds)
