@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "laminar-sdk"
+version = "0.4.0b1"
+description = "Carries the Laminar lease of an inbound request to outbound requests"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+httpx = ["httpx>=0.27"]
+requests = ["requests>=2.32"]
+
+[project.urls]
+Repository = "https://github.com/isoyuki/laminar"
+
+[dependency-groups]
+dev = ["mypy>=1.18", "pytest>=8.4", "ruff>=0.14", "types-requests>=2.32"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "S", "UP"]
+per-file-ignores = { "tests/**" = ["S101"] }

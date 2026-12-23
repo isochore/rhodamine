@@ -1,0 +1,275 @@
+//! Decision logic of the filter. It has no dependency on Envoy.
+
+use std::{collections::BTreeMap, fmt};
+
+use lattice::{
+    Guard, Label, ReplayId, Verifier, VerifyError,
+    proto::{
+        ConfigDelta, DeclassifierBinding, SinkGuard, resource::Kind,
+        sink_guard::Action::RedirectToDeclassifier,
+    },
+};
+use prost::{DecodeError, Message};
+use serde::Deserialize;
+
+/// Plugin configuration, in JSON.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Envoy cluster of the bundle endpoint of the enforcer.
+    pub cluster: String,
+    /// Source of the traffic.
+    #[serde(default)]
+    pub mode: Mode,
+    /// Names of the sink guards, `<namespace>/<policy>/<guard>`.
+    #[serde(default)]
+    pub sinks: Vec<String>,
+    /// Label for the modes `optional` and `ingress`.
+    #[serde(default)]
+    pub external_label: Tiers,
+}
+
+/// Source of the traffic of a listener.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Traffic from governed pods. A request without an envelope is denied,
+    /// because a pod can send its own TLS, to which no proxy adds an envelope.
+    #[default]
+    Internal,
+    /// Traffic from governed and other pods. A request without an envelope gets
+    /// the external label.
+    Optional,
+    /// Traffic from outside the cluster. Each request gets the external label,
+    /// and the filter ignores envelopes.
+    Ingress,
+}
+
+/// Tiers of the external label. The default is public and untrusted.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tiers {
+    /// Secrecy tier.
+    #[serde(default)]
+    pub secrecy_tier: u8,
+    /// Integrity tier.
+    #[serde(default)]
+    pub integrity_tier: u8,
+}
+
+/// The parts of a request that an envelope is bound to.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// `:method`
+    pub method: &'a [u8],
+    /// `:authority`
+    pub authority: &'a [u8],
+    /// `:path`
+    pub path: &'a [u8],
+    /// Value of `x-laminar-flow-bin`.
+    pub envelope: Option<&'a [u8]>,
+}
+
+/// The reason why a request has no label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubjectError {
+    /// The request has no envelope, and the mode is `internal`.
+    Missing,
+    /// The envelope is not valid.
+    Rejected(VerifyError),
+}
+
+impl SubjectError {
+    /// Returns the name of the reason for metrics.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Rejected(e) => e.as_str(),
+        }
+    }
+}
+
+impl fmt::Display for SubjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("the request has no envelope"),
+            Self::Rejected(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<VerifyError> for SubjectError {
+    fn from(e: VerifyError) -> Self {
+        Self::Rejected(e)
+    }
+}
+
+/// A response that the filter sends in place of the request.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Denial {
+    /// HTTP status.
+    pub status: u32,
+    /// Text for the body and the log.
+    pub reason: String,
+    /// Value of `x-laminar-declassifier-uri`.
+    pub declassifier: Option<String>,
+}
+
+impl Denial {
+    fn forbidden(reason: String) -> Self {
+        Self {
+            status: 403,
+            reason,
+            declassifier: None,
+        }
+    }
+}
+
+/// The result of the guards for one request.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// Absent if the request can continue.
+    pub denial: Option<Denial>,
+    /// Names of the violated guards in audit mode.
+    pub audit: Vec<String>,
+}
+
+/// The configuration of one bundle.
+#[derive(Default)]
+pub struct Gateway {
+    verifier: Verifier,
+    guards: BTreeMap<String, Vec<(SinkGuard, Guard)>>,
+    bindings: BTreeMap<String, DeclassifierBinding>,
+}
+
+impl Gateway {
+    /// Reads a bundle. The second result lists the resources that are not valid.
+    /// They have no effect, so a request that needs one of them is denied.
+    pub fn new(bundle: &[u8]) -> Result<(Self, Vec<String>), DecodeError> {
+        let mut gateway = Self::default();
+        let mut problems = Vec::new();
+        for resource in ConfigDelta::decode(bundle)?.upserts {
+            let result = match resource.kind {
+                Some(Kind::Dictionary(d)) => gateway.verifier.set_dictionary(&d),
+                Some(Kind::PublicKey(k)) => gateway.verifier.set_key(&k),
+                Some(Kind::Binding(b)) => {
+                    let name = format!("{}/{}", b.namespace, b.name);
+                    gateway.bindings.insert(name, b);
+                    Ok(())
+                }
+                Some(Kind::PolicySet(set)) => {
+                    for guard in set.rules.into_iter().flat_map(|r| r.sink_guards) {
+                        gateway.add_guard(guard, &mut problems);
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = result {
+                problems.push(format!("{}: {e}", resource.name));
+            }
+        }
+        Ok((gateway, problems))
+    }
+
+    /// Keeps each variant of a guard. While a policy changes, the policy sets of
+    /// different pods can have different versions, and a subject must satisfy all.
+    fn add_guard(&mut self, guard: SinkGuard, problems: &mut Vec<String>) {
+        match Guard::try_from(guard.bounds.as_ref()) {
+            Err(e) => problems.push(format!("{}: {e}", guard.name)),
+            Ok(bounds) => {
+                let variants = self.guards.entry(guard.name.clone()).or_default();
+                if !variants.iter().any(|(g, _)| *g == guard) {
+                    variants.push((guard, bounds));
+                }
+            }
+        }
+    }
+
+    /// Returns the label of a request. `record` gets the ID of a live
+    /// envelope and must reject the second use.
+    pub fn subject(
+        &self,
+        config: &Config,
+        request: Request<'_>,
+        now_ms: i64,
+        record: impl FnOnce(ReplayId) -> Result<(), VerifyError>,
+    ) -> Result<Label, SubjectError> {
+        let value = match (config.mode, request.envelope) {
+            (Mode::Internal, None) => return Err(SubjectError::Missing),
+            (Mode::Internal | Mode::Optional, Some(value)) => value,
+            (Mode::Optional, None) | (Mode::Ingress, _) => {
+                return Ok(Label {
+                    secrecy: config.external_label.secrecy_tier,
+                    integrity: config.external_label.integrity_tier,
+                    ..Label::BOTTOM
+                });
+            }
+        };
+        let envelope = lattice::decode_header(value)?;
+        let text = |b| str::from_utf8(b).map_err(|_| VerifyError::Binding);
+        let binding = lattice::http_binding(
+            text(request.method)?,
+            text(request.authority)?,
+            text(request.path)?,
+        );
+        Ok(self.verifier.verify(&envelope, &binding, now_ms, record)?)
+    }
+
+    /// Reports whether the guards of the plugin need the MCP tools of a request.
+    #[must_use]
+    pub fn needs_body(&self, config: &Config) -> bool {
+        config
+            .sinks
+            .iter()
+            .filter_map(|name| self.guards.get(name))
+            .flatten()
+            .any(|(guard, _)| !guard.mcp_tools.is_empty())
+    }
+
+    /// Applies the guards of the plugin. `tools` is `None` if the filter cannot
+    /// know which MCP tools the request calls.
+    #[must_use]
+    pub fn check(
+        &self,
+        config: &Config,
+        label: Label,
+        method: &[u8],
+        tools: Option<&[String]>,
+    ) -> Outcome {
+        let method = String::from_utf8_lossy(method);
+        let mut outcome = Outcome::default();
+        for name in &config.sinks {
+            let Some(guards) = self.guards.get(name) else {
+                let reason = format!("sink guard {name:?} does not exist");
+                outcome.denial = Some(Denial::forbidden(reason));
+                return outcome;
+            };
+            for (guard, bounds) in guards {
+                if label.satisfies(*bounds) || !lattice::guard_applies(guard, &method, tools) {
+                    continue;
+                }
+                if guard.audit {
+                    outcome.audit.push(name.clone());
+                    continue;
+                }
+                // A guard that denies has priority over one that permits declassification.
+                match self.bindings.get(&guard.binding) {
+                    Some(binding) if guard.action() == RedirectToDeclassifier => {
+                        outcome.denial.get_or_insert_with(|| Denial {
+                            status: 428,
+                            reason: format!("sink guard {name} needs declassification"),
+                            declassifier: Some(lattice::declassifier_uri(binding)),
+                        });
+                    }
+                    _ => {
+                        let reason = format!("the label violates sink guard {name}");
+                        outcome.denial = Some(Denial::forbidden(reason));
+                    }
+                }
+            }
+        }
+        outcome
+    }
+}
