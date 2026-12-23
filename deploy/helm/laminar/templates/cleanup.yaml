@@ -1,10 +1,15 @@
 {{- $id := list . "cleanup" }}
+# These permissions are equal to root on each node, so they exist only during the removal.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
   labels: {{- include "laminar.labels" $id | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -12,6 +17,10 @@ metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
   labels: {{- include "laminar.labels" $id | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 rules:
   - apiGroups: [apps]
     resources: [daemonsets]
@@ -27,6 +36,10 @@ metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
   labels: {{- include "laminar.labels" $id | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
