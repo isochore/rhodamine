@@ -27,7 +27,11 @@ provision:
         clang llvm lld libbpf-dev linux-tools-common linux-tools-generic \
         linux-headers-generic qemu-system-arm qemu-system-x86 qemu-utils zstd \
         build-essential pkg-config golang-go rustup python3-venv iperf3
-      usermod -aG docker "{{.User}}"
+      # The SSH session of Lima starts before this script and does not get a new group.
+      mkdir -p /etc/systemd/system/docker.socket.d
+      printf '[Socket]\nSocketUser=%s\n' "{{.User}}" > /etc/systemd/system/docker.socket.d/user.conf
+      systemctl daemon-reload
+      systemctl restart docker.socket docker.service
       printf 'fs.inotify.max_user_watches=524288\nfs.inotify.max_user_instances=1024\n' > /etc/sysctl.d/99-laminar.conf
       sysctl --system
   - mode: user
