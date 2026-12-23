@@ -1,0 +1,45 @@
+# Linux VM for the Laminar datapath, kernel matrix, and kind tests on macOS.
+minimumLimaVersion: 2.0.0
+base: template:_images/ubuntu-24.04
+vmType: vz
+nestedVirtualization: true
+cpus: 8
+memory: 12GiB
+disk: 50GiB
+mounts:
+  - location: "{{.Param.repo}}"
+    writable: true
+param:
+  repo: "~/laminar"
+containerd:
+  system: false
+  user: false
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -euxo pipefail
+      command -v docker >/dev/null && exit 0
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y --no-install-recommends \
+        docker.io docker-buildx make git jq curl unzip ca-certificates \
+        clang llvm lld libbpf-dev linux-tools-common linux-tools-generic \
+        linux-headers-generic qemu-system-arm qemu-system-x86 qemu-utils zstd \
+        build-essential pkg-config golang-go rustup python3-venv iperf3
+      usermod -aG docker "{{.User}}"
+      printf 'fs.inotify.max_user_watches=524288\nfs.inotify.max_user_instances=1024\n' > /etc/sysctl.d/99-laminar.conf
+      sysctl --system
+  - mode: user
+    script: |
+      #!/bin/bash
+      set -eux
+      rustup toolchain list | grep -q stable || rustup default stable
+      rustup target add wasm32-wasip1
+      go env -w GOTOOLCHAIN=auto
+probes:
+  - description: docker is ready
+    script: |
+      #!/bin/bash
+      timeout 300 bash -c 'until docker info >/dev/null 2>&1 || sudo docker info >/dev/null 2>&1; do sleep 2; done'
+    hint: See /var/log/cloud-init-output.log in the guest.

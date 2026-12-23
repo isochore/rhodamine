@@ -1,0 +1,8 @@
+version: v2
+plugins:
+  - local: [go, tool, protoc-gen-go]
+    out: api/proto/v1alpha1
+    opt: paths=source_relative
+  - local: [go, tool, protoc-gen-go-grpc]
+    out: api/proto/v1alpha1
+    opt: paths=source_relative

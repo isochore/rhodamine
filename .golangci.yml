@@ -1,0 +1,13 @@
+version: "2"
+linters:
+  enable: [errorlint, gocritic, gosec, misspell, nolintlint, revive, unconvert, unparam, usestdlibvars]
+  settings:
+    gosec:
+      excludes: [G115, G304]
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters: [gosec, unparam]
+formatters:
+  enable: [gofumpt, goimports]

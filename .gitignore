@@ -1,0 +1,10 @@
+/bin/
+/target/
+/_output/
+*.test
+*.out
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.DS_Store

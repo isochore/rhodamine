@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package laminar.v1alpha1;
+
+option go_package = "github.com/isoyuki/laminar/api/proto/v1alpha1;laminarv1alpha1";
+
+// Label is a lattice element in configuration and event messages. Envelopes and
+// tunnel frames use the 16-byte big-endian form from RFC section 2.3.
+message Label {
+  uint32 secrecy = 1;
+  uint32 integrity = 2;
+  uint32 flags = 3;
+  fixed32 lineage = 4;
+  fixed64 compartments = 5;
+}
+
+enum Usage {
+  USAGE_LIVE = 0;
+  USAGE_RESPONSE = 1;
+  USAGE_STORED = 2;
+}
+
+// FlowEnvelope carries a label across a component that is not a wire proxy.
+// The signature covers the byte string in RFC section 5.4, not this encoding.
+message FlowEnvelope {
+  uint32 version = 1; // 1
+  Usage usage = 2;
+  uint32 key_epoch = 3;
+  bytes label = 4; // 16 bytes
+  int64 issued_at_unix_ms = 5;
+  bytes nonce = 6; // 16 bytes
+  bytes binding_sha256 = 7;
+  string source_workload_id = 8; // spiffe://<trust domain>/ns/<namespace>/sa/<name>
+  string attesting_node_id = 9;
+  bytes signature = 10; // Ed25519, 64 bytes
+}
+
+// TunnelHello is the payload of the first frame in each direction of a tunnel.
+message TunnelHello {
+  string source_workload_id = 1;
+  bytes label = 2; // 16 bytes
+}
