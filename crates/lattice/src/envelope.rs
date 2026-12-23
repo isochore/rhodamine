@@ -72,7 +72,11 @@ pub(crate) fn signed_bytes(e: &FlowEnvelope) -> Result<Vec<u8>, VerifyError> {
     let (Ok(workload_len), Ok(node_len)) = (workload_len, node_len) else {
         return Err(VerifyError::Malformed);
     };
+    // Only these characters are safe in headers and logs.
+    let graphic = |id: &str| id.bytes().all(|b| b.is_ascii_graphic());
     if e.version != VERSION
+        || !graphic(&e.source_workload_id)
+        || !graphic(&e.attesting_node_id)
         || e.label.len() != 16
         || e.nonce.len() != 16
         || e.binding_sha256.len() != 32

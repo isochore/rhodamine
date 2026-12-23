@@ -1,0 +1,58 @@
+package enforcer
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"testing"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+)
+
+func TestSinkVectors(t *testing.T) {
+	var v struct {
+		MCPTools []struct {
+			Name, Body string
+			Want       *[]string
+		} `json:"mcp_tools"`
+		GuardApplies []struct {
+			Name        string
+			HTTPMethods []string `json:"http_methods"`
+			MCPTools    []string `json:"mcp_tools"`
+			Method      string
+			Tools       *[]string
+			Want        bool
+		} `json:"guard_applies"`
+		DeclassifierURI []struct{ Namespace, Name, Endpoint, Want string } `json:"declassifier_uri"`
+	}
+	b, err := os.ReadFile("../../test/vectors/sink.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	optional := func(tools *[]string) ([]string, bool) {
+		if tools == nil {
+			return nil, false
+		}
+		return *tools, true
+	}
+	for _, c := range v.MCPTools {
+		want, wantKnown := optional(c.Want)
+		if got, known := mcpTools([]byte(c.Body)); known != wantKnown || !slices.Equal(got, want) {
+			t.Errorf("%s: mcpTools(%s) = %q, %v, want %q, %v", c.Name, c.Body, got, known, want, wantKnown)
+		}
+	}
+	for _, c := range v.GuardApplies {
+		tools, known := optional(c.Tools)
+		if got := guardApplies(&pb.SinkGuard{HttpMethods: c.HTTPMethods, McpTools: c.MCPTools}, c.Method, tools, known); got != c.Want {
+			t.Errorf("%s: guardApplies() = %v, want %v", c.Name, got, c.Want)
+		}
+	}
+	for _, c := range v.DeclassifierURI {
+		if got := declassifierURI(&pb.DeclassifierBinding{Namespace: c.Namespace, Name: c.Name, Endpoint: c.Endpoint}); got != c.Want {
+			t.Errorf("declassifierURI() = %q, want %q", got, c.Want)
+		}
+	}
+}

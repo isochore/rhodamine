@@ -69,6 +69,8 @@ func signedBytes(e *pb.FlowEnvelope) ([]byte, error) {
 		return nil, fmt.Errorf("envelope field has a wrong length: label %d, nonce %d, binding %d", len(e.Label), len(e.Nonce), len(e.BindingSha256))
 	case len(e.SourceWorkloadId) > math.MaxUint16 || len(e.AttestingNodeId) > math.MaxUint16:
 		return nil, fmt.Errorf("envelope identifier is too long: workload %d, node %d", len(e.SourceWorkloadId), len(e.AttestingNodeId))
+	case strings.ContainsFunc(e.SourceWorkloadId+e.AttestingNodeId, notGraphic):
+		return nil, fmt.Errorf("envelope identifier has a character that is not permitted: workload %q, node %q", e.SourceWorkloadId, e.AttestingNodeId)
 	}
 	b := make([]byte, 0, 128+len(e.SourceWorkloadId)+len(e.AttestingNodeId))
 	b = append(b, signatureDomain...)
@@ -84,6 +86,9 @@ func signedBytes(e *pb.FlowEnvelope) ([]byte, error) {
 	}
 	return b, nil
 }
+
+// notGraphic keeps line breaks out of headers and logs.
+func notGraphic(r rune) bool { return r <= ' ' || r > '~' }
 
 // EncodeHeader returns the value of FlowHeader for e.
 func EncodeHeader(e *pb.FlowEnvelope) (string, error) {

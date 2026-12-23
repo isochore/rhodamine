@@ -287,6 +287,8 @@ func envelopes() any {
 		{"short_nonce", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Nonce = nil }), t0, lattice.ErrMalformed)}},
 		{"long_binding", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.BindingSha256 = make([]byte, 33) }), t0, lattice.ErrMalformed)}},
 		{"smallest_time", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.IssuedAtUnixMs = -1 << 63 }, nil), t0, lattice.ErrClock)}},
+		{"line_break_in_workload", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.SourceWorkloadId += "\r\nx: y" }), t0, lattice.ErrMalformed)}},
+		{"space_in_node", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.AttestingNodeId = "node-a " }), t0, lattice.ErrMalformed)}},
 		{"not_base64", 8, []step{reject("*"+good[1:], t0, lattice.ErrMalformed)}},
 		{"two_values", 8, []step{reject(good+","+good, t0, lattice.ErrMalformed)}},
 		{"not_protobuf", 8, []step{reject("////", t0, lattice.ErrMalformed)}},
