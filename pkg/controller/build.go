@@ -54,16 +54,15 @@ type compiled struct {
 	bindings  []string
 	intercept bool
 	lease     bool
+	findings  []policy.Finding // only for a set of one policy
 	err       error
 }
 
 // report has the results that the status of the objects shows.
 type report struct {
-	policies   []policyReport
-	bindings   []bindingReport
-	dictionary *v1alpha1.CompartmentDictionary
-	stored     *dictionaryReport // nil = the leader did not store the change yet
-	services   map[types.NamespacedName]policy.Service
+	policies []policyReport
+	bindings []bindingReport
+	stored   *dictionaryReport // nil = the leader did not store the change yet
 }
 
 type dictionaryReport struct {
@@ -77,7 +76,22 @@ type policyReport struct {
 	selector   labels.Selector
 	selected   int32
 	privileged []string // names of selected pods, with the oldest first
+	findings   []policy.Finding
 	err        error
+}
+
+// faults returns the reasons to not accept the policy.
+func (r *policyReport) faults() []policy.Finding {
+	var out []policy.Finding
+	if r.err != nil {
+		out = append(out, policy.Finding{Code: "Invalid", Message: r.err.Error()})
+	}
+	for _, f := range r.findings {
+		if f.Code == policy.InvalidSelector || f.Code == policy.UnknownCompartment {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 type bindingReport struct {
@@ -182,7 +196,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		in:         o,
 		dictionary: dictionary,
 		record:     own.dictionary,
-		report:     report{dictionary: dictionary, stored: stored},
+		report:     report{stored: stored},
 		secrets:    secretLabels(secrets, dictionary, faults),
 		claims:     claims,
 		resolved:   b.resolve(o),
@@ -231,6 +245,13 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	b.pods, b.secrets, b.claims = p.pods, p.secrets, p.claims
 	b.logFaults(faults)
 	policySets.Set(float64(len(p.sets)))
+	rejected := 0
+	for i := range next.report.policies {
+		if len(next.report.policies[i].faults()) > 0 {
+			rejected++
+		}
+	}
+	rejectedPolicies.Set(float64(rejected))
 	return next, nil
 }
 
@@ -383,7 +404,6 @@ func (s *pass) addCommon(now time.Time) {
 			}
 		}
 	}
-	s.report.services = s.resolved
 	for _, p := range s.in.policies {
 		selector, err := metav1.LabelSelectorAsSelector(&p.Spec.WorkloadSelector)
 		if err != nil {
@@ -476,9 +496,11 @@ func (s *pass) addNamespaces() {
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
 		// A gateway has one set for each policy, so that an invalid policy does not remove
 		// the guards of the others.
-		if set := s.compile([]*policyReport{r}); set.err == nil {
+		set := s.compile([]*policyReport{r})
+		if set.err == nil {
 			s.gateway[set.resource.Name] = set.resource
 		}
+		r.findings = set.findings
 	}
 	initial := map[string]lattice.Label{}
 	join := func(namespace string, l lattice.Label) {
@@ -582,6 +604,9 @@ func compileSet(in policy.Input) *compiled {
 	defer observe(compileSeconds, time.Now())
 	mode, _ := policy.Granularity(in.Policies)
 	c := &compiled{lease: mode == pb.Granularity_GRANULARITY_LEASE}
+	if len(in.Policies) == 1 {
+		c.findings = policy.Lint(in)
+	}
 	set, err := policy.Compile(in)
 	if err != nil {
 		slog.Error("a policy is not valid, so nodes do not register its pods", "error", err)

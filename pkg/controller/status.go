@@ -23,9 +23,8 @@ const (
 // statusReconciler writes the status of all policies, bindings, and dictionaries
 // from the newest state. Only the leader runs it.
 type statusReconciler struct {
-	client   client.Client
-	store    *store
-	settings policy.Settings
+	client client.Client
+	store  *store
 }
 
 func (r *statusReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
@@ -56,26 +55,17 @@ func (r *statusReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	for _, p := range st.report.policies {
 		next := p.object.DeepCopy()
 		next.Status.SelectedPods = p.selected
-		r.setPolicyConditions(next, p, st.report, bindings)
+		setPolicyConditions(next, p, bindings)
 		errs = append(errs, r.write(ctx, p.object, next))
 	}
 	return ctrl.Result{}, errors.Join(errs...)
 }
 
-func (r *statusReconciler) setPolicyConditions(next *v1alpha1.FlowLatticePolicy, p policyReport, all report, bindings map[string]*bindingReport) {
-	var faults, unresolved, warnings []policy.Finding
-	if p.err != nil {
-		faults = append(faults, policy.Finding{Code: "Invalid", Message: p.err.Error()})
-	}
-	for _, f := range policy.Lint(policy.Input{
-		Policies:   []*v1alpha1.FlowLatticePolicy{p.object},
-		Dictionary: all.dictionary,
-		Services:   all.services,
-		Settings:   r.settings,
-	}) {
+func setPolicyConditions(next *v1alpha1.FlowLatticePolicy, p policyReport, bindings map[string]*bindingReport) {
+	var unresolved, warnings []policy.Finding
+	for _, f := range p.findings {
 		switch f.Code {
-		case policy.InvalidSelector, policy.UnknownCompartment:
-			faults = append(faults, f)
+		case policy.InvalidSelector, policy.UnknownCompartment: // see faults
 		case policy.UnresolvedService:
 			unresolved = append(unresolved, f)
 		default:
@@ -100,7 +90,7 @@ func (r *statusReconciler) setPolicyConditions(next *v1alpha1.FlowLatticePolicy,
 		}
 		setCondition(&next.Status.Conditions, next.Generation, condition, ok, reason, message(notes))
 	}
-	set(v1alpha1.ConditionAccepted, "Accepted", faults, warnings)
+	set(v1alpha1.ConditionAccepted, "Accepted", p.faults(), warnings)
 	set(v1alpha1.ConditionResolvedRefs, "ResolvedRefs", unresolved, nil)
 	var privileged []policy.Finding
 	if n := len(p.privileged); n > 0 {

@@ -24,6 +24,10 @@ var (
 		Name: "laminar_controller_policy_sets",
 		Help: "Compiled policy sets.",
 	})
+	rejectedPolicies = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "laminar_controller_rejected_policies",
+		Help: "Policies with the condition Accepted = False.",
+	})
 	privilegedPods = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "laminar_controller_privileged_pods",
 		Help: "Governed pods with a privilege that can let them avoid the guards.",
@@ -41,7 +45,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(streams, authenticationFailures, sentResources, policySets, privilegedPods, compileSeconds, buildSeconds)
+	metrics.Registry.MustRegister(streams, authenticationFailures, sentResources, policySets, rejectedPolicies, privilegedPods, compileSeconds, buildSeconds)
 }
 
 func observe(h prometheus.Histogram, start time.Time) { h.Observe(time.Since(start).Seconds()) }

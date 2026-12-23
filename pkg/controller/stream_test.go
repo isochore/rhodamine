@@ -380,12 +380,15 @@ func TestKeys(t *testing.T) {
 		}
 		return condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionFalse, "NodeDeleted")
 	})
-	for i := range flowNode.Status.Keys {
-		flowNode.Status.Keys[i].NotAfter = metav1.NewTime(time.Now().Add(-time.Second))
-	}
-	if err := cluster.client.Status().Update(ctx, flowNode); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, func() error { // the end of the stream can change the object at the same time
+		if err := get(ctx, flowNode); err != nil {
+			return err
+		}
+		for i := range flowNode.Status.Keys {
+			flowNode.Status.Keys[i].NotAfter = metav1.NewTime(time.Now().Add(-time.Second))
+		}
+		return cluster.client.Status().Update(ctx, flowNode)
+	})
 	eventually(t, func() error {
 		if err := get(ctx, flowNode); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("reading the FlowNode after its last key ended: %w, want NotFound", err)

@@ -335,6 +335,8 @@ The error has no effect on a pod that only valid policies select while the contr
 
 If a condition has more than one fault, the reason is that of the first one, and the message has all faults.
 
+The metric `laminar_controller_rejected_policies` is the number of policies in all namespaces whose condition `Accepted` is false. Make an alert for a value above 0, because new pods can be without a network. Each replica of the controller has the same value, so use the maximum and not the sum.
+
 ### Pods with privileges
 
 The kernel finds the pod of a packet from its socket. A process with the capability `NET_ADMIN` can send packets without such a socket, and no guard applies to them. Other privileges can also let a process avoid the guards. The condition `PodsConfined` is false if a selected pod that is on a node has one of these properties:

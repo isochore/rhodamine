@@ -146,7 +146,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (manager.Manager, 
 			store:   states,
 			built:   built,
 		}),
-		addStatusController(mgr, &statusReconciler{client: mgr.GetClient(), store: states, settings: settings}, built),
+		addStatusController(mgr, &statusReconciler{client: mgr.GetClient(), store: states}, built),
 		addSecretController(mgr, &secretReconciler{client: mgr.GetClient(), live: live, opts: opts}),
 		addNodeController(mgr, &nodeReconciler{nodes}),
 		mgr.Add(&server{

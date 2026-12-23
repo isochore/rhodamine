@@ -298,7 +298,7 @@ func TestGatewayWithInvalidPolicy(t *testing.T) {
 	got := map[string]string{}
 	for _, p := range st.report.policies {
 		next := p.object.DeepCopy()
-		new(statusReconciler).setPolicyConditions(next, p, st.report, nil)
+		setPolicyConditions(next, p, nil)
 		c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionAccepted)
 		message, _, _ := strings.Cut(c.Message, "\n")
 		got[p.object.Name] = c.Reason + ": " + message
@@ -383,7 +383,7 @@ func TestPodsConfinedCondition(t *testing.T) {
 		got := map[string]string{}
 		for _, p := range st.report.policies {
 			next := p.object.DeepCopy()
-			new(statusReconciler).setPolicyConditions(next, p, st.report, nil)
+			setPolicyConditions(next, p, nil)
 			c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionPodsConfined)
 			_, count, _ := strings.Cut(c.Message, "capability: ")
 			got[p.object.Name] = fmt.Sprintln(c.Status, c.Reason, count)
@@ -404,6 +404,53 @@ func TestPodsConfinedCondition(t *testing.T) {
 	m.put(t, testPod("p0", "2", nil))
 	want["app"] = "False PrivilegedPods 5 (p1, p2, p3, p4, p5)\n"
 	check(want, 6)
+}
+
+// The metric and the condition must agree, also if a build uses earlier results.
+func TestRejectedPolicies(t *testing.T) {
+	m := newMemoryCache(t)
+	invalid := func(p *v1alpha1.FlowLatticePolicy) { p.Spec.SinkGuards[0].Target.CIDRBlocks[0] = "10.0.0.0/99" }
+	second := func(p *v1alpha1.FlowLatticePolicy) { p.Generation = 2 }
+	m.put(t, egressPolicy("ns", "good", "app", nil), egressPolicy("ns", "invalid", "other", invalid),
+		egressPolicy("selector", "p", "not valid", nil),
+		egressPolicy("compartment", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+			p.Spec.SinkGuards[0].Bounds.AllowedCompartments = []v1alpha1.CompartmentName{"PII"}
+		}),
+		egressPolicy("accepted", "warning", "app", func(p *v1alpha1.FlowLatticePolicy) {
+			p.Spec.SinkGuards[0].Target.ExcludeCIDRs = []v1alpha1.CIDR{"0.0.0.0/0"}
+		}),
+		egressPolicy("accepted", "unresolved", "app", func(p *v1alpha1.FlowLatticePolicy) {
+			p.Spec.SinkGuards[0].Target.KubernetesService = &v1alpha1.ServiceReference{Name: "absent"}
+			p.Spec.SinkGuards[0].OnViolation = v1alpha1.ViolationResponse{Action: v1alpha1.RedirectToDeclassifier, DeclassifierBindingRef: "absent"}
+		}))
+	b := newBuilder(m)
+	check := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, p := range build(t, b).report.policies {
+			next := p.object.DeepCopy()
+			setPolicyConditions(next, p, nil)
+			if c := meta.FindStatusCondition(next.Status.Conditions, v1alpha1.ConditionAccepted); c.Status == metav1.ConditionFalse {
+				got = append(got, next.Namespace+"/"+next.Name+" "+c.Reason)
+			}
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("policies that are not accepted (-want +got):\n%s", diff)
+		}
+		if got := testutil.ToFloat64(rejectedPolicies); got != float64(len(want)) {
+			t.Errorf("laminar_controller_rejected_policies = %v, want %v", got, len(want))
+		}
+	}
+	const compartment, selector = "compartment/p UnknownCompartment", "selector/p InvalidSelector"
+	check(compartment, "ns/good Invalid", "ns/invalid Invalid", selector)
+	check(compartment, "ns/good Invalid", "ns/invalid Invalid", selector)
+	m.put(t, egressPolicy("ns", "invalid", "other", second))
+	check(compartment, selector)
+	m.put(t, newDictionary(1, 0))
+	m.storeEpoch(t, 1, map[string]int32{"PII": 0})
+	check(selector)
+	m.put(t, egressPolicy("selector", "p", "app", second))
+	check()
 }
 
 // A replica must not use an epoch that is not in the record.
