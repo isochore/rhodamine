@@ -56,9 +56,13 @@ These documents are for contributors and for persons who review the security of 
 | [Threat model](internals/threat-model.md) | Assets, attackers, borders, and what remains possible |
 | [Design decisions](internals/design-decisions.md) | The reason for each part of the design, and the alternatives |
 | [Kernel datapath](internals/datapath.md) | Programs and maps in the kernel, and their algorithms |
+| [Kernel datapath: programs and flows](internals/datapath-flows.md) | Hooks, redirection to the wire proxy, TaskScope, and the Geneve option |
 | [Wire proxy](internals/wire-proxy.md) | Connections, protocols, and labels in the proxy |
+| [Wire proxy: protocols and declassifiers](internals/wire-proxy-protocols.md) | TLS modes, adapters for each protocol, and the exchange with a declassifier |
 | [Wire formats](internals/wire-formats.md) | Layout of labels, envelopes, frames, and the Geneve option |
+| [Envelope](internals/envelope.md) | Fields, signature, bindings, checks, and an example with all bytes |
 | [Control plane](internals/control-plane.md) | Compiler, stream of the configuration, identities, and keys |
+| [Gateways](internals/gateways.md) | Checks of the enforcer and of the Envoy filter |
 
 ## Contribute
 
