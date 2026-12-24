@@ -1,4 +1,4 @@
-use core::fmt;
+use std::fmt;
 
 use crate::proto;
 
@@ -175,7 +175,7 @@ impl fmt::Display for OutOfRange {
     }
 }
 
-impl core::error::Error for OutOfRange {}
+impl std::error::Error for OutOfRange {}
 
 fn narrow<T: TryFrom<u32>>(value: u32) -> Result<T, OutOfRange> {
     value.try_into().map_err(|_| OutOfRange)

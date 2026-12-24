@@ -119,6 +119,20 @@
     "valid": false
   },
   {
+    "name": "key_with_part_of_small_order",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000004",
+    "signature": "a37c8bca63c6a2f515b51737758e18e11e503d4cee6d220bd1fd53850fbc63ac406dadfabed834815a057b6b451a0018e11dd473664dc2431dc6fbfa95935504",
+    "valid": true
+  },
+  {
+    "name": "correct_only_times_8",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "6c616d696e6172",
+    "signature": "a37c8bca63c6a2f515b51737758e18e11e503d4cee6d220bd1fd53850fbc63ace7c591858dd1fb8ae2421d22aa4e07a2686a2d776c19dcb70fbbff091c48a10e",
+    "valid": false
+  },
+  {
     "name": "key_of_small_order_0000",
     "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
     "message": "00000002",

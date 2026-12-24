@@ -1,5 +1,3 @@
-use alloc::{string::String, vec::Vec};
-
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use ed25519_dalek::{Signature, Signer};
 use prost::Message;

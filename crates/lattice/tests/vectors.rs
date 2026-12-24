@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fs};
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use lattice::{Guard, Label, NonceCache, Transform, Verifier, proto};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -115,10 +115,10 @@ fn signatures() {
         valid: bool,
     }
     for c in read::<Vec<Case>>("ed25519.json") {
-        let got = VerifyingKey::from_bytes(&unhex(&c.public_key)).is_ok_and(|key| {
+        let got = lattice::VerifyingKey::from_bytes(&unhex(&c.public_key)).is_some_and(|key| {
             let signature = hex::decode(&c.signature).unwrap();
             let message = hex::decode(&c.message).unwrap();
-            lattice::verify_strict(&key, &message, &signature)
+            key.verify(&message, &signature)
         });
         assert_eq!(got, c.valid, "{}", c.name);
     }

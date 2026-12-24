@@ -1,7 +1,9 @@
 //! Property tests of the label algebra and of hostile input.
 
+use curve25519_dalek::{EdwardsPoint, Scalar, constants::EIGHT_TORSION};
 use lattice::{Guard, Label, NonceCache, Transform, Verifier, VerifyError, declassify, proto};
 use proptest::prelude::*;
+use sha2::{Digest, Sha512};
 
 prop_compose! {
     fn label()(secrecy: u8, integrity: u8, flags: u16, lineage: u32, compartments: u64) -> Label {
@@ -18,6 +20,17 @@ prop_compose! {
 prop_compose! {
     fn transform()(min_secrecy: u8, max_integrity: u8, removable: u64) -> Transform {
         Transform { min_secrecy, max_integrity, removable }
+    }
+}
+
+prop_compose! {
+    /// A point with a known scalar, plus a point of small order.
+    fn point()(
+        scalar in prop_oneof![1 => Just([0; 32]), 7 => any::<[u8; 32]>()],
+        small in prop::sample::select(&EIGHT_TORSION[..]),
+    ) -> (Scalar, [u8; 32]) {
+        let scalar = Scalar::from_bytes_mod_order(scalar);
+        (scalar, (EdwardsPoint::mul_base(&scalar) + small).compress().to_bytes())
     }
 }
 
@@ -119,6 +132,29 @@ proptest! {
             let got = Verifier::default().verify(&envelope, &binding, now.into(), |_| Ok(()));
             prop_assert!(got.is_err());
         }
+    }
+
+    #[test]
+    fn verification_is_as_strict_as_in_dalek(
+        (secret, key) in point(),
+        (nonce, commitment) in point(),
+        message: Vec<u8>,
+        change in prop::option::of((0..96usize, any::<u8>())),
+    ) {
+        let hash = Sha512::new().chain_update(commitment).chain_update(key).chain_update(&message);
+        let scalar = nonce + Scalar::from_hash(hash) * secret;
+        let mut bytes = [key, commitment, scalar.to_bytes()].concat();
+        if let Some((at, value)) = change {
+            bytes[at] = value;
+        }
+        let (key, signature) = bytes.split_first_chunk().unwrap();
+        let want = ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| {
+            let signature = signature.try_into().unwrap();
+            key.verify_strict(&message, &signature).is_ok()
+        });
+        let got = lattice::VerifyingKey::from_bytes(key)
+            .is_some_and(|key| key.verify(&message, signature));
+        prop_assert_eq!(got, want);
     }
 
     #[test]

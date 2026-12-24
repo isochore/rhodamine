@@ -1,13 +1,11 @@
 //! Label algebra of RFC section 2, declassification clamp of section 7, signed
 //! envelope of section 5.4, and L7 conditions of guards. The Go package
 //! `pkg/lattice` is the same code, and `test/vectors` keeps the two equal.
-#![no_std]
 #![warn(missing_docs)]
-
-extern crate alloc;
 
 mod envelope;
 mod label;
+mod signature;
 mod sink;
 mod verifier;
 
@@ -16,10 +14,9 @@ pub use envelope::{
     seal, sign,
 };
 pub use label::{Guard, Label, OutOfRange, Transform, declassify};
+pub use signature::VerifyingKey;
 pub use sink::{Members, declassifier_uri, guard_applies, mcp_tools, members};
-pub use verifier::{
-    CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError, verify_strict,
-};
+pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError};
 
 /// Generated types of `api/proto/v1alpha1`.
 #[allow(missing_docs, clippy::all)]

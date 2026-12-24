@@ -109,10 +109,7 @@ func signatureCases() []signatureCase {
 	pub := []byte(priv.Public().(ed25519.PublicKey))
 	message := []byte("laminar")
 	signature := ed25519.Sign(priv, message)
-	h := sha512.Sum512(priv.Seed())
-	h[0] &= 248
-	h[31] = h[31]&127 | 64
-	secret := scalar(h[:32])
+	secret := secretScalar(priv)
 	var cases []signatureCase
 	add := func(name string, pub, message, signature []byte, valid bool) {
 		cases = append(cases, signatureCase{name, hex.EncodeToString(pub), hex.EncodeToString(message), hex.EncodeToString(signature), valid})
@@ -157,6 +154,17 @@ func signatureCases() []signatureCase {
 		message, signature := forge(mixed, func(message []byte) []byte { return commit(c, mixed, message) })
 		add("commitment_of_small_order_"+c[:2]+c[62:], mixed, message, signature, false)
 	}
+	// With a usual commitment, the same message in 8 is valid. A verifier that multiplies the
+	// equation by 8 accepts each message.
+	other := ed25519.NewKeyFromSeed(seed("other"))
+	sign := func(message []byte) []byte {
+		signature := commit(hex.EncodeToString(other[32:]), mixed, message)
+		s := new(big.Int).Add(scalar(signature[32:]), secretScalar(other))
+		return slices.Concat(signature[:32], littleEndian(s.Mod(s, order)))
+	}
+	message, signature = forge(mixed, sign)
+	add("key_with_part_of_small_order", mixed, message, signature, true)
+	add("correct_only_times_8", mixed, []byte("laminar"), sign([]byte("laminar")), false)
 
 	// R = [s]B is correct when the challenge is a multiple of the order of the key.
 	signature = slices.Concat(pub, littleEndian(new(big.Int).Mod(secret, order)))
@@ -190,6 +198,13 @@ func forge(pub []byte, sign func(message []byte) []byte) (message, signature []b
 	}
 	log.Fatalf("no forged signature for the key %x", pub)
 	return nil, nil
+}
+
+func secretScalar(key ed25519.PrivateKey) *big.Int {
+	h := sha512.Sum512(key.Seed())
+	h[0] &= 248
+	h[31] = h[31]&127 | 64
+	return scalar(h[:32])
 }
 
 func scalar(b []byte) *big.Int {

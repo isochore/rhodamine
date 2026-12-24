@@ -1,14 +1,12 @@
-use alloc::{
+use std::{
     collections::{BTreeMap, BTreeSet},
-    string::String,
+    fmt,
 };
-use core::fmt;
 
-use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Label,
+    Label, VerifyingKey,
     envelope::signed_bytes,
     proto::{Dictionary, FlowEnvelope, PublicKey, Usage},
 };
@@ -64,7 +62,7 @@ impl fmt::Display for VerifyError {
     }
 }
 
-impl core::error::Error for VerifyError {}
+impl std::error::Error for VerifyError {}
 
 /// A key or a dictionary is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +82,7 @@ impl fmt::Display for ConfigError {
     }
 }
 
-impl core::error::Error for ConfigError {}
+impl std::error::Error for ConfigError {}
 
 struct Key {
     public: VerifyingKey,
@@ -108,8 +106,8 @@ impl Verifier {
     pub fn set_key(&mut self, key: &PublicKey) -> Result<(), ConfigError> {
         let public = <&[u8; 32]>::try_from(&*key.key)
             .ok()
-            .and_then(|b| VerifyingKey::from_bytes(b).ok())
-            .filter(|k| !k.is_weak() && matches!(key.usage(), Usage::Live | Usage::Stored))
+            .filter(|_| matches!(key.usage(), Usage::Live | Usage::Stored))
+            .and_then(VerifyingKey::from_bytes)
             .ok_or(ConfigError::PublicKey)?;
         self.keys.entry(key.node.clone()).or_default().insert(
             (key.usage, key.epoch),
@@ -155,7 +153,7 @@ impl Verifier {
         record: impl FnOnce(ReplayId) -> Result<(), VerifyError>,
     ) -> Result<Label, VerifyError> {
         let label = self.check(envelope, binding, now_ms, |key, message| {
-            verify_strict(key, message, &envelope.signature)
+            key.verify(message, &envelope.signature)
         })?;
         if envelope.usage() != Usage::Stored {
             record(replay_id(envelope))?;
@@ -210,32 +208,6 @@ impl Verifier {
         let label = <[u8; 16]>::try_from(&*envelope.label).map_err(|_| VerifyError::Malformed)?;
         self.translate(Label::from_bytes(label))
     }
-}
-
-/// Verifies an Ed25519 signature with the rules of `VerifyStrict` in Go: the key and the commitment
-/// cannot have a small order.
-#[must_use]
-pub fn verify_strict(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
-    Signature::from_slice(signature).is_ok_and(|s| {
-        !key.is_weak() && !is_small_order(*s.r_bytes()) && key.verify(message, &s).is_ok()
-    })
-}
-
-/// Reports whether `point` is the encoding of a point of small order. `verify` accepts only
-/// canonical encodings of the commitment, so this does not need the slow decompression of
-/// `VerifyingKey::verify_strict`.
-fn is_small_order(mut point: [u8; 32]) -> bool {
-    /// The y coordinates of the 8 points.
-    const Y: [&[u8; 32]; 5] = [
-        b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-        b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-        b"\x26\xe8\x95\x8f\xc2\xb2\x27\xb0\x45\xc3\xf4\x89\xf2\xef\x98\xf0\xd5\xdf\xac\x05\xd3\xc6\x33\x39\xb1\x38\x02\x88\x6d\x53\xfc\x05",
-        b"\xc7\x17\x6a\x70\x3d\x4d\xd8\x4f\xba\x3c\x0b\x76\x0d\x10\x67\x0f\x2a\x20\x53\xfa\x2c\x39\xcc\xc6\x4e\xc7\xfd\x77\x92\xac\x03\x7a",
-        b"\xec\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f",
-    ];
-    // The sign of x does not change the order.
-    point[31] &= 0x7f;
-    Y.contains(&&point)
 }
 
 fn replay_id(envelope: &FlowEnvelope) -> ReplayId {
@@ -337,7 +309,7 @@ impl NonceCache {
         self.start_ms = self.start_ms.min(now_ms);
         let age = now_ms - self.start_ms;
         if age >= Self::WINDOW_MS {
-            self.previous = core::mem::take(&mut self.current);
+            self.previous = std::mem::take(&mut self.current);
             if age >= 2 * Self::WINDOW_MS {
                 self.previous.clear();
             }

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+curve25519-dalek = { version = "5.0", default-features = false, features = ["digest"] }
 ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
 prost = { version = "0.14", default-features = false, features = ["derive"] }
 prost-types = { version = "0.14", default-features = false }
