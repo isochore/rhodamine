@@ -130,7 +130,7 @@ These rules apply:
 3. A receiver translates the dictionary epoch of a label and joins the label into its subject. Only then can it deliver the data that follows. If it does not know the epoch, it closes the connection.
 4. `END` tells that the data of this direction is complete. The TLS alert `close_notify` between two frames has the same meaning. The end of the TCP stream without this alert, or inside a frame, is an error.
 5. After a side sent and received `END`, the client can send the next `HELLO`. The server can start no connection.
-6. On an error, a side resets the TCP connection, without `END` and without `close_notify`. The peer then knows that the data is not complete.
+6. On an error, a side closes or resets the TCP connection, without `END` and without `close_notify`. The peer then knows that the data is not complete.
 7. A frame of an unknown type is an error.
 
 `HELLO` and the first `DATA` can be in one TLS record. A side that must know its peer first sends `HELLO` alone and waits for the answer. A server that gets no data after `HELLO` thus answers with its own `HELLO` immediately.

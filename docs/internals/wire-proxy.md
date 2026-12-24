@@ -193,7 +193,7 @@ request(r from the application):
 
 * The proxy reads the body of a request into memory for a CloudEvent to the cluster, and for a declassifier. It also does this for JSON in a `POST` request to the cluster or for a guard with `mcpTools`. It reads the JSON answer to an MCP or A2A call in the same way. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches.
 * The envelope has the address that the application selected, before the selection of the endpoint. The gateway behind this address thus finds its own address.
-* A connection to a server belongs to one connection of a client. Two clients never share one, because the label of a tunnel applies to all its data.
+* A connection to a server belongs to one connection of a client. Two clients never share one, because in a tunnel, one label applies to all data of a connection.
 * The proxy sends a request again only if a used connection closed before it took the request. It does all checks again.
 * If the proxy starts TLS to the server inside the tunnel, the proxy at the other end sees no headers. The frame `LABEL` carries the label in this case, and the envelope for the server has a signature.
 
@@ -209,8 +209,9 @@ accept(socket, client address):
     if the client is a governed pod:
         the first bytes must start a tunnel in 3 seconds; if not: event no_tunnel, reset
     if the first bytes start a tunnel:
-        check the node of the key; read HELLO        see "Tunnel"
-        serve HTTP or opaque data, as HELLO tells
+        for each connection in it:
+            read HELLO; check the node of the key    see "Tunnel"
+            serve HTTP or opaque data, as HELLO tells
     else:
         find the protocol; serve HTTP or opaque data
 ```
@@ -255,18 +256,18 @@ A TLS handshake needs one more round trip and most of the CPU time of a short co
 ```mermaid
 stateDiagram-v2
     [*] --> Open: TLS handshake, HELLO
-    Open --> Idle: END from both sides, age below 60 s
+    Open --> Idle: END from both sides
     Open --> [*]: error, reset, or no END
-    Idle --> Open: same pod, same endpoint, new HELLO
+    Idle --> Open: same pod, same endpoint, age below 60 s, new HELLO
     Idle --> [*]: 10 to 20 s without a connection
 ```
 
 A tunnel carries one connection of the application at a time. Each connection has its own `HELLO`, its own label, and its own connection to the server. The labels of two connections thus do not mix. The server sees each of them as a new connection.
 
-At each `HELLO`, both sides do the check of the key and of the address again. The client also requires these conditions:
+At each `HELLO`, both sides do the check of the key and of the address again. If it fails at the client, the client makes a new tunnel. If it fails at the server, the server closes the tunnel, and the connection fails. The client also requires these conditions:
 
 * The key ring still has the key of the server, and the endpoint is still on this node.
-* The tunnel is not older than 60 seconds. Without this limit, a tunnel could stay open after its key ended.
+* The tunnel is not older than 60 seconds. Some CNIs apply a NetworkPolicy only when a TCP connection starts. Without this limit, a new policy would then never apply to a tunnel that is always in use.
 * The server sent nothing after the last `END`.
 * If the tunnel was idle for more than 1 second, the server answers the `HELLO` in 1 second before data goes out. A node can stop without a message, and TCP finds this only after minutes. If there is no answer, the proxy makes a new tunnel.
 
@@ -292,7 +293,7 @@ repeat:
 
 The waits are 100, 200, 400, 800, and 1,600 ms, thus about 3 seconds together. The client proxy checks the guards again before each connection. A wire proxy that refuses a connection resets it or sends a TLS alert. The client proxy does not try again after such an answer. If the application sends nothing, the connection fails after 10 seconds.
 
-The server proxy can also get a tunnel before the address arrives, for example in `ContextLeaseScope`, where the kernel gives it all connections. The proxy then cannot compare the node of the key with the node of the address. It waits for the address, 10 seconds at most together with the handshake. If the address is unknown after this time, or belongs to a different node, it denies the tunnel. It gives no data to the application before the check.
+The server proxy can also get a tunnel before the address arrives, for example in `ContextLeaseScope`, where the kernel gives it all connections. The proxy then cannot compare the node of the key with the node of the address. It waits for the address, 10 seconds at most together with the handshake. If the address is unknown after this time, or belongs to a different node, it denies the tunnel. It gives no data to the application before the check. The proxy waits only at the start of a tunnel. If the check fails at a later `HELLO`, it denies the connection immediately.
 
 ## Leases
 

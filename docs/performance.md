@@ -86,6 +86,23 @@ This benchmark runs the client, the server, and the proxies on one machine, so t
 | arm64, requests/s | 224,200 | 78,280 | 19,310 |
 | arm64, throughput | 5.6 GB/s | 2.7 GB/s | 1.4 GB/s |
 
+## New connections
+
+This test starts each connection when the one before it ended. The time starts with the call `connect` of the client, and ends with the first byte of the answer. For DNS over UDP, it starts with the query. The client, the servers, and the proxies run on one machine in different network namespaces, with a round trip of 0.2 ms between the two nodes. The machines are `c4-standard-8` (Intel Xeon Platinum 8581C) and `c4a-standard-8` (Google Axion), with Linux 7.0. Each value is the median of 7 runs with 600 connections.
+
+| p50 | Direct | One proxy | Two proxies |
+| :--- | ---: | ---: | ---: |
+| amd64, HTTP | 522 µs | 582 µs | 464 µs |
+| amd64, opaque data | 515 µs | 565 µs | 383 µs |
+| amd64, DNS over UDP | 260 µs | 296 µs | 377 µs |
+| arm64, HTTP | 484 µs | 572 µs | 481 µs |
+| arm64, opaque data | 478 µs | 547 µs | 389 µs |
+| arm64, DNS over UDP | 236 µs | 289 µs | 377 µs |
+
+With two proxies, a connection uses the [tunnel](internals/wire-proxy.md#one-connection-after-the-other) of an earlier one, so it needs no new TCP connection between the nodes. The first connection of a pod to an endpoint makes the tunnel. For HTTP, it needs 1.3 ms.
+
+A new HTTP connection uses 0.11 ms of CPU time on amd64 and 0.14 ms on arm64 with one proxy. With two proxies, both together use 0.29 ms and 0.33 ms. With 64 clients at the same time, one proxy opens 26,100 HTTP connections per second on amd64 and 21,700 on arm64. Two proxies open 18,500 and 15,700.
+
 ## Requests between two nodes
 
 A client sends HTTP/1.1 requests to a Service with one pod on a different node. The server is on amd64 in both tables. The latency is at 1,000 requests/s on 10 connections. The other values are the maximum with 64 connections, and with 8 connections for uploads of 16 MiB.
@@ -233,8 +250,8 @@ Do not set a CPU limit for the agent near these values. In intervals of 30 secon
 
 There are no values for these cases:
 
-* HTTP/2 and gRPC, and TCP connections that the proxy forwards without a change
-* TLS interception and `ContextLeaseScope`
+* Requests with HTTP/2 or gRPC, and the throughput of TCP connections that the proxy forwards without a change
+* Requests with TLS interception, and `ContextLeaseScope`
 
 ## Repeat the measurements
 
@@ -247,4 +264,4 @@ hack/linux.sh go test -run '^$' -bench SignAndVerify -count 7 ./pkg/lattice
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 
-[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. For the path between two nodes, use an HTTP load generator that sends at a constant rate. Examine `laminar_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.
+[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The program for [new connections](#new-connections) is not in the repository. For the path between two nodes, use an HTTP load generator that sends at a constant rate. Examine `laminar_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.
