@@ -77,6 +77,7 @@ The maps stay in the kernel during an upgrade, and the new agent copies the entr
 * Don't replace an entry of a hash map if a program must always find it. The kernel adds the new element and then removes the old one, and a different arm64 CPU can see the removal first. Change the entry in place with a program, as `change_pod` does, or use a trie.
 * If the value has a new label, add its position to `labelOffsets`. The copy joins these labels while the old programs still write to the old map.
 * If the wire proxy opens the map, add it to `wireMaps`.
+* If the field is in `struct pod_label`, add it also to `podLabel` in `pkg/datapath/label.go`. The build fails if the sizes are different.
 * Change the Rust layout in `crates/wire/src/maps.rs`. The test `layouts_match_abi_h` compares it with `abi.h`:
 
   ```sh

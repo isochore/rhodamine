@@ -12,7 +12,8 @@ This document describes the upgrade, the rollback, and the removal of Laminar, a
    laminarctl status
    ```
 
-4. If the new version changes a memory layout, read [Change of a memory layout](#change-of-a-memory-layout).
+4. Make sure that the nodes can get the images of the new version. While a pod `node` waits for its image, its node has no wire proxy.
+5. If the new version changes a memory layout, read [Change of a memory layout](#change-of-a-memory-layout).
 
 ## Do the upgrade
 
@@ -65,14 +66,16 @@ Without the chart, the agent and the wire proxy can have different versions on a
 
 This table shows the change of the pod `node` on one node. The chart gives the pod `wire.drainSeconds` and 10 more seconds to stop. The default is thus 35 seconds.
 
-| Item | Wire proxy stops | Agent stops | New pod starts |
+| Item | Wire proxy drains | Wire proxy and agent stop | New pod starts |
 | :--- | :--- | :--- | :--- |
 | Labels of pods, processes, and connections | Stay | Stay | Stay |
 | Direct flows | Continue, with their guards | Continue, with their guards | Continue |
-| New flows that need the proxy, and DNS queries of governed pods | Fail | Fail | Continue when the proxy opened its listeners |
-| Open connections through the proxy | Can complete in `wire.drainSeconds` | Are closed | The application must connect again |
-| New pods on the node | Governed pods wait for a network | All pods wait for a network | Get a network |
+| New flows that need the proxy, and DNS queries of governed pods | Continue | Fail | Continue when the proxy opened its listeners |
+| Open connections through the proxy | Complete their requests, and then end | Are closed | The application must connect again |
+| New pods on the node | Get a network | Wait for a network | Get a network |
 | Changes of policies | Arrive | Wait | Arrive |
+
+While the wire proxy does not operate, a new flow from a governed pod on this node gets `connection refused` immediately. A flow from a different node to a governed pod on this node gets no answer. The wire proxy of the client waits for 10 seconds. It then answers with the HTTP status 502, or closes the connection.
 
 A pod that no policy selects keeps its network and its connections during this change. A pod in the network of the node never waits. With `agent.unregisteredPods: Allow`, new pods do not wait for the agent, but they can then send data without a guard.
 
@@ -80,14 +83,17 @@ A pod that no policy selects keeps its network and its connections during this c
 
 When the wire proxy receives `SIGTERM`, it does these steps:
 
-1. It closes its listeners. A new connection gets `connection refused`.
-2. It completes the open HTTP requests, and then closes their connections. It sends `GOAWAY` on HTTP/2 connections.
-3. After `wire.drainSeconds`, it closes all other connections. Examples are WebSocket, Kafka, and TLS connections that it does not read.
-4. It sends its last events to the agent for 3 seconds at most.
+1. It completes the open HTTP requests, and then closes their connections. It sends `GOAWAY` on HTTP/2 connections. New connections and DNS queries operate as before.
+2. When all connections from before step 1 ended, it closes its listeners. It does this after 4/5 of `wire.drainSeconds` at the latest. A new connection then gets `connection refused`.
+3. It completes the requests of the new connections and the open DNS queries for 1/5 of `wire.drainSeconds` at most. It closes these connections too.
+4. It closes all connections that are left. Examples are WebSocket, Kafka, and TLS connections that it does not read.
+5. It sends its last events to the agent for 3 seconds at most.
 
-If your applications have requests that take longer than 25 seconds, increase `wire.drainSeconds`. The value also increases the time without the proxy on each node. A new connection fails from step 1 to the start of the new proxy.
+With the default of 25 seconds, a request that is open at step 1 has 20 seconds or more to complete. A request that is open at step 2 on a new connection has 5 seconds. If your applications have longer requests, increase `wire.drainSeconds`.
 
-If all guards that need the proxy for a destination have `failureMode: FailOpenWithAlert`, the kernel sends the new connections directly 3 seconds after step 1. [Failure mode](../concepts/policies.md#failure-mode) has the exceptions.
+New connections fail from step 2 to the start of the new proxy. This time is up to 5 seconds longer if a new connection does not end, and it increases with `wire.drainSeconds`.
+
+If all guards that need the proxy for a destination have `failureMode: FailOpenWithAlert`, the kernel sends the new connections directly 3 seconds after step 2. [Failure mode](../concepts/policies.md#failure-mode) has the exceptions.
 
 The new proxy has new keys. The other nodes reject its connections until the controller distributed these keys. The pod `node` is ready after that. A request in a [context lease](../guides/context-leases.md) that started before the restart gets the label of the pod.
 
@@ -115,6 +121,20 @@ grep -E '^CONFIG_PREEMPT(_LAZY|_DYNAMIC)?=' /boot/config-"$(uname -r)"
 
 If the loss of this label is not acceptable, move the governed pods to other nodes before you upgrade the node.
 
+## If an upgrade fails
+
+The DaemonSet stops at the first node that is not ready, so the other nodes keep the old version. With a larger `node.maxUnavailable`, more nodes stop. The guards and the labels stay on all nodes.
+
+| Cause | Sign | Effect on the node | Correction |
+| :--- | :--- | :--- | :--- |
+| The node cannot get the image. | The pod `node` has the status `Init:ImagePullBackOff`. | Flows that need the proxy and DNS queries of governed pods get `connection refused`. New pods have no network. | [Roll back](#roll-back), or make the image available. |
+| No controller operates. | The pod `node` runs, but is not ready. | Requests through the proxy get the HTTP status 502, and other connections through it are closed, because the new keys do not arrive. DNS operates. New pods get a network, and the policies of their namespace from the saved configuration. | Correct the controllers. The rollout then continues without an operation from you. |
+| The new agent cannot start. | The init container `agent` starts again and again. | The same as for the first cause. | Read [its error](troubleshooting.md#the-pod-node-of-laminar-does-not-start), and roll back. |
+
+In a test of the first and the third cause, the node operated again 4 s after the start of `helm rollback`.
+
+A node that you drain during the upgrade also gets the new version, because the pods `node` tolerate all taints.
+
 ## Roll back
 
 ```sh
@@ -125,9 +145,9 @@ Obey these rules:
 
 * Do not apply the CustomResourceDefinitions of the old version. The API server would remove the new fields from the policies that have them.
 * Remove the new fields from your policies before the rollback. The old components ignore them.
-* If the version that you leave changed a memory layout, the old agent cannot read the new maps. It stops with the error `no conversion exists`. The pods that run keep their last guards, but new pods on the node have no network.
+* If the version that you leave added a field to a map, the old agent cannot read the new map. It stops with the error `no conversion exists`, and the rollback stops at this node. The pods that run keep their labels and their guards. Flows that need the proxy fail, and new pods on the node have no network. The maps `flows`, `flow_labels`, `proxied`, and `socks` do not have this limit, because the agent never copies them.
 
-For the last case, install a corrected version if there is one. Otherwise, [restart the machine](../installation.md#restart-a-machine) of each node. The pinned maps are in the memory of the kernel, so they are then gone.
+For the last case, install the version that you left again, or a corrected version of it. The new pods then get their network, their labels, and their guards. If you must have the old version, [restart the machine](../installation.md#restart-a-machine) of each node. The pinned maps are in the memory of the kernel, so they are then gone.
 
 > [!WARNING]
 > Do not restart the machine while governed pods are on the node. A pod that starts again after a restart of the machine gets only the labels of its Secrets and volumes. It loses the labels of its earlier network traffic, but the data in its `emptyDir` volumes can stay.

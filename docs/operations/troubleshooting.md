@@ -95,7 +95,8 @@ The last message of the agent is `the agent stopped`. The field `error` has the 
 | Error | Cause | Correction |
 | :--- | :--- | :--- |
 | `no kubepods cgroup below <path>` | The path is not the cgroup v2 hierarchy of the node. | Use cgroup v2 on the node. Set `--cgroup-root` to the mount point. |
-| `probing the kernel: ...` or `loading the datapath: ...` | The kernel does not have a necessary function, or the container does not have its privileges. | Examine `PROBLEMS` in the output of `laminarctl check`. See [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node). |
+| `loading the datapath: map <name>: the layout changed from ... to ..., and no conversion exists` | A newer version made the map. | Install the newer version again. See [Roll back](upgrade.md#roll-back). |
+| `probing the kernel: ...`, or `loading the datapath: ...` with a different error | The kernel does not have a necessary function, or the container does not have its privileges. | Examine `PROBLEMS` in the output of `laminarctl check`. See [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node). |
 | `the agent pod <uid> has no cgroup below <path>` | The variable `POD_UID` is wrong, or the container does not see the cgroups of the node. | Use the manifest of the chart without a change to this variable and to the volumes. |
 | `serving metrics: ...` | A different process of the node uses the port 9464. | Set `--metrics-listen-address`. |
 

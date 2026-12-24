@@ -318,7 +318,7 @@ If the agent stops during the change, the next one finds the temporary names. It
 
 A new version can add fields only at the end of a value, and it must not change the size of a key. For each other change, the agent needs a conversion in `pkg/datapath`, or it does not start. No version needs one yet.
 
-On a kernel with full preemption, the copy can [lose one label](../limits.md#upgrade-of-laminar).
+On a kernel with full or lazy preemption, the copy can [lose one label](../limits.md#upgrade-of-laminar).
 
 ## Capabilities
 

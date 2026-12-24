@@ -197,6 +197,31 @@ This test shows the effect on pods that have no policy. It used 5 runs in a kind
 
 Without Laminar, the longest time between two answers was 0.12 s. The upgrade changed the settings of the DaemonSet and restarted its pods, but it did not change the images.
 
+### Upgrade with governed pods
+
+This test shows the effect of an upgrade and of a rollback on pods that have a policy. It used a kind cluster with 2 nodes on an `n2-standard-8` machine (Intel Xeon 2.80 GHz, 8 vCPU) with Linux 7.0. The two versions had different images.
+
+A pod on one node sent requests through both wire proxies to pods on the other node. Three HTTP clients each started a request each 10 ms, with a time limit of 10 s. The pod also sent a DNS query each 20 ms. In the columns "open connection", it sent a message each 20 ms on one TCP connection. The proxy then waits for 4/5 of `wire.drainSeconds`, thus 20 s, because this connection does not end.
+
+| | Upgrade, open connection | Rollback, open connection | Upgrade | Rollback |
+| :--- | ---: | ---: | ---: | ---: |
+| Duration of the Helm command | 46 s (46 to 46) | 45 s (44 to 45) | 9 s (6 to 13) | 7 s (6 to 7) |
+| Longest time without an HTTP answer | 2.1 s (2.1 to 3.2) | 2.1 s (2.1 to 2.1) | 4.0 s (2.5 to 7.7) | 3.2 s (2.1 to 4.7) |
+| Longest time without a DNS answer | 1.7 s (1.6 to 1.9) | 1.7 s (1.6 to 2.1) | 2.2 s (1.6 to 2.5) | 2.1 s (1.7 to 2.2) |
+| Longest time without an answer on the TCP connection | 2.1 s (2.1 to 3.2) | 2.1 s (2.1 to 2.1) | | |
+| Failed requests of one HTTP client | 161 of 7,328 | 164 of 7,073 | 357 of 3,464 | 215 of 3,343 |
+
+Values are the median and the range of 3 runs, or of 8 runs for the upgrade without an open connection. The HTTP times are the longest of each client. These are the reasons for the times:
+
+* The proxy accepts new connections while it waits for the open connection. The time without an answer is thus only the start of the new pod, about 2 s.
+* The nodes change one after the other. Traffic between two nodes thus has one interruption for each node.
+* A connection to a node without a proxy gets no answer. TCP sends its first packet again each second, so a request can wait for up to 1 s after the start of the new proxy. It is then successful.
+* Without an open connection, the controllers and the nodes change at the same time. In 3 of the 8 upgrades, the new agent of the second node got the address of a controller that stopped. It tried again after 5 s. The requests had the HTTP status 502 until the new proxy got its keys.
+
+Two more versions had a longer value in the map `labels` or in the map `flows`. In 3 upgrades to each, with an open connection, the longest time without an HTTP answer was 2.6 s.
+
+In all these runs, and in the [upgrades that failed](operations/upgrade.md#if-an-upgrade-fails), none of the 2.0 million attempts to send data to a prohibited destination was successful. No packet with data went to it, and no pod lost its label. A pod without a policy had no failed request, and its longest time between two answers was 0.1 s.
+
 ## New nodes
 
 This test shows the time that Laminar adds to the start of a node. A Deployment with a policy had pending pods, and the cluster autoscaler of GKE made an `e2-standard-4` spot node for them. The node pool had the [taint for new nodes](installation.md#taint-for-new-nodes). The node pulled all images from a registry in the same region.
