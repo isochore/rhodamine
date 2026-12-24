@@ -37,10 +37,6 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 	if err != nil {
 		return err
 	}
-	older, err := a.olderPods(ctx)
-	if err != nil {
-		return err
-	}
 	var errs []error
 	for _, s := range a.changedSandboxes(ready) {
 		// One broken sandbox must not stop the registration of the others.
@@ -49,7 +45,6 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 			errs = append(errs, err)
 			continue
 		}
-		inspected.older = older[inspected.uid]
 		if !inspected.hostNetwork {
 			if inspected.nodeNetns, err = datapath.NodeNetns(inspected.netns, "/proc/self/ns/net"); err != nil {
 				a.log.Warn("the guards of the pod also apply to its answers to the kubelet",
@@ -78,24 +73,23 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 	return errors.Join(errs...)
 }
 
-// olderPods returns the pods that ran before the kernel had the programs, by UID. They
-// had a network, and the first configuration can come late. After that configuration,
-// the result is empty.
-func (a *Agent) olderPods(ctx context.Context) (map[string]bool, error) {
-	a.mu.Lock()
-	configured := a.registry.config != nil
-	a.mu.Unlock()
-	if configured {
-		return nil, nil
+// olderPods returns the cgroup IDs of the pods that can have a network already, because
+// a container started.
+func (a *Agent) olderPods(ctx context.Context) ([]uint64, error) {
+	cgroups, _, err := scanPods(a.kubepods)
+	if err != nil {
+		return nil, err
 	}
 	containers, err := a.runtime.containers(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	older := map[string]bool{}
+	var older []uint64
 	for _, c := range containers {
-		if c.State != cri.ContainerState_CONTAINER_CREATED && time.Unix(0, c.CreatedAt).Before(a.datapath.EnforcedSince()) {
-			older[c.Labels[podUIDLabel]] = true
+		uid := c.Labels[podUIDLabel]
+		if p, ok := cgroups[uid]; ok && c.State != cri.ContainerState_CONTAINER_CREATED {
+			older = append(older, p.id)
+			delete(cgroups, uid) // one slot for each pod
 		}
 	}
 	return older, nil

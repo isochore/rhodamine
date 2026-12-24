@@ -40,6 +40,7 @@ type attachment struct {
 // earlier state back.
 type transaction struct {
 	dir    string
+	first  bool // no Load was complete
 	undo   []func() error
 	done   []func() error
 	copies []mapCopy
@@ -52,15 +53,21 @@ func newTransaction(dir string) (*transaction, error) {
 			return nil, err
 		}
 	}
-	if err := recoverPins(dir); err != nil {
+	_, err := os.Lstat(filepath.Join(dir, enforcedPin))
+	first := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !first {
+		return nil, err
+	}
+	if err := recoverPins(dir, first); err != nil {
 		return nil, fmt.Errorf("recovering from an interrupted change: %w", err)
 	}
-	return &transaction{dir: dir, links: map[string]bool{}}, nil
+	return &transaction{dir: dir, first: first, links: map[string]bool{}}, nil
 }
 
 // recoverPins ends the commit of an agent that stopped. The labels are the last
-// map that commit renames. After that, the maps of the new programs are in use.
-func recoverPins(dir string) error {
+// map that commit renames. After that, the maps of the new programs are in use. If the
+// first Load stopped, no pin stays: its label slots belong to pods that can be gone.
+func recoverPins(dir string, first bool) error {
 	_, err := os.Lstat(filepath.Join(dir, coreMapLabels+nextSuffix))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -77,7 +84,7 @@ func recoverPins(dir string) error {
 			}
 		}
 	}
-	complete := func(name string) bool { return !strings.HasSuffix(name, nextSuffix) }
+	complete := func(name string) bool { return !first && !strings.HasSuffix(name, nextSuffix) }
 	return errors.Join(removePins(links, complete), removePins(filepath.Join(dir, programDir), complete), removePins(dir, complete))
 }
 

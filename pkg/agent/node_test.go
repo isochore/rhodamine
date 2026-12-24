@@ -169,8 +169,6 @@ func TestResolve(t *testing.T) {
 		{"bootstrap_namespace_with_policy", c, sandbox{uid: "b", namespace: "kube-system", name: "b"}, true, nil},
 		{"invalid_policies", c, sandbox{uid: "b", namespace: "broken", name: "b"}, false, nil},
 		{"no_configuration", nil, sandbox{uid: "b", namespace: "web", name: "b"}, false, nil},
-		{"no_configuration_older_pod", nil, sandbox{uid: "b", namespace: "web", name: "b", older: true}, false, &pb.Pod{Uid: "b", Namespace: "web", Name: "b"}},
-		{"new_older_pod_waits", c, sandbox{uid: "b", namespace: "claims", name: "b", older: true}, true, nil},
 		{"bootstrap", nil, sandbox{uid: "b", namespace: "laminar-system", name: "b"}, false, &pb.Pod{Uid: "b", Namespace: "laminar-system", Name: "b"}},
 	}
 	for _, tt := range tests {

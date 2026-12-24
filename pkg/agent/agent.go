@@ -98,7 +98,11 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), keysChanged: make(chan struct{}, 1),
 		lost: time.Now(), endStream: func() {},
 	}
-	if err := a.load(); err != nil {
+	if a.runtime, err = newRuntimeClient(opts.RuntimeSocket); err != nil {
+		return err
+	}
+	defer a.runtime.conn.Close() //nolint:errcheck // the process ends
+	if err := a.load(ctx); err != nil {
 		return err
 	}
 	defer func() {
@@ -107,10 +111,6 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 		}
 	}()
 	a.metrics = newMetrics(reg, a)
-	if a.runtime, err = newRuntimeClient(opts.RuntimeSocket); err != nil {
-		return err
-	}
-	defer a.runtime.conn.Close() //nolint:errcheck // the process ends
 	if a.events, err = newEventLog(ctx, opts.Node, opts.Version, reg); err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 }
 
 // load attaches the programs, or replaces those of an earlier agent.
-func (a *Agent) load() error {
+func (a *Agent) load(ctx context.Context) error {
 	caps, err := datapath.Probe()
 	if err != nil {
 		return fmt.Errorf("probing the kernel: %w", err)
@@ -175,6 +175,7 @@ func (a *Agent) load() error {
 		BlockUnregistered: a.opts.BlockUnregistered,
 		HostNetns:         netns,
 		MaxPods:           maxPods,
+		OlderPods:         func() ([]uint64, error) { return a.olderPods(ctx) },
 	}, caps)
 	if err != nil {
 		return fmt.Errorf("loading the datapath: %w", err)

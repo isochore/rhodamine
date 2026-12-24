@@ -84,7 +84,7 @@ func newConfig(resources map[string]*pb.Resource) *config {
 func (c *config) resolve(s *sandbox, bootstrap []string, expected bool) *pb.Pod {
 	own := &pb.Pod{Uid: s.uid, Namespace: s.namespace, Name: s.name}
 	if c == nil {
-		if s.older || slices.Contains(bootstrap, s.namespace) {
+		if slices.Contains(bootstrap, s.namespace) {
 			return own
 		}
 		return nil

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,6 +50,7 @@ type testRuntime struct {
 	containers []*cri.Container
 	err        error  // of ListContainers
 	onList     func() // runs in ListContainers
+	onScan     func() // runs in ListPodSandbox
 }
 
 // testImages has the digest of a container image as its name.
@@ -75,11 +77,12 @@ func (r *testRuntime) ListContainers(_ context.Context, q *cri.ListContainersReq
 	return out, r.err
 }
 
-func (r *testRuntime) addContainer(p *testPod, state cri.ContainerState, created time.Time) {
-	r.containers = append(r.containers, &cri.Container{State: state, CreatedAt: created.UnixNano(), Labels: map[string]string{podUIDLabel: p.uid}})
+func (r *testRuntime) addContainer(p *testPod, state cri.ContainerState) {
+	r.containers = append(r.containers, &cri.Container{State: state, Labels: map[string]string{podUIDLabel: p.uid}})
 }
 
 func (r *testRuntime) ListPodSandbox(context.Context, *cri.ListPodSandboxRequest) (*cri.ListPodSandboxResponse, error) {
+	r.onScan()
 	out := &cri.ListPodSandboxResponse{}
 	for id, s := range r.sandboxes {
 		out.Items = append(out.Items, &cri.PodSandbox{Id: id, Metadata: s.Status.Metadata, State: cri.PodSandboxState_SANDBOX_READY})
@@ -144,7 +147,7 @@ func removeTree(dir string) error {
 
 func startRuntime(t *testing.T) (*testRuntime, string) {
 	t.Helper()
-	r := &testRuntime{sandboxes: map[string]*cri.PodSandboxStatusResponse{}, onList: func() {}}
+	r := &testRuntime{sandboxes: map[string]*cri.PodSandboxStatusResponse{}, onList: func() {}, onScan: func() {}}
 	socket := filepath.Join(t.TempDir(), "runtime.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -172,15 +175,22 @@ func testOptions(t *testing.T, socket string) Options {
 
 func newNode(t *testing.T, options ...func(*Options)) *node {
 	t.Helper()
+	n := nodeWithoutAgent(t)
+	for _, change := range options {
+		change(&n.opts)
+	}
+	n.boot(n.opts)
+	return n
+}
+
+func nodeWithoutAgent(t *testing.T) *node {
+	t.Helper()
 	requireRoot(t)
 	r, socket := startRuntime(t)
-	o := testOptions(t, socket)
-	for _, change := range options {
-		change(&o)
+	return &node{
+		Agent: &Agent{opts: testOptions(t, socket)},
+		t:     t, runtime: r, start: time.Now(), config: map[string]*pb.Resource{},
 	}
-	n := &node{t: t, runtime: r, start: time.Now(), config: map[string]*pb.Resource{}}
-	n.boot(o)
-	return n
 }
 
 // boot starts an agent on the state that an earlier agent left.
@@ -191,16 +201,16 @@ func (n *node) boot(o Options) {
 		opts: o, log: slog.New(slog.NewTextHandler(n.t.Output(), nil)), kubepods: filepath.Join(o.CgroupRoot, "kubepods"),
 		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), keysChanged: make(chan struct{}, 1), lost: n.start, endStream: func() {},
 	}
-	if err := n.load(); err != nil {
+	var err error
+	if n.Agent.runtime, err = newRuntimeClient(o.RuntimeSocket); err != nil {
+		n.t.Fatal(err)
+	}
+	if err := n.load(n.t.Context()); err != nil {
 		n.t.Fatal(err)
 	}
 	d := n.datapath
 	n.t.Cleanup(func() { d.Close() }) //nolint:errcheck // a second call after shutdown
 	n.metrics = newMetrics(n.registry, n.Agent)
-	var err error
-	if n.Agent.runtime, err = newRuntimeClient(o.RuntimeSocket); err != nil {
-		n.t.Fatal(err)
-	}
 	if n.events, err = newEventLog(n.t.Context(), o.Node, o.Version, n.registry); err != nil {
 		n.t.Fatal(err)
 	}
@@ -709,14 +719,14 @@ func TestVolumeLabel(t *testing.T) {
 	}{
 		{name: "new_pod", change: func(*node, *testPod, func()) {}, want: lattice.Bottom},
 		{name: "container", change: func(n *node, p *testPod, _ func()) {
-			n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED, time.Now())
+			n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED)
 		}, want: label},
 		{name: "runtime_error", change: func(n *node, _ *testPod, _ func()) { n.runtime.err = errors.New("no runtime") }, want: label},
 		{name: "open_during_the_check", change: func(n *node, _ *testPod, open func()) { n.runtime.onList = open }, want: label},
 		{
 			name: "container_after_the_check", later: true, want: lattice.Bottom,
 			change: func(n *node, p *testPod, _ func()) {
-				n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED, time.Now())
+				n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED)
 			},
 		},
 		{name: "restart", change: func(n *node, _ *testPod, _ func()) { n.restart(); n.attach() }, later: true, want: lattice.Bottom},
@@ -729,7 +739,7 @@ func TestVolumeLabel(t *testing.T) {
 			change: func(n *node, p *testPod, _ func()) {
 				n.runtime.sandboxes[p.sandbox] = p.status("a", "10.0.0.2")
 				n.step(0)
-				n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED, time.Now())
+				n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED)
 				n.restart()
 				n.attach()
 			},
@@ -1069,7 +1079,7 @@ func TestWakeDoesNotDelayScan(t *testing.T) {
 	defer cancel()
 	const want = 5
 	var scans atomic.Int32
-	n.runtime.onList = func() {
+	n.runtime.onScan = func() {
 		if scans.Add(1) == want {
 			cancel()
 		}
@@ -1090,20 +1100,47 @@ func TestWakeDoesNotDelayScan(t *testing.T) {
 
 // A pod that ran before the programs keeps its network until the first configuration.
 func TestOlderPod(t *testing.T) {
-	n := newNode(t)
-	loaded := n.datapath.EnforcedSince()
-	before, after := loaded.Add(-time.Second), loaded.Add(time.Second)
-	running, exited := n.pod("running", "10.0.0.2"), n.pod("exited", "10.0.0.3")
-	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING, before)
-	n.runtime.addContainer(exited, cri.ContainerState_CONTAINER_EXITED, before)
-	created, later := n.pod("created", "10.0.0.4"), n.pod("later", "10.0.0.5")
-	n.runtime.addContainer(created, cri.ContainerState_CONTAINER_CREATED, before)
-	n.runtime.addContainer(later, cri.ContainerState_CONTAINER_RUNNING, after)
+	n := nodeWithoutAgent(t)
+	running, exited, gone := n.pod("running", "192.0.2.2"), n.pod("exited", "10.0.0.3"), n.pod("gone", "10.0.0.4")
+	created := n.pod("created", "10.0.0.5")
+	n.volume(running)
+	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING)
+	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING)
+	n.runtime.addContainer(exited, cri.ContainerState_CONTAINER_EXITED)
+	n.runtime.addContainer(gone, cri.ContainerState_CONTAINER_RUNNING)
+	n.runtime.addContainer(created, cri.ContainerState_CONTAINER_CREATED)
+	stop := n.traffic(running)
+
+	noRuntime := errors.New("no runtime")
+	n.runtime.err = noRuntime
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := Run(ctx, n.opts, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("the agent runs, but it does not know the pods that have a network")
+	}
+	n.runtime.err = nil
+
+	// The first agent stops before the end of Load, and the next one finds other pods.
+	n.boot(n.opts)
+	if err := errors.Join(n.datapath.Close(), os.Remove(filepath.Join(n.opts.PinPath, "enforced"))); err != nil {
+		t.Fatal(err)
+	}
+	n.remove(gone)
+	n.boot(n.opts)
+	want := map[uint64]datapath.Pod{running.id: {Slot: 1}, exited.id: {Slot: 2}}
+	if pods, err := n.datapath.Pods(); err != nil || !maps.Equal(pods, want) {
+		t.Errorf("the kernel has the pods %v, %v, want %v", pods, err, want)
+	}
+
+	later := n.pod("later", "10.0.0.6")
+	n.runtime.addContainer(later, cri.ContainerState_CONTAINER_RUNNING)
+	n.runtime.err = noRuntime
 	for _, step := range []string{"after the first start", "after a restart"} {
 		n.step(time.Minute)
 		for _, p := range []*testPod{running, exited} {
-			if e := n.registered(step, p, true); e.Policy != 0 {
-				t.Errorf("%s: the entry of %s is %+v, want no policy set", step, p.uid, e)
+			e := n.registered(step, p, true)
+			if got := n.datapath.Label(e.Slot); e.Policy != 0 || got != lattice.Bottom {
+				t.Errorf("%s: the entry of %s is %+v with the label %v, want no policy set and no label", step, p.uid, e, got)
 			}
 		}
 		n.registered(step, created, false)
@@ -1112,18 +1149,125 @@ func TestOlderPod(t *testing.T) {
 	}
 
 	n.attach()
-	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), podConfig("running", "set/1", secret), namespaceDefault("set/1"))
+	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), podWithVolume("running", "set/1", secret))
 	n.step(0)
+	e := n.registered("with a configuration that the proxy did not confirm", running, true)
+	if got := n.datapath.Label(e.Slot); got != secret {
+		t.Errorf("the label is %v, want the label %v of a volume that the pod could have read", got, secret)
+	}
+	stop()
 	n.confirm(running)
 	n.step(0)
-	if e := n.registered("with a configuration", running, true); e.Policy != n.policy("set/1") {
-		t.Errorf("the entry is %+v with a configuration, want the policy set of the pod", e)
+	if e := n.registered("with a configuration", running, true); e.Policy != n.policy("set/1") || e.NodeNetns == 0 {
+		t.Errorf("the entry is %+v with a configuration, want the policy set of the pod and the network namespace of the node", e)
+	}
+}
+
+// The saved configuration stays if only the pins are gone. The labels are then new.
+func TestRestartWithoutPins(t *testing.T) {
+	n := newNode(t)
+	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX))
+	n.attach()
+	p := n.governed("a", "set/1", "10.0.0.2")
+	n.runtime.addContainer(p, cri.ContainerState_CONTAINER_RUNNING)
+	if err := datapath.Cleanup(n.opts.PinPath); err != nil {
+		t.Fatal(err)
 	}
 	n.restart()
-	other := n.pod("other", "10.0.0.6")
-	n.runtime.addContainer(other, cri.ContainerState_CONTAINER_RUNNING, before)
 	n.step(0)
-	n.registered("with a saved configuration", other, false)
+	if got := n.datapath.Label(n.registered("without the pins", p, true).Slot); got != secret {
+		t.Errorf("the label is %v, want the initial label %v", got, secret)
+	}
+}
+
+// traffic sends one datagram after the other from a pod to the node and back until stop.
+// No datagram can be lost.
+func (n *node) traffic(p *testPod) (stop func()) {
+	n.t.Helper()
+	script := `ip link add agenttest1 type veth peer name eth0 netns "$0"
+		ip address add 192.0.2.1/30 dev agenttest1 && ip link set agenttest1 up
+		ip -n "$0" address add 192.0.2.2/30 dev eth0 && ip -n "$0" link set eth0 up`
+	if out, err := exec.CommandContext(n.t.Context(), "sh", "-ec", script, filepath.Base(p.netns)).CombinedOutput(); err != nil {
+		n.t.Fatalf("connecting the pod: %v: %s", err, out)
+	}
+	n.t.Cleanup(func() { exec.Command("ip", "link", "delete", "agenttest1").Run() }) //nolint:errcheck // the namespace can be gone
+	server, err := net.ListenPacket("udp", "192.0.2.1:0")
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	client := p.dial(n.t, server.LocalAddr())
+	exchange := func() error {
+		buf := make([]byte, 1)
+		deadline := time.Now().Add(5 * time.Second)
+		if err := errors.Join(server.SetDeadline(deadline), client.SetDeadline(deadline)); err != nil {
+			return err
+		}
+		if _, err := client.Write(buf); err != nil {
+			return err
+		}
+		_, from, err := server.ReadFrom(buf)
+		if err != nil {
+			return err
+		}
+		if _, err := server.WriteTo(buf, from); err != nil {
+			return err
+		}
+		_, err = client.Read(buf)
+		return err
+	}
+	var end atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sent, lost := 0, 0
+		for ; !end.Load(); sent++ {
+			time.Sleep(time.Millisecond)
+			if err := exchange(); err != nil {
+				if lost++; lost == 1 {
+					n.t.Errorf("a datagram is lost after %d: %v", sent, err)
+				}
+			}
+		}
+		n.t.Logf("%d of %d datagrams are lost", lost, sent)
+	}()
+	stop = sync.OnceFunc(func() {
+		end.Store(true)
+		<-done
+		client.Close() //nolint:errcheck // it has no data
+		server.Close() //nolint:errcheck // it has no data
+	})
+	n.t.Cleanup(stop)
+	return stop
+}
+
+// dial opens a UDP socket that belongs to the pod.
+func (p *testPod) dial(t *testing.T, to net.Addr) net.Conn {
+	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	home, err := netns.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+	space, err := netns.GetFromPath(p.netns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = space.Close() }()
+	own, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The kernel finds the pod of a packet from the cgroup of the process that made the socket.
+	enter := func(cgroup string) error { return os.WriteFile(filepath.Join(cgroup, "cgroup.procs"), []byte("0"), 0) }
+	err = errors.Join(enter(p.cgroup), netns.Set(space))
+	conn, dialErr := net.Dial("udp", to.String())
+	err = errors.Join(err, dialErr, netns.Set(home), enter(filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(strings.TrimSpace(string(own)), "0::"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
 }
 
 func podWithVolume(name, set string, label lattice.Label) *pb.Resource {

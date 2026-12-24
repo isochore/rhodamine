@@ -136,20 +136,18 @@ func recoverPod(local *pb.Pod, entry datapath.Pod) (*pod, error) {
 	p := &pod{
 		uid: local.Uid, cgroup: podCgroup{id: local.CgroupId}, seen: time.Now(),
 		slot: entry.Slot, registered: true, entry: entry, volumes: map[string]lattice.Label{},
+		joined: lattice.Bottom, // the pins can be newer than the saved configuration
 		sandbox: sandbox{
 			uid: local.Uid, namespace: local.Namespace, name: local.Name,
 			netns: local.NetnsPath, nodeNetns: entry.NodeNetns, ips: local.Ips, hostNetwork: local.HostNetwork,
 		},
 		resource: &pb.Resource{Name: podPrefix + local.Uid, Kind: &pb.Resource_Pod{Pod: local}},
 	}
-	var err error
-	if p.joined, err = lattice.LabelFromProto(local.Initial); err != nil {
-		return nil, fmt.Errorf("recovering pod %s: %w", local.Uid, err)
-	}
 	if entry.Policy == 0 {
 		return p, nil
 	}
 	for name, l := range local.Volumes {
+		var err error
 		if p.volumes[name], err = lattice.LabelFromProto(l); err != nil {
 			return nil, fmt.Errorf("recovering pod %s: %w", local.Uid, err)
 		}

@@ -25,6 +25,9 @@ type Config struct {
 	BlockUnregistered bool
 	HostNetns         uint64 // cookie
 	MaxPods           int    // number of label slots, with the unused slot 0
+	// OlderPods returns the cgroup IDs of the pods that have a network already. The
+	// first Load registers them without a policy set before it attaches a program.
+	OlderPods func() ([]uint64, error)
 }
 
 const maxMaxPods = 1 << 16
@@ -121,6 +124,11 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err := d.mapLabels(); err != nil {
 		return err
 	}
+	if t.first && cfg.OlderPods != nil {
+		if err := d.addOlderPods(cfg.OlderPods); err != nil {
+			return fmt.Errorf("registering the older pods: %w", err)
+		}
+	}
 	if err := t.pinProgram(coreProgNodeClient, d.core.Programs[coreProgNodeClient]); err != nil {
 		return err
 	}
@@ -169,6 +177,21 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	// it in labels that this one uses again.
 	if err := d.core.Maps[coreMapLabels].Put(retiredSlot, corePodLabel{}); err != nil {
 		return fmt.Errorf("activating the labels: %w", err)
+	}
+	return nil
+}
+
+func (d *Datapath) addOlderPods(list func() ([]uint64, error)) error {
+	ids, err := list()
+	if err != nil {
+		return err
+	}
+	for i, id := range ids {
+		slot := uint32(i + 1)
+		if err := d.SetPod(id, Pod{Slot: slot}); err != nil {
+			return err
+		}
+		d.Reset(slot)
 	}
 	return nil
 }

@@ -30,7 +30,6 @@ type sandbox struct {
 	nodeNetns                uint32 // of the node in netns; 0 = not known
 	ips                      []string
 	hostNetwork, static      bool
-	older                    bool // a container started before the programs; known only until the first configuration
 }
 
 // runtimeClient reads pod sandboxes from the container runtime.
