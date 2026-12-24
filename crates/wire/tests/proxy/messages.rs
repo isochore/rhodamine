@@ -936,8 +936,8 @@ async fn declassifier_lowers_the_label() {
 
     client.taint(SECRET);
     let mut http = http1(client.dial(external.at(80)).unwrap()).await;
-    let post = || {
-        let request = [
+    let post = |is_reversed| {
+        let mut headers = [
             ("host", "hidden.test"),
             ("x-forwarded-method", "hidden"),
             ("x-forwarded-host", "hidden"),
@@ -956,9 +956,11 @@ async fn declassifier_lowers_the_label() {
             ("ce-id", "1"),
             ("ce-laminarflow", &envelope),
             ("content-type", "text/plain"),
-        ]
-        .into_iter()
-        .fold(
+        ];
+        if is_reversed {
+            headers.reverse();
+        }
+        let request = headers.into_iter().fold(
             Request::post("http://sink.test/sink"),
             |request, (name, value)| request.header(name, value),
         );
@@ -989,18 +991,25 @@ async fn declassifier_lowers_the_label() {
         let statement: Value = serde_json::from_slice(&statement.unwrap()).unwrap();
         let digest = format!("{:x}", Bytes::from_owner(sha2::Sha256::digest(&output)));
         assert_eq!(statement["subject"][0]["digest"]["sha256"], digest);
-        got.get_all("x-two").iter().count()
+        Vec::from_iter(got.iter().map(|(name, _)| name.to_string()))
     };
     let want = (
         StatusCode::OK,
         "sink.test a POST sink.test /clean".to_owned(),
     );
-    assert_eq!(text(send(&mut http, post()).await).await, want);
-    assert_eq!(compare().await, 2);
     let mut second = http2(client.dial(external.at(80)).unwrap()).await;
-    let response = second.send_request(post()).await.unwrap();
-    assert_eq!(text(response).await, want);
-    assert_eq!(compare().await, 2);
+    let mut orders = Vec::new();
+    for is_reversed in [false, true] {
+        assert_eq!(text(send(&mut http, post(is_reversed)).await).await, want);
+        orders.push(compare().await);
+        let response = second.send_request(post(is_reversed)).await.unwrap();
+        assert_eq!(text(response).await, want);
+        orders.push(compare().await);
+    }
+    // The order of the headers can carry data of the application.
+    assert_eq!(orders[..2], orders[2..]);
+    let is_two = |name: &&String| *name == "x-two";
+    assert_eq!(orders[0].iter().filter(is_two).count(), 2);
 
     // This envelope is valid at the declassifier.
     let binding = http_binding("POST", "scrubber.ns.svc.cluster.local:8080", "/clean");
@@ -1027,10 +1036,10 @@ async fn declassifier_lowers_the_label() {
     let pod = host.node.store.read().unwrap().pods["pod/scrubber"].clone();
     let limit = u32::try_from(pod.reports.available_permits()).unwrap();
     let all = pod.reports.clone().try_acquire_many_owned(limit).unwrap();
-    let status = text(send(&mut http, post()).await).await.0;
+    let status = text(send(&mut http, post(false)).await).await.0;
     assert_eq!(status, StatusCode::FORBIDDEN);
     drop(all);
-    let status = text(send(&mut http, post()).await).await.0;
+    let status = text(send(&mut http, post(false)).await).await.0;
     assert_eq!(status, StatusCode::OK);
 
     // The guards read the tools in the output, and not the tools in the input.
@@ -1067,7 +1076,7 @@ async fn declassifier_lowers_the_label() {
     client
         .set_policy(sandbox(6, vec![redirect("ns/later")]))
         .await;
-    let response = send(&mut http, post()).await;
+    let response = send(&mut http, post(false)).await;
     assert!(
         response
             .headers()

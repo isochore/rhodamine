@@ -44,8 +44,8 @@ const CONTENT: [header::HeaderName; 2] = [header::CONTENT_TYPE, header::CONTENT_
 const FORWARDED: [&str; 3] = ["x-forwarded-method", "x-forwarded-host", "x-forwarded-uri"];
 
 impl Output {
-    /// Describes the new body in the headers of the request, and removes the headers that the
-    /// declassifier did not see.
+    /// Describes the new body in the headers of the request, removes the headers that the declassifier
+    /// did not see, and sorts the others, because it can ignore the order that the application selected.
     pub fn apply(&self, headers: &mut HeaderMap) {
         for name in FORWARDED {
             headers.remove(name);
@@ -54,6 +54,14 @@ impl Output {
             headers.remove(&name);
             if let Some(value) = value {
                 headers.insert(name, value.clone());
+            }
+        }
+        let old = std::mem::take(headers);
+        let mut names = Vec::from_iter(old.keys());
+        names.sort_unstable_by_key(|name| name.as_str());
+        for name in names {
+            for value in old.get_all(name) {
+                headers.append(name, value.clone());
             }
         }
     }
