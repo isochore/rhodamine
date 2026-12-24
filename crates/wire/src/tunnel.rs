@@ -225,20 +225,40 @@ impl AsyncRead for Tunnel {
 
 impl AsyncWrite for Tunnel {
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.poll_write_vectored(cx, &[io::IoSlice::new(buf)])
+    }
+
+    /// Puts all buffers in one frame, so that a small message is one TLS record.
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
         ready!(this.poll_drain(cx))?;
-        let n = buf.len().min(MAX_DATA);
+        let n = bufs.iter().map(|b| b.len()).sum::<usize>().min(MAX_DATA);
         this.announce();
-        frame(&mut this.output, DATA, &buf[..n]);
+        this.output.put_u8(DATA);
+        this.output.put_u32(n as u32);
+        let mut rest = n;
+        for buf in bufs {
+            let part = &buf[..buf.len().min(rest)];
+            this.output.put_slice(part);
+            rest -= part.len();
+        }
         // The frame is in the buffer, so the bytes are accepted. The next call continues.
         if let Poll::Ready(Err(error)) = this.poll_drain(cx) {
             return Poll::Ready(Err(error));
         }
         Poll::Ready(Ok(n))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        true
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -249,5 +269,44 @@ impl AsyncWrite for Tunnel {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.poll_drain(cx))?;
         Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::IoSlice;
+
+    use lattice::proto;
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::relay::Prefixed;
+
+    #[tokio::test]
+    async fn head_and_body_go_out_in_one_frame() {
+        let node = Node::for_test(0);
+        let pod = Pod::new("pod/a".into(), proto::Pod::default(), None, 0);
+        let remote = Remote::new(&node, ([192, 0, 2, 1], 80).into(), 6, None).unwrap();
+        let (near, mut far) = tokio::io::duplex(4 * MAX_DATA);
+        let tunnel = Tunnel::open(Box::new(near), &node, &pod, &Arc::new(remote), false)
+            .await
+            .unwrap();
+        let mut stream = Prefixed::boxed("", Box::new(tunnel));
+        assert!(stream.is_write_vectored());
+        let mut buf = vec![0; 4 * MAX_DATA];
+        assert_eq!(far.read_u8().await.unwrap(), HELLO);
+        let hello = far.read_u32().await.unwrap() as usize;
+        far.read_exact(&mut buf[..hello]).await.unwrap();
+
+        let body = vec![b'b'; MAX_DATA];
+        for size in [2, MAX_DATA] {
+            let parts = [IoSlice::new(b"head"), IoSlice::new(&body[..size])];
+            let sent = stream.write_vectored(&parts).await.unwrap();
+            assert_eq!(sent, (4 + size).min(MAX_DATA));
+            let n = far.read(&mut buf).await.unwrap();
+            let mut want = BytesMut::new();
+            frame(&mut want, DATA, &[b"head", &body[..sent - 4]].concat());
+            assert_eq!(buf[..n], want[..]);
+        }
     }
 }

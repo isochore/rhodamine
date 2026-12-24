@@ -115,6 +115,19 @@ macro_rules! write_through {
                 Pin::new(&mut self.io).poll_write(cx, buf)
             }
 
+            fn poll_write_vectored(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                bufs: &[io::IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                $(self.$check(cx)?;)?
+                Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+            }
+
+            fn is_write_vectored(&self) -> bool {
+                self.io.is_write_vectored()
+            }
+
             fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
                 Pin::new(&mut self.io).poll_flush(cx)
             }
@@ -794,7 +807,29 @@ pub async fn relay(app: Io, mut network: Io, mut gate: Gate, intake: Intake) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::io::IoSlice;
+
+    use tokio::io::AsyncWriteExt;
+
     use super::*;
+
+    #[tokio::test]
+    async fn forbidden_connection_moves_no_data() {
+        let (near, mut far) = tokio::io::duplex(64);
+        far.write_all(b"in").await.unwrap();
+        let mut stream = Watched {
+            io: Box::new(near),
+            check: Box::new(|_| Err(denied("test"))),
+        };
+        assert!(stream.write(b"out").await.is_err());
+        let parts = [IoSlice::new(b"o"), IoSlice::new(b"ut")];
+        assert!(stream.write_vectored(&parts).await.is_err());
+        let mut data = Vec::new();
+        assert!(stream.read_buf(&mut data).await.is_err());
+        drop(stream);
+        far.read_to_end(&mut data).await.unwrap();
+        assert!(data.is_empty());
+    }
 
     #[test]
     fn protocols() {
