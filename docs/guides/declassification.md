@@ -15,7 +15,7 @@ Two persons usually do this work:
 1. An application sends a request. The label of the pod violates a guard with the action `RedirectToDeclassifier`.
 2. The wire proxy of the application sends the request to the declassifier. No guard applies to this transmission, because the binding is the permission.
 3. The declassifier returns the new body, or refuses the request.
-4. The wire proxy of the declassifier calculates the label of the output, signs a receipt, and signs the response.
+4. The wire proxy of the declassifier calculates the label of the output, signs a receipt, and adds an envelope with this label to the response.
 5. The proxy of the application compares the new label with the guards again. It sends the original request with the new body to the destination.
 
 The application sees only the response of the destination. It needs no change, but its request must be plain HTTP or TLS that the proxy [can read](tls-interception.md).

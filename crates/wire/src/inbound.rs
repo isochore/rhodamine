@@ -29,6 +29,7 @@ use crate::relay::{
     relay,
 };
 use crate::sync::{lock, read};
+use crate::tls::Channel;
 use crate::tunnel::Tunnel;
 use crate::web::{self, BUSY, Body, Dial, INCOMPLETE, Problem, Server, Target, Upstream};
 use crate::{cloudevents, jsonrpc, netns};
@@ -72,6 +73,7 @@ pub fn accept(
         remote: Arc::new(remote),
         local,
         source: None,
+        channel: None,
     };
     let pod = pod.clone();
     pod.clone().spawn(async move {
@@ -95,6 +97,7 @@ struct Inbound {
     local: SocketAddr,
     /// The workload at the other end of a tunnel.
     source: Option<String>,
+    channel: Option<Arc<Channel>>,
 }
 
 /// Ends the lease of a request together with the response.
@@ -124,17 +127,18 @@ impl Inbound {
             Protocol::Tunnel => {
                 let peer = peer();
                 let accepted = timeout(CONNECT_TIMEOUT, async {
-                    let (stream, node) = self.node.tls.accept(client).await?;
-                    if peer.is_none_or(|peer| peer != node) {
+                    let (stream, channel) = self.node.tls.accept(client).await?;
+                    if peer.is_none_or(|peer| peer != channel.node) {
                         return Err(denied("the key is not from the node of the client"));
                     }
                     let pod = &self.subject.pod;
                     let mut tunnel =
                         Tunnel::open(stream, &self.node, pod, &self.remote, false).await?;
                     let hello = tunnel.peer().await?;
-                    Ok((tunnel, hello))
+                    Ok((tunnel, hello, channel))
                 });
-                let (tunnel, hello) = accepted.await??;
+                let (tunnel, hello, channel) = accepted.await??;
+                self.channel = Some(Arc::new(channel));
                 self.source = Some(hello.source_workload_id);
                 client = Box::new(tunnel);
                 !hello.opaque
@@ -219,7 +223,7 @@ impl Inbound {
                 Ok(Server {
                     io: this.dial().await?,
                     h2: dial.h2,
-                    framed: false,
+                    channel: None,
                 })
             })
         }));
@@ -261,7 +265,7 @@ impl Inbound {
         let subject = self.subject.with_lease(lease.clone());
         let mut intake = Intake::new(node, &subject, &self.remote, &about);
         intake.chunk().map_err(internal)?;
-        let mut envelopes = Envelopes::new(Usage::Live, target.binding(), self.source.is_none());
+        let mut envelopes = Envelopes::new(Usage::Live, target.binding(), self.channel.clone());
         let mut envelope = match &flow {
             Some(value) => Some(
                 envelopes
@@ -357,8 +361,8 @@ impl Inbound {
             .await
             .map_err(gateway)?;
         let request = Request::from_parts(head, body);
-        let mut response = upstream
-            .send(&dial, connection, request, &mut |_| Ok(()))
+        let (mut response, _) = upstream
+            .send(&dial, connection, request, None, &mut |_| Ok(()))
             .await
             .map_err(gateway)?;
 
@@ -407,8 +411,9 @@ impl Inbound {
         }
         let mut body = body;
         if let Some(nonce) = nonce {
+            let (binding, channel) = (response_binding(&nonce), self.channel.as_deref());
             let envelope = node
-                .sign(pod, Usage::Response, label, response_binding(&nonce), None)
+                .sign(pod, Usage::Response, label, binding, channel)
                 .map_err(internal)?;
             let text = encode_header(&envelope);
             // The output of a declassifier goes to the sink, and the receipt has its digest.
@@ -423,7 +428,7 @@ impl Inbound {
                 web::set_length(&mut head.headers, new.len());
                 body = Ok(web::held(node, pod, new).map_err(|_| BUSY)?);
             }
-            web::set_envelope(&mut head.headers, &text)?;
+            web::set_envelope(&mut head.headers, text).map_err(internal)?;
             gate.sent = Some(label);
         } else {
             self.remote.send.raise(&read(&node.store), label);

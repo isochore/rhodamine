@@ -13,7 +13,7 @@ mod verifier;
 
 pub use envelope::{
     FLOW_HEADER, decode_header, encode_header, http_binding, message_binding, response_binding,
-    sign,
+    seal, sign,
 };
 pub use label::{Guard, Label, OutOfRange, Transform, declassify};
 pub use sink::{Members, declassifier_uri, guard_applies, mcp_tools, members};

@@ -21,7 +21,8 @@ use hyper::rt::Executor as _;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
-use lattice::FLOW_HEADER;
+use lattice::proto::FlowEnvelope;
+use lattice::{FLOW_HEADER, encode_header};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -32,6 +33,7 @@ use crate::pod::{Pod, Reservation};
 use crate::policy::Violation;
 use crate::relay::Io;
 use crate::sync::lock;
+use crate::tls::Channel;
 
 /// A body that an adapter must change stays in memory up to this size.
 pub const MAX_BODY: usize = 4 << 20;
@@ -427,13 +429,8 @@ pub fn set_length(headers: &mut HeaderMap, length: usize) {
 }
 
 /// Sets the header with an envelope.
-pub fn set_envelope(headers: &mut HeaderMap, value: &str) -> Result<(), Problem> {
-    let value = value.parse().map_err(|_| {
-        Problem::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the envelope is not valid",
-        )
-    })?;
+pub fn set_envelope(headers: &mut HeaderMap, value: String) -> io::Result<()> {
+    let value = HeaderValue::from_maybe_shared(Bytes::from(value)).map_err(io::Error::other)?;
     headers.insert(FLOW_HEADER, value);
     Ok(())
 }
@@ -565,11 +562,11 @@ impl Dial {
 pub struct Server {
     pub io: Io,
     pub h2: bool,
-    /// A tunnel carries the stream, so its label can rise after the envelope of a message.
-    pub framed: bool,
+    /// The tunnel that carries the stream. Its label can rise after the envelope of a message.
+    pub channel: Option<Arc<Channel>>,
 }
 
-/// The check before an endpoint gets data of the pod. It gets the value of [`Server::framed`].
+/// The check before an endpoint gets data of the pod. It learns whether a tunnel carries the data.
 pub type Start<'a> = &'a mut (dyn FnMut(bool) -> io::Result<()> + Send);
 /// A connection that opens.
 pub type Opening<'a> = Pin<Box<dyn Future<Output = io::Result<Server>> + Send + 'a>>;
@@ -582,7 +579,7 @@ type User = Arc<DropGuard>;
 struct Http2 {
     sender: http2::SendRequest<Body>,
     user: User,
-    framed: bool,
+    channel: Option<Arc<Channel>>,
 }
 
 enum Sender {
@@ -594,7 +591,7 @@ enum Sender {
 pub struct Connection {
     sender: Sender,
     user: User,
-    framed: bool,
+    channel: Option<Arc<Channel>>,
     fresh: bool,
 }
 
@@ -678,7 +675,7 @@ impl Upstream {
 
     async fn connect(&self, dial: &Dial, start: Start<'_>) -> io::Result<Connection> {
         let memory = self.pod.admit(&self.node)?;
-        let Server { io, h2, framed } = (self.dialer)(dial, start).await?;
+        let Server { io, h2, channel } = (self.dialer)(dial, start).await?;
         let io = TokioIo::new(io);
         let unused = CancellationToken::new();
         let user = Arc::new(unused.clone().drop_guard());
@@ -710,7 +707,7 @@ impl Upstream {
         Ok(Connection {
             sender,
             user,
-            framed,
+            channel,
             fresh: true,
         })
     }
@@ -724,14 +721,14 @@ impl Upstream {
                 let Http2 {
                     mut sender,
                     user,
-                    framed,
+                    channel,
                 } = shared.clone();
                 if sender.ready().await.is_ok() {
                     let sender = Sender::H2(sender);
                     return Ok(Connection {
                         sender,
                         user,
-                        framed,
+                        channel,
                         fresh: false,
                     });
                 }
@@ -756,7 +753,7 @@ impl Upstream {
             Sender::H2(sender) => Some(Http2 {
                 sender: sender.clone(),
                 user: connection.user.clone(),
-                framed: connection.framed,
+                channel: connection.channel.clone(),
             }),
         };
         *current = Some((dial.clone(), shared));
@@ -765,16 +762,24 @@ impl Upstream {
 
     /// Sends a request. If a reused connection closed before it took the request, this sends the
     /// request again on a different connection. That one can have a different endpoint, so `start`
-    /// comes before each connection takes the request.
+    /// comes before each connection takes the request, and `envelope` gets the authentication for it.
+    /// Returns the tunnel that authenticates the envelope of the response too.
     pub async fn send(
         &self,
         dial: &Dial,
         mut connection: Connection,
         mut request: Request<Body>,
+        mut envelope: Option<FlowEnvelope>,
         start: Start<'_>,
-    ) -> io::Result<Response<Body>> {
+    ) -> io::Result<(Response<Body>, Option<Arc<Channel>>)> {
         loop {
-            start(connection.framed)?;
+            start(connection.channel.is_some())?;
+            // TLS in a tunnel ends at the server, which does not have the keys of the tunnel.
+            let channel = connection.channel.clone().filter(|_| dial.tls().is_none());
+            if let Some(envelope) = &mut envelope {
+                self.node.seal(envelope, channel.as_deref())?;
+                set_envelope(request.headers_mut(), encode_header(envelope))?;
+            }
             let is_h2 = matches!(connection.sender, Sender::H2(_));
             set_version(&mut request, is_h2, dial.tls().is_some())?;
             let result = match &mut connection.sender {
@@ -784,7 +789,7 @@ impl Upstream {
             match result {
                 Ok(response) => {
                     connection.fresh = false;
-                    return Ok(response.map(|body| {
+                    let response = response.map(|body| {
                         Answer {
                             body,
                             ended: false,
@@ -792,7 +797,8 @@ impl Upstream {
                             free: self.free.clone(),
                         }
                         .boxed_unsync()
-                    }));
+                    });
+                    return Ok((response, channel));
                 }
                 Err(mut error) => match error.take_message() {
                     Some(message) if !connection.fresh => request = message,
@@ -858,9 +864,12 @@ fn cause(error: &hyper::Error) -> io::Error {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use lattice::Label;
+    use lattice::proto::{PublicKey, Usage};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+    use crate::sync::write;
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         pairs
@@ -956,15 +965,17 @@ mod tests {
         let pod = Pod::new("pod/a".into(), Default::default(), None, node.pod_memory);
         let (accepted, mut servers) = tokio::sync::mpsc::unbounded_channel();
         let first = AtomicBool::new(true);
+        let [tunnel, _] = Channel::pair("a");
         let upstream = Upstream::new(node, Arc::new(pod), move |_, _| {
             let (client, server) = tokio::io::duplex(1024);
             accepted.send(server).unwrap();
-            let (io, framed) = (Box::new(client), !first.swap(false, Ordering::Relaxed));
+            let is_first = first.swap(false, Ordering::Relaxed);
+            let channel = (!is_first).then(|| tunnel.clone());
             Box::pin(async move {
                 Ok(Server {
-                    io,
+                    io: Box::new(client),
                     h2: false,
-                    framed,
+                    channel,
                 })
             })
         });
@@ -974,14 +985,14 @@ mod tests {
         let connection = upstream.prepare(&dial, &mut pass).await.unwrap();
         let mut server = servers.recv().await.unwrap();
         let (response, _) = tokio::join!(
-            upstream.send(&dial, connection, request(), &mut pass),
+            upstream.send(&dial, connection, request(), None, &mut pass),
             async {
                 server.read_u8().await.unwrap();
                 let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
                 server.write_all(answer).await.unwrap();
             }
         );
-        assert_eq!(response.unwrap().status(), StatusCode::OK);
+        assert_eq!(response.unwrap().0.status(), StatusCode::OK);
 
         let connection = upstream.prepare(&dial, &mut pass).await.unwrap();
         drop(server);
@@ -990,7 +1001,7 @@ mod tests {
             false => Ok(()),
         };
         let (response, sent) = tokio::join!(
-            upstream.send(&dial, connection, request(), &mut first_only),
+            upstream.send(&dial, connection, request(), None, &mut first_only),
             async {
                 let mut server = servers.recv().await.unwrap();
                 server.read(&mut [0; 1]).await.unwrap()
@@ -1001,6 +1012,74 @@ mod tests {
             response.unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[tokio::test]
+    async fn envelope_belongs_to_the_connection_that_takes_the_request() {
+        let node = Node::for_test(MAX_BODY);
+        let key = node.keys.current(Usage::Live);
+        let known = PublicKey {
+            node: node.name.clone(),
+            ..key.public.clone()
+        };
+        write(&node.store).verifier.set_key(&known).unwrap();
+        let pod = Pod::new("pod/a".into(), Default::default(), None, node.pod_memory);
+        let (pod, [client, server]) = (Arc::new(pod), Channel::pair(&node.name));
+        let tls = Dial {
+            security: Security::Proxy("a.test".to_owned()),
+            ..Default::default()
+        };
+        for (dial, channels, is_signed) in [
+            (Dial::default(), [Some(&client), None], [false, true]),
+            (Dial::default(), [None, Some(&client)], [true, false]),
+            (tls, [Some(&client), Some(&client)], [true, true]),
+        ] {
+            let (accepted, mut servers) = tokio::sync::mpsc::unbounded_channel();
+            let channels = std::sync::Mutex::new(channels.map(|c| c.cloned()).into_iter());
+            let upstream = Upstream::new(node.clone(), pod.clone(), move |_, _| {
+                let (client, server) = tokio::io::duplex(4096);
+                accepted.send(server).unwrap();
+                let channel = lock(&channels).next().unwrap();
+                Box::pin(async {
+                    Ok(Server {
+                        io: Box::new(client),
+                        h2: false,
+                        channel,
+                    })
+                })
+            });
+            let (mut old, mut pass) = (None, |_| Ok(()));
+            for is_signed in is_signed {
+                let connection = upstream.prepare(&dial, &mut pass).await.unwrap();
+                // The first connection closes before it takes the second request.
+                drop(old.take());
+                let envelope = node
+                    .envelope(&pod, Usage::Live, Label::BOTTOM, [1; 32], None)
+                    .unwrap();
+                let request = Request::get("/").body(full("")).unwrap();
+                let (sent, head) = tokio::join!(
+                    upstream.send(&dial, connection, request, Some(envelope), &mut pass),
+                    async {
+                        let mut server = servers.recv().await.unwrap();
+                        let mut head = Vec::new();
+                        while !head.ends_with(b"\r\n\r\n") {
+                            head.push(server.read_u8().await.unwrap());
+                        }
+                        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                        server.write_all(answer).await.unwrap();
+                        old = Some(server);
+                        String::from_utf8(head).unwrap()
+                    }
+                );
+                assert_eq!(sent.unwrap().1.is_none(), is_signed);
+                let value = head.split_once("x-laminar-flow-bin: ").unwrap().1;
+                let value = value.split("\r\n").next().unwrap();
+                let envelope = lattice::decode_header(value.as_bytes()).unwrap();
+                let tunnel = (!is_signed).then_some(&*server);
+                let got = node.verify(&envelope, Usage::Live, &[1; 32], tunnel);
+                assert_eq!(got, Ok(Label::BOTTOM));
+            }
+        }
     }
 
     #[tokio::test]

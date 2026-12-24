@@ -32,7 +32,7 @@ message FlowEnvelope {
   bytes binding_sha256 = 7;
   string source_workload_id = 8; // spiffe://<trust domain>/ns/<namespace>/sa/<name>
   string attesting_node_id = 9;
-  bytes signature = 10; // Ed25519, 64 bytes
+  bytes signature = 10; // Ed25519, 64 bytes; in a tunnel, HMAC-SHA256, 32 bytes
   // The server to which the application sent the request, as an address of 16 bytes
   // (IPv4-mapped for IPv4) and a big-endian port. Only for USAGE_LIVE.
   bytes destination = 11;

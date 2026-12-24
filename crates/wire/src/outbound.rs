@@ -191,14 +191,16 @@ impl Outbound {
             _ => {}
         }
         let stream = pod.netns()?.connect(route.address).await?;
-        let io: Io = match &route.node {
+        let (io, channel): (Io, _) = match &route.node {
             None => {
                 // The node of a new governed pod does not have each such connection in its proxy.
-                Watched::without_tunnel(Box::new(stream), &self.node, pod, route.address)
+                let stream = Box::new(stream);
+                let io = Watched::without_tunnel(stream, &self.node, pod, route.address);
+                (io, None)
             }
             Some(name) => {
                 let tls = &self.node.tls;
-                let stream = tls.connect(stream, route.address.ip(), name).await?;
+                let (stream, channel) = tls.connect(stream, route.address.ip(), name).await?;
                 let opaque = dial.opaque || dial.tls().is_some();
                 let mut tunnel =
                     Tunnel::open(stream, &self.node, pod, &self.remote, opaque).await?;
@@ -210,7 +212,7 @@ impl Outbound {
                         .rejected(pod, &self.remote.describe("http"), "wrong_workload");
                     return Err(denied("the server is a different workload"));
                 }
-                Box::new(tunnel)
+                (Box::new(tunnel), Some(Arc::new(channel)))
             }
         };
         let (io, h2) = match &dial.security {
@@ -229,11 +231,7 @@ impl Outbound {
             ),
             Security::Client | Security::Tunnel(_) => (io, dial.h2),
         };
-        Ok(Server {
-            io,
-            h2,
-            framed: route.node.is_some(),
-        })
+        Ok(Server { io, h2, channel })
     }
 
     async fn intercept(&self, app: Io) -> io::Result<(Io, String)> {
@@ -429,12 +427,12 @@ impl Outbound {
         }
         let connection = connection.map_err(|e| Problem::gateway(pod, &e))?;
 
-        let mut nonce = None;
+        let mut live = None;
         let mut has_calls = false;
         let Message { mut head, mut body } = message;
         if in_cluster {
             let envelope = node
-                .sign(
+                .envelope(
                     pod,
                     Usage::Live,
                     label,
@@ -442,7 +440,6 @@ impl Outbound {
                     Some(self.remote.address),
                 )
                 .map_err(internal)?;
-            let text = encode_header(&envelope);
             gate.sent = Some(label);
             if dial.tls().is_some() {
                 // The proxy of the destination sees an opaque stream, so it does not find the header.
@@ -466,9 +463,11 @@ impl Outbound {
                     body = Ok(web::held(node, pod, new).map_err(|_| BUSY)?);
                 }
             }
-            web::set_envelope(&mut head.headers, &text)?;
-            nonce = <[u8; 16]>::try_from(envelope.nonce).ok();
+            live = Some(envelope);
         }
+        let nonce = live
+            .as_ref()
+            .and_then(|e| <[u8; 16]>::try_from(&*e.nonce).ok());
         let body = match body {
             Ok(data) => {
                 if !is_empty || declassified.is_some() {
@@ -491,11 +490,12 @@ impl Outbound {
                 None => Ok(()),
             }
         };
-        let mut response = upstream
+        let (mut response, channel) = upstream
             .send(
                 &dial,
                 connection,
                 Request::from_parts(head, body),
+                live,
                 &mut start,
             )
             .await
@@ -520,7 +520,7 @@ impl Outbound {
         web::end_connection_headers(&mut head.headers);
         intake.chunk().map_err(internal)?;
         let mut envelopes =
-            nonce.map(|nonce| Envelopes::new(Usage::Response, response_binding(&nonce), false));
+            nonce.map(|nonce| Envelopes::new(Usage::Response, response_binding(&nonce), channel));
         if let (Some(envelopes), Some(value)) = (&mut envelopes, &flow) {
             envelopes
                 .header(&mut intake, value.as_bytes())

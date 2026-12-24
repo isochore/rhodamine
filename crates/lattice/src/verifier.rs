@@ -154,6 +154,35 @@ impl Verifier {
         now_ms: i64,
         record: impl FnOnce(ReplayId) -> Result<(), VerifyError>,
     ) -> Result<Label, VerifyError> {
+        let label = self.check(envelope, binding, now_ms, |key, message| {
+            verify_strict(key, message, &envelope.signature)
+        })?;
+        if envelope.usage() != Usage::Stored {
+            record(replay_id(envelope))?;
+        }
+        Ok(label)
+    }
+
+    /// Does the checks of [`Self::verify`] for an envelope from a channel that authenticates its
+    /// peer and does not repeat data. `authentic` gets the signed bytes, and takes the place of the
+    /// check of the signature.
+    pub fn verify_in_channel(
+        &self,
+        envelope: &FlowEnvelope,
+        binding: &[u8; 32],
+        now_ms: i64,
+        authentic: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Label, VerifyError> {
+        self.check(envelope, binding, now_ms, |_, message| authentic(message))
+    }
+
+    fn check(
+        &self,
+        envelope: &FlowEnvelope,
+        binding: &[u8; 32],
+        now_ms: i64,
+        authentic: impl FnOnce(&VerifyingKey, &[u8]) -> bool,
+    ) -> Result<Label, VerifyError> {
         let message = signed_bytes(envelope)?;
         let stored = envelope.usage() == Usage::Stored;
         let usage = if stored { Usage::Stored } else { Usage::Live };
@@ -168,7 +197,7 @@ impl Verifier {
         if envelope.binding_sha256 != binding {
             return Err(VerifyError::Binding);
         }
-        if !verify_strict(&key.public, &message, &envelope.signature) {
+        if !authentic(&key.public, &message) {
             return Err(VerifyError::Signature);
         }
         let issued = envelope.issued_at_unix_ms;
@@ -179,11 +208,7 @@ impl Verifier {
             return Err(VerifyError::Clock);
         }
         let label = <[u8; 16]>::try_from(&*envelope.label).map_err(|_| VerifyError::Malformed)?;
-        let label = self.translate(Label::from_bytes(label))?;
-        if !stored {
-            record(replay_id(envelope))?;
-        }
-        Ok(label)
+        self.translate(Label::from_bytes(label))
     }
 }
 

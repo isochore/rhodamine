@@ -98,7 +98,7 @@ The label `kind` has the name of the event kind, for example `KIND_VIOLATION`. T
 | `laminar_wire_violations_audited_total` | Counter | | Flows in the proxy that violate a guard in audit mode. |
 | `laminar_wire_declassifications_total` | Counter | | Outputs of the declassifiers on this node. |
 | `laminar_wire_envelopes_rejected_total` | Counter | `reason` | Envelopes that the proxy rejected, and connections without a necessary tunnel. |
-| `laminar_wire_clock_difference_seconds` | Histogram | | Difference between the time of a signed envelope and the clock of the receiver. |
+| `laminar_wire_clock_difference_seconds` | Histogram | | Difference between the time of an envelope and the clock of the receiver. |
 | `laminar_wire_memory_refused_total` | Counter | | Connections and messages above the memory limit of a pod. |
 | `laminar_wire_reports_dropped_total` | Counter | | Events and receipts that found a full queue to the agent, or 1024 reports of the same pod in it. |
 
@@ -108,7 +108,7 @@ If a receipt does not fit in the queue, the proxy counts it in `laminar_wire_rep
 
 [Troubleshooting](../operations/troubleshooting.md#reasons-of-a-rejected-envelope) has the cause and the correction for each `reason`: `malformed`, `unknown_key`, `key_expired`, `binding`, `signature`, `clock`, `dictionary_epoch`, `replay`, `replay_cache_full`, `no_tunnel`, and `wrong_workload`.
 
-The clock difference is always positive, so it does not show which clock is late. It includes the time in the network. Envelopes of stored messages, and envelopes without a valid signature, are not included. The upper limits of the buckets are 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, and 60 seconds.
+The clock difference is always positive, so it does not show which clock is late. It includes the time in the network. Envelopes of stored messages, and envelopes that are not authentic, are not included. The upper limits of the buckets are 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, and 60 seconds.
 
 ## Enforcer
 

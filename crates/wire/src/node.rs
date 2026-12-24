@@ -27,7 +27,7 @@ use crate::names::Names;
 use crate::pod::{self, DNS_PORT, Pod};
 use crate::policy::{Policy, Violation};
 use crate::sync::{lock, read, write};
-use crate::tls::Tls;
+use crate::tls::{Channel, Tls};
 
 /// The nonces of one workload: about 6500 requests each second through gateways.
 const NONCES: usize = 1 << 17;
@@ -403,9 +403,9 @@ impl Node {
         read(&self.store).carry(label)
     }
 
-    /// Signs a label of a pod for one message. Only a live envelope has a destination: the address
-    /// that the application used.
-    pub fn sign(
+    /// Makes the envelope for a label of a pod and one message. [`Self::seal`] must complete it. Only a
+    /// live envelope has a destination: the address that the application used.
+    pub fn envelope(
         &self,
         pod: &Pod,
         usage: Usage,
@@ -413,14 +413,12 @@ impl Node {
         binding: [u8; 32],
         destination: Option<SocketAddr>,
     ) -> io::Result<FlowEnvelope> {
-        let key = self.keys.current(usage);
         let destination = destination.map(|to| {
             let (ip, port) = (Addr::from(to.ip()).0, to.port().to_be_bytes());
             [&ip[..], &port].concat()
         });
-        let mut envelope = FlowEnvelope {
+        Ok(FlowEnvelope {
             usage: usage.into(),
-            key_epoch: key.public.epoch,
             label: self.stamp(label).to_bytes().to_vec(),
             issued_at_unix_ms: now_ms(),
             nonce: random::<16>()?.to_vec(),
@@ -429,40 +427,67 @@ impl Node {
             attesting_node_id: self.name.clone(),
             destination: destination.unwrap_or_default(),
             ..Default::default()
-        };
-        lattice::sign(&key.signing, &mut envelope).map_err(io::Error::other)?;
-        Ok(envelope)
+        })
     }
 
-    /// Signs a live envelope again without its destination.
-    pub fn sign_copy(&self, mut envelope: FlowEnvelope) -> io::Result<FlowEnvelope> {
-        let key = self.keys.current(Usage::Live);
+    /// Authenticates an envelope: with the key of the tunnel if its two ends are the proxies that
+    /// make and verify the envelope, and with a signature for all other receivers.
+    pub fn seal(&self, envelope: &mut FlowEnvelope, channel: Option<&Channel>) -> io::Result<()> {
+        let key = self.keys.current(envelope.usage());
         envelope.key_epoch = key.public.epoch;
-        envelope.destination.clear();
-        lattice::sign(&key.signing, &mut envelope).map_err(io::Error::other)?;
+        match channel {
+            Some(channel) => lattice::seal(envelope, |message| Ok(channel.seal(message))),
+            None => lattice::sign(&key.signing, envelope),
+        }
+        .map_err(io::Error::other)
+    }
+
+    /// Makes an envelope without a destination, and authenticates it.
+    pub fn sign(
+        &self,
+        pod: &Pod,
+        usage: Usage,
+        label: Label,
+        binding: [u8; 32],
+        channel: Option<&Channel>,
+    ) -> io::Result<FlowEnvelope> {
+        let mut envelope = self.envelope(pod, usage, label, binding, None)?;
+        self.seal(&mut envelope, channel)?;
         Ok(envelope)
     }
 
-    /// Verifies an envelope that must have this usage. With `once`, it is an error if the envelope was
-    /// verified before. TLS does this for a tunnel, and a response has the nonce of one request.
+    /// Signs a live envelope without its destination.
+    pub fn sign_copy(&self, mut envelope: FlowEnvelope) -> io::Result<FlowEnvelope> {
+        envelope.destination.clear();
+        self.seal(&mut envelope, None)?;
+        Ok(envelope)
+    }
+
+    /// Verifies an envelope that must have this usage. The proxy at the other end of `channel` must have
+    /// made it, or without a tunnel, it must have a signature. A live envelope with a signature is valid
+    /// one time. TLS does this for a tunnel, and a response has the nonce of one request.
     pub fn verify(
         &self,
         envelope: &FlowEnvelope,
         usage: Usage,
         binding: &[u8; 32],
-        once: bool,
+        channel: Option<&Channel>,
     ) -> Result<Label, VerifyError> {
         if envelope.usage() != usage {
             return Err(VerifyError::Binding);
         }
         let now = now_ms();
-        let result = read(&self.store)
-            .verifier
-            .verify(envelope, binding, now, |id| match once {
-                true => lock(&self.nonces).insert(&envelope.source_workload_id, id, now),
-                false => Ok(()),
-            });
-        // Before these results, the verifier found a correct signature.
+        let verifier = &read(&self.store).verifier;
+        let result = match channel {
+            Some(channel) => verifier.verify_in_channel(envelope, binding, now, |message| {
+                channel.is_authentic(envelope, message)
+            }),
+            None => verifier.verify(envelope, binding, now, |id| match usage {
+                Usage::Live => lock(&self.nonces).insert(&envelope.source_workload_id, id, now),
+                _ => Ok(()),
+            }),
+        };
+        // Before these results, the verifier found that the envelope is authentic.
         if usage != Usage::Stored && matches!(result, Ok(_) | Err(VerifyError::Clock)) {
             let difference = now.abs_diff(envelope.issued_at_unix_ms);
             self.metrics.clock(Duration::from_millis(difference));
@@ -617,26 +642,48 @@ mod tests {
     }
 
     #[test]
-    fn envelope_is_valid_again_only_in_a_channel_that_does_not_repeat() {
+    fn signature_is_for_one_use_outside_of_a_tunnel() {
         let node = Node::for_test(0);
         let pod = Pod::new("pod/a".into(), proto::Pod::default(), None, 0);
-        let envelope = node
-            .sign(&pod, Usage::Live, Label::BOTTOM, [1; 32], None)
-            .unwrap();
+        let [client, server] = Channel::pair(&node.name);
+        let sign = |usage, channel| {
+            node.sign(&pod, usage, Label::BOTTOM, [1; 32], channel)
+                .unwrap()
+        };
+        let signed = sign(Usage::Live, None);
+        let sealed = sign(Usage::Live, Some(&client));
+        let response = sign(Usage::Response, None);
         let key = node.keys.current(Usage::Live);
         let known = proto::PublicKey {
             node: node.name.clone(),
             ..key.public.clone()
         };
         write(&node.store).verifier.set_key(&known).unwrap();
-        for (once, want) in [
-            (false, Ok(Label::BOTTOM)),
-            (false, Ok(Label::BOTTOM)),
-            (true, Ok(Label::BOTTOM)),
-            (true, Err(VerifyError::Replay)),
+        let tunnel = Some(&*server);
+        let (valid, wrong) = (Ok(Label::BOTTOM), Err(VerifyError::Signature));
+        for (name, envelope, channel, want) in [
+            ("signed", &signed, None, valid),
+            ("signed again", &signed, None, Err(VerifyError::Replay)),
+            ("signed in a tunnel", &signed, tunnel, wrong),
+            ("sealed", &sealed, tunnel, valid),
+            ("sealed again", &sealed, tunnel, valid),
+            ("sealed without a tunnel", &sealed, None, wrong),
+            ("response", &response, None, valid),
+            ("response again", &response, None, valid),
         ] {
-            let got = node.verify(&envelope, Usage::Live, &[1; 32], once);
-            assert_eq!(got, want);
+            let got = node.verify(envelope, envelope.usage(), &[1; 32], channel);
+            assert_eq!(got, want, "{name}");
         }
+        assert_eq!(
+            node.verify(&sealed, Usage::Live, &[2; 32], tunnel),
+            Err(VerifyError::Binding)
+        );
+        write(&node.store)
+            .verifier
+            .remove_key(&node.name, Usage::Live, known.epoch);
+        assert_eq!(
+            node.verify(&sealed, Usage::Live, &[1; 32], tunnel),
+            Err(VerifyError::UnknownKey)
+        );
     }
 }

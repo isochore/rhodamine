@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -251,6 +252,11 @@ func envelopes() any {
 	}
 	nodeA, nodeB, storage := private("node-a", "LIVE"), private("node-b", "LIVE"), private("node-a", "STORED")
 	good := signed(nodeA, nil, nil)
+	// In a tunnel, a MAC takes the place of the signature.
+	tunnelKey := seed("tunnel")
+	mac := hmac.New(sha256.New, tunnelKey)
+	mac.Write(signedBytes(live()))
+	sealed := signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Signature = mac.Sum(nil) })
 	accept := func(h string, binding [32]byte, now int64, l lattice.Label) step {
 		want := label(l)
 		return step{Header: h, Binding: hex.EncodeToString(binding[:]), NowMs: now, Label: &want}
@@ -312,6 +318,7 @@ func envelopes() any {
 		{"removed_destination", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Destination = nil }), t0, lattice.ErrSignature)}},
 		{"no_destination", 8, []step{accept(signed(nodeA, func(e *pb.FlowEnvelope) { e.Destination = nil }, nil), httpBinding, t0, taint)}},
 		{"no_signature", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Signature = nil }), t0, lattice.ErrSignature)}},
+		{"mac_of_a_tunnel", 8, []step{reject(sealed, t0, lattice.ErrSignature)}},
 		{"other_binding", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.BindingSha256 = responseBinding[:] }, nil), t0, lattice.ErrBinding)}},
 		{"other_key_epoch", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.KeyEpoch = 6 }, nil), t0, lattice.ErrUnknownKey)}},
 		{"other_node", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.AttestingNodeId = "node-c" }, nil), t0, lattice.ErrUnknownKey)}},
@@ -350,7 +357,8 @@ func envelopes() any {
 			"response": map[string]string{"nonce": hex.EncodeToString(nonce[:]), "want": hex.EncodeToString(responseBinding[:])},
 			"message":  map[string]string{"topic": "claims.new", "event_id": "event-1", "payload_digest": hex.EncodeToString(payload[:]), "want": hex.EncodeToString(messageBinding[:])},
 		},
-		"signed_bytes": signedBytes(live()),
+		"signed_bytes": hex.EncodeToString(signedBytes(live())),
+		"tunnel":       map[string]string{"key": hex.EncodeToString(tunnelKey), "header": sealed},
 		"verify":       cases,
 	}
 }
@@ -365,7 +373,7 @@ func header(e *pb.FlowEnvelope) string {
 
 // signedBytes builds the byte string of RFC section 5.4 for the first case,
 // without the code that it tests.
-func signedBytes(e *pb.FlowEnvelope) string {
+func signedBytes(e *pb.FlowEnvelope) []byte {
 	var b bytes.Buffer
 	b.WriteString("laminar/flow/v1\x00")
 	b.WriteByte(0)
@@ -380,7 +388,7 @@ func signedBytes(e *pb.FlowEnvelope) string {
 	b.WriteString("node-a")
 	b.Write([]byte{0, 18})
 	b.Write(e.Destination)
-	return hex.EncodeToString(b.Bytes())
+	return b.Bytes()
 }
 
 func nodeKeys() []nodeKey {

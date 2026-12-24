@@ -161,7 +161,7 @@ type FlowEnvelope struct {
 	BindingSha256    []byte                 `protobuf:"bytes,7,opt,name=binding_sha256,json=bindingSha256,proto3" json:"binding_sha256,omitempty"`
 	SourceWorkloadId string                 `protobuf:"bytes,8,opt,name=source_workload_id,json=sourceWorkloadId,proto3" json:"source_workload_id,omitempty"` // spiffe://<trust domain>/ns/<namespace>/sa/<name>
 	AttestingNodeId  string                 `protobuf:"bytes,9,opt,name=attesting_node_id,json=attestingNodeId,proto3" json:"attesting_node_id,omitempty"`
-	Signature        []byte                 `protobuf:"bytes,10,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519, 64 bytes
+	Signature        []byte                 `protobuf:"bytes,10,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519, 64 bytes; in a tunnel, HMAC-SHA256, 32 bytes
 	// The server to which the application sent the request, as an address of 16 bytes
 	// (IPv4-mapped for IPv4) and a big-endian port. Only for USAGE_LIVE.
 	Destination   []byte `protobuf:"bytes,11,opt,name=destination,proto3" json:"destination,omitempty"`

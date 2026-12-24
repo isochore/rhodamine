@@ -18,6 +18,7 @@ use crate::kafka::{Delivery, MessageHooks};
 use crate::pod::Reservation;
 use crate::relay::{Gate, Intake, denied};
 use crate::sync::{lock, read};
+use crate::tls::Channel;
 use crate::web::{self, Body};
 
 /// Stamps and reads `STORED` envelopes for one connection or one request.
@@ -76,7 +77,7 @@ impl MessageHooks for Messages {
             .map_err(|_| VerifyError::Malformed)
             .and_then(|e| {
                 Ok((
-                    intake.node.verify(&e, Usage::Stored, &binding, false)?,
+                    intake.node.verify(&e, Usage::Stored, &binding, None)?,
                     e.source_workload_id,
                 ))
             });
@@ -105,7 +106,7 @@ impl MessageHooks for Messages {
 pub struct Envelopes {
     usage: Usage,
     binding: [u8; 32],
-    once: bool,
+    channel: Option<Arc<Channel>>,
     header: Option<FlowEnvelope>,
 }
 
@@ -120,21 +121,20 @@ fn without_destination(envelope: FlowEnvelope) -> FlowEnvelope {
 }
 
 impl Envelopes {
-    /// Makes the state for a message with this binding. With `once`, an envelope is valid one time.
-    pub fn new(usage: Usage, binding: [u8; 32], once: bool) -> Self {
+    /// Makes the state for a message with this binding, which came through `channel`.
+    pub fn new(usage: Usage, binding: [u8; 32], channel: Option<Arc<Channel>>) -> Self {
         Self {
             usage,
             binding,
-            once,
+            channel,
             header: None,
         }
     }
 
     fn open(&self, intake: &mut Intake, value: &[u8]) -> io::Result<FlowEnvelope> {
         let verified = decode_header(value).and_then(|e| {
-            let label = intake
-                .node
-                .verify(&e, self.usage, &self.binding, self.once)?;
+            let channel = self.channel.as_deref();
+            let label = intake.node.verify(&e, self.usage, &self.binding, channel)?;
             Ok((label, e))
         });
         match verified {

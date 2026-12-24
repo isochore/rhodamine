@@ -4,7 +4,8 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use lattice::proto::Usage;
+use aws_lc_rs::hmac;
+use lattice::proto::{FlowEnvelope, Usage};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ResolvesClientCert, Resumption};
 use rustls::crypto::{
@@ -16,8 +17,8 @@ use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::TLS13;
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, RootCertStore,
-    ServerConfig, SignatureScheme,
+    CertificateError, ClientConfig, ConnectionCommon, DigitallySignedStruct, DistinguishedName,
+    Error, RootCertStore, ServerConfig, SignatureScheme,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
@@ -29,6 +30,12 @@ use crate::web::Dial;
 
 /// The ALPN value of the tunnel.
 pub const TUNNEL: &[u8] = b"laminar/1";
+
+/// The exporter label of the keys of a tunnel (RFC 5705 section 4).
+const EXPORTER: &[u8] = b"EXPERIMENTAL laminar/flow/v1";
+/// The exporter contexts: the side that sends the data.
+const CLIENT: &[u8] = b"client";
+const SERVER: &[u8] = b"server";
 
 /// DER of a SubjectPublicKeyInfo with an Ed25519 key, before the key.
 const SPKI_PREFIX: [u8; 12] = [
@@ -55,6 +62,37 @@ pub fn untrusted(error: &io::Error) -> Option<&'static str> {
         }
         _ => "other",
     })
+}
+
+/// The keys of one tunnel for its envelopes, one for each direction. Only the two proxies have them.
+#[derive(Debug)]
+pub struct Channel {
+    /// The node of the other proxy.
+    pub node: String,
+    send: hmac::Key,
+    receive: hmac::Key,
+}
+
+impl Channel {
+    fn new(node: String, send: &[u8; 32], receive: &[u8; 32]) -> Self {
+        let key = |secret: &[u8]| hmac::Key::new(hmac::HMAC_SHA256, secret);
+        Self {
+            node,
+            send: key(send),
+            receive: key(receive),
+        }
+    }
+
+    /// Authenticates the signed bytes of an envelope for the other proxy.
+    pub fn seal(&self, message: &[u8]) -> Vec<u8> {
+        hmac::sign(&self.send, message).as_ref().to_vec()
+    }
+
+    /// Reports whether the envelope with these signed bytes is from the other proxy.
+    pub fn is_authentic(&self, envelope: &FlowEnvelope, message: &[u8]) -> bool {
+        envelope.attesting_node_id == self.node
+            && hmac::verify(&self.receive, message, &envelope.signature).is_ok()
+    }
 }
 
 /// The TLS configurations of the proxy.
@@ -123,11 +161,11 @@ impl Tls {
         })
     }
 
-    /// Accepts a tunnel. Returns the stream and the node of the client.
-    pub async fn accept(&self, io: Io) -> io::Result<(Io, String)> {
+    /// Accepts a tunnel.
+    pub async fn accept(&self, io: Io) -> io::Result<(Io, Channel)> {
         let stream = self.acceptor.accept(io).await?;
-        let node = self.node(stream.get_ref().1.peer_certificates())?;
-        Ok((Box::new(stream), node))
+        let channel = self.channel(stream.get_ref().1, [SERVER, CLIENT])?;
+        Ok((Box::new(stream), channel))
     }
 
     /// Opens a tunnel to a pod on `node`.
@@ -136,18 +174,19 @@ impl Tls {
         io: impl Stream + 'static,
         pod: IpAddr,
         node: &str,
-    ) -> io::Result<Io> {
+    ) -> io::Result<(Io, Channel)> {
         let stream = self
             .connector
             .connect(ServerName::IpAddress(pod.into()), io)
             .await?;
-        if self.node(stream.get_ref().1.peer_certificates())? != node {
+        let channel = self.channel(stream.get_ref().1, [CLIENT, SERVER])?;
+        if channel.node != node {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the key is not from the node of the pod",
             ));
         }
-        Ok(Box::new(stream))
+        Ok((Box::new(stream), channel))
     }
 
     /// Starts TLS with an upstream that has a certificate for the name in `dial`. Reports whether
@@ -173,19 +212,30 @@ impl Tls {
         Ok((Box::new(stream), h2))
     }
 
-    fn node(&self, certificates: Option<&[CertificateDer<'_>]>) -> io::Result<String> {
+    /// Makes the keys of a tunnel for the data from this side and from the other side.
+    fn channel<T>(
+        &self,
+        tls: &ConnectionCommon<T>,
+        [send, receive]: [&[u8]; 2],
+    ) -> io::Result<Channel> {
+        let certificates = tls.peer_certificates();
         let node = certificates.and_then(|c| c.first()).and_then(|c| {
             let store = read(&self.store);
             store
                 .tunnel_node(c.strip_prefix(&SPKI_PREFIX)?)
                 .map(str::to_owned)
         });
-        node.ok_or_else(|| {
+        let node = node.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the key is not in the key ring",
             )
-        })
+        })?;
+        let secret = |side| {
+            tls.export_keying_material([0; 32], EXPORTER, Some(side))
+                .map_err(io::Error::other)
+        };
+        Ok(Channel::new(node, &secret(send)?, &secret(receive)?))
     }
 }
 
@@ -353,8 +403,102 @@ impl ResolvesClientCert for OwnKey {
 }
 
 #[cfg(test)]
+impl Channel {
+    /// The two ends of a tunnel between two pods of one node.
+    pub fn pair(node: &str) -> [Arc<Self>; 2] {
+        let (client, server) = ([1; 32], [2; 32]);
+        [(client, server), (server, client)]
+            .map(|(send, receive)| Arc::new(Self::new(node.to_owned(), &send, &receive)))
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use lattice::proto::{ConfigDelta, PublicKey, Resource, resource::Kind};
+
+    use super::*;
     use crate::node::Node;
+    use crate::sync::write;
+
+    #[tokio::test]
+    async fn each_direction_of_each_tunnel_has_its_own_key() {
+        let nodes = ["a", "b"].map(|name| {
+            let mut node = Node::for_test(0);
+            Arc::get_mut(&mut node).unwrap().name = name.to_owned();
+            node
+        });
+        let upserts = nodes.iter().map(|node| {
+            let key = node.keys.current(Usage::Live);
+            Resource {
+                name: format!("key/{}", node.name),
+                kind: Some(Kind::PublicKey(PublicKey {
+                    node: node.name.clone(),
+                    ..key.public.clone()
+                })),
+            }
+        });
+        let ring = ConfigDelta {
+            upserts: upserts.collect(),
+            ..Default::default()
+        };
+        for node in &nodes {
+            write(&node.store).apply(ring.clone());
+        }
+        let [a, b] = &nodes;
+        let open = async || {
+            let (client, server) = tokio::io::duplex(1 << 14);
+            let (client, server) = tokio::try_join!(
+                a.tls.connect(client, [127, 0, 0, 1].into(), "b"),
+                b.tls.accept(Box::new(server)),
+            )
+            .unwrap();
+            (client.1, server.1)
+        };
+        let (client, server) = open().await;
+        let (other_client, _) = open().await;
+        for (from, node, to, message, want) in [
+            (&client, "a", &server, "m", true),
+            (&server, "b", &client, "m", true),
+            (&client, "a", &server, "n", false),
+            (&client, "b", &server, "m", false),
+            (&client, "b", &client, "m", false),
+            (&other_client, "a", &server, "m", false),
+        ] {
+            let envelope = FlowEnvelope {
+                attesting_node_id: node.to_owned(),
+                signature: from.seal(b"m"),
+                ..Default::default()
+            };
+            let got = to.is_authentic(&envelope, message.as_bytes());
+            assert_eq!(got, want, "{} from {node}: {message}", to.node);
+        }
+    }
+
+    #[test]
+    fn authentication_in_a_tunnel_has_the_format_of_the_rfc() {
+        #[derive(serde::Deserialize)]
+        struct Tunnel {
+            key: String,
+            header: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Vectors {
+            tunnel: Tunnel,
+        }
+        let vectors = include_str!("../../../test/vectors/envelope.json");
+        let Vectors { tunnel } = serde_json::from_str(vectors).unwrap();
+        let byte = |i: usize| u8::from_str_radix(&tunnel.key[2 * i..][..2], 16).unwrap();
+        let key = std::array::from_fn(byte);
+        let want = lattice::decode_header(tunnel.header.as_bytes()).unwrap();
+        let channel = Channel::new("node-a".to_owned(), &key, &key);
+        let mut got = want.clone();
+        lattice::seal(&mut got, |message| {
+            assert!(channel.is_authentic(&want, message));
+            Ok(channel.seal(message))
+        })
+        .unwrap();
+        assert_eq!(got, want);
+    }
 
     // The proxy accepts an envelope in a tunnel without a check for a second use.
     #[test]

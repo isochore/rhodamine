@@ -204,7 +204,7 @@ groups:
 | `LaminarFailOpen` | Data can leave without a check of the guards that need the proxy. | [Failure mode](../concepts/policies.md#failure-mode) |
 | `LaminarMapFull` | New flows of all pods on the node can fail. | [Kernel and scale](../limits.md#kernel-and-scale) |
 | `LaminarEnvelopeRejected` | The request or the message did not arrive. | [Reasons of a rejected envelope](troubleshooting.md#reasons-of-a-rejected-envelope) |
-| `LaminarClockDifference` | With a difference of more than 5 seconds, all requests with a signed label fail. | Synchronize the clocks. |
+| `LaminarClockDifference` | With a difference of more than 5 seconds, all requests with an envelope fail. | Synchronize the clocks. |
 | `LaminarEventsLost` | The guards stay in effect, but the record of the decisions has gaps. | [Wire proxy](../limits.md#wire-proxy) |
 | `LaminarMemoryRefused` | New connections of the pod fail. | [Other statuses](troubleshooting.md#other-statuses) |
 | `LaminarPolicyRejected` | A new version of a policy is not in effect, or new pods have no network. | [A policy is not accepted](troubleshooting.md#a-policy-is-not-accepted) |

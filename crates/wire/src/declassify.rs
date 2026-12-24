@@ -11,8 +11,7 @@ use lattice::proto::{
     DeclassifierBinding, Dictionary, Event, Receipt, Usage, event::Kind, node_report::Report,
 };
 use lattice::{
-    FLOW_HEADER, Label, Transform, declassify, decode_header, encode_header, http_binding,
-    response_binding,
+    FLOW_HEADER, Label, Transform, declassify, decode_header, http_binding, response_binding,
 };
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -93,7 +92,8 @@ pub async fn transform(
     })?;
 
     let bound = http_binding(Method::POST.as_str(), authority.as_str(), path);
-    let envelope = node.sign(&subject.pod, Usage::Live, label, bound, Some(address))?;
+    let envelope = node.envelope(&subject.pod, Usage::Live, label, bound, Some(address))?;
+    let nonce = <[u8; 16]>::try_from(&*envelope.nonce).map_err(|_| invalid())?;
     let mut request = Request::post(path)
         .body(web::full(body.clone()))
         .map_err(|_| invalid())?;
@@ -105,7 +105,6 @@ pub async fn transform(
         headers.insert(name, text(value)?);
     }
     headers.insert(header::HOST, text(authority.as_str())?);
-    headers.insert(FLOW_HEADER, text(&encode_header(&envelope))?);
     web::set_length(headers, body.len());
 
     let remote = Remote::new(node, address, TCP, None)?;
@@ -122,8 +121,8 @@ pub async fn transform(
     };
     let exchange = async {
         let connection = upstream.prepare(&dial, &mut |_| Ok(())).await?;
-        let response = upstream
-            .send(&dial, connection, request, &mut |_| Ok(()))
+        let (response, channel) = upstream
+            .send(&dial, connection, request, Some(envelope), &mut |_| Ok(()))
             .await?;
         let (mut head, body) = response.into_parts();
         if !head.status.is_success() {
@@ -133,15 +132,18 @@ pub async fn transform(
         let body = web::collect(node, &subject.pod, body)
             .await
             .map_err(io::Error::other)?;
-        Ok::<_, io::Error>(flow.zip(body.ok()).map(|(flow, body)| (head, flow, body)))
+        Ok::<_, io::Error>(
+            flow.zip(body.ok())
+                .map(|(flow, body)| (head, flow, body, channel)),
+        )
     };
-    let Some((head, flow, body)) = tokio::time::timeout(TIMEOUT, exchange).await?? else {
+    let Some((head, flow, body, channel)) = tokio::time::timeout(TIMEOUT, exchange).await?? else {
         return Ok(None);
     };
 
-    let nonce = <[u8; 16]>::try_from(envelope.nonce).map_err(|_| invalid())?;
     let reply = decode_header(flow.as_bytes()).and_then(|reply| {
-        let returned = node.verify(&reply, Usage::Response, &response_binding(&nonce), false)?;
+        let binding = response_binding(&nonce);
+        let returned = node.verify(&reply, Usage::Response, &binding, channel.as_deref())?;
         Ok((reply, returned))
     });
     let (reply, returned) = match reply {

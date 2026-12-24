@@ -1011,7 +1011,7 @@ async fn declassifier_lowers_the_label() {
     let is_two = |name: &&String| *name == "x-two";
     assert_eq!(orders[0].iter().filter(is_two).count(), 2);
 
-    // This envelope is valid at the declassifier.
+    // The signature is correct, but the application wrote this envelope and not the proxy.
     let binding = http_binding("POST", "scrubber.ns.svc.cluster.local:8080", "/clean");
     let envelope = host
         .node
@@ -1023,8 +1023,8 @@ async fn declassifier_lowers_the_label() {
     body["params"]["_meta"] = flow;
     *call.body_mut() = web::full(body.to_string());
     let status = text(send(&mut http, call).await).await.0;
-    assert_eq!(status, StatusCode::OK);
-    compare().await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(rejected(&host).await, "signature");
 
     // The type of the output decides how the proxy sends the label.
     let mut second = http1(client.dial(inside.at(80)).unwrap()).await;

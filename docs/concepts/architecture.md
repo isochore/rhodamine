@@ -211,12 +211,12 @@ sequenceDiagram
     Note over WA: Removes x-laminar-* headers<br/>Finds the lease, the method, and the MCP tool<br/>Compares the label with the guards
     WA->>WB: Opens a TLS 1.3 tunnel, sends its label
     Note over WB: Checks that the key belongs to<br/>the node of the client address
-    WA->>WB: Request with a signed envelope
+    WA->>WB: Request with an envelope
     Note over WB: Verifies the envelope<br/>Joins its label into the server
     WB->>S: Request
     S->>WB: Response
     Note over WB: Reads the label of the server<br/>Compares it with the guards for the client
-    WB->>WA: Response with a signed envelope
+    WB->>WA: Response with an envelope
     Note over WA: Joins the label of the response into the client
     WA->>C: Response
 ```
@@ -228,7 +228,7 @@ sequenceDiagram
 3. For each HTTP request, it removes all `x-laminar-*` headers of the application. It keeps the value of `x-laminar-lease`, which selects the [lease](../guides/context-leases.md).
 4. It reads the label and compares it with each guard of the destination. If a guard does not accept the label, the proxy answers with HTTP 403, or sends the request to a [declassifier](../guides/declassification.md).
 5. It selects an endpoint of the Service and connects to it from the network namespace of the pod. The server thus sees the address of the pod, and a NetworkPolicy continues to apply.
-6. It compares the label again, because the connection took time, and sends the request. If the destination is in the cluster, it adds the signed label. It does not send labels to destinations outside the cluster.
+6. It compares the label again, because the connection took time, and sends the request. If the destination is in the cluster, it adds an envelope with the label. It does not send labels to destinations outside the cluster.
 7. While it sends the body, it compares the label for each part. If the label increases above a guard, the proxy resets the request.
 8. It joins the source label of the server and the label in the response before the application receives the first byte.
 
@@ -237,9 +237,9 @@ If the proxy cannot read the traffic, for example TLS of the application, it cop
 ### Inbound
 
 1. The kernel gives a connection from a governed pod to the listener of the wire proxy. The destination port does not change. In `ContextLeaseScope`, the kernel gives the connections of all clients to the proxy, because each request needs a lease.
-2. The proxies authenticate each other with the Ed25519 keys of their nodes. The receiver checks that the key belongs to the node of the client address. Each side sends its label first, and sends it again before the first data after a change.
+2. The proxies authenticate each other with the Ed25519 keys of their nodes. The receiver checks that the key belongs to the node of the client address. The connection also gives the two proxies a secret key, which authenticates the envelopes in it. Each side sends its label first, and sends it again before the first data after a change.
 3. The proxy refuses a connection from a governed pod that has no tunnel. This can occur in the first seconds of a new pod, when the node of the client does not know its address. The client must then connect again.
-4. For each HTTP request, the proxy verifies the envelope: the signature, the method, the host, the path, and the time. For a request without a tunnel, it also verifies that nobody used the envelope before. It answers with HTTP 403 if a check fails.
+4. For each HTTP request, the proxy verifies the envelope: the authentication code, the method, the host, the path, and the time. For a request without a tunnel, the envelope has a signature of the node, and the proxy also verifies that nobody used the envelope before. It answers with HTTP 403 if a check fails.
 5. It joins the label into the server or into a new lease, and sends the request to the application. The application sees the address of its own pod as the client. The header `x-forwarded-for` has the address of the client.
 6. The response takes the same path. The guards of the server for the address of the client apply to it.
 

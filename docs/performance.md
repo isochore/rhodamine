@@ -4,7 +4,7 @@ These are measurements of Laminar 0.4.0-beta.1. They show the cost of each part,
 
 * A pod without a policy has the same latency as before. Its maximum request rate decreases by 3 to 5 %.
 * A request between two pods with a policy goes through two proxies. This adds about 0.5 to 0.7 ms to the median latency.
-* For small requests, the maximum request rate decreases to about a fifth. The CPU of the nodes is the limit, because each request gets its own signed envelope.
+* For small requests, the maximum request rate decreases to about a fifth. The CPU of the nodes is the limit.
 
 ## Results and targets
 

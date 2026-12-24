@@ -61,10 +61,20 @@ pub fn message_binding(topic: &str, event_id: &str, payload_digest: &[u8; 32]) -
 
 /// Sets the version and the signature of the envelope.
 pub fn sign(key: &impl Signer<Signature>, envelope: &mut FlowEnvelope) -> Result<(), VerifyError> {
+    seal(envelope, |message| {
+        let signature = key.try_sign(message).map_err(|_| VerifyError::Signature)?;
+        Ok(signature.to_bytes().to_vec())
+    })
+}
+
+/// Sets the version of the envelope, and the result of `authenticate` for its signed bytes in the
+/// place of the signature.
+pub fn seal(
+    envelope: &mut FlowEnvelope,
+    authenticate: impl FnOnce(&[u8]) -> Result<Vec<u8>, VerifyError>,
+) -> Result<(), VerifyError> {
     envelope.version = VERSION;
-    let message = signed_bytes(envelope)?;
-    let signature = key.try_sign(&message).map_err(|_| VerifyError::Signature)?;
-    envelope.signature = signature.to_bytes().to_vec();
+    envelope.signature = authenticate(&signed_bytes(envelope)?)?;
     Ok(())
 }
 

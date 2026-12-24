@@ -77,7 +77,7 @@ flowchart LR
         K -->|"HTTP, DNS, Kafka, NATS"| W["wire proxy"]
     end
     K -->|"other permitted traffic"| D["destination"]
-    W -->|"request with a signed label"| D
+    W -->|"request with a label"| D
 ```
 
 The eBPF programs join the label of new data into the label of the pod before the application receives the data. They check each packet that the pod sends. The wire proxy reads the protocols for which a guard needs the content, and carries labels between pods in a TLS 1.3 tunnel.

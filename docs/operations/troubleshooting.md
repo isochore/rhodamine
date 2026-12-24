@@ -218,7 +218,7 @@ A guard with `RedirectToDeclassifier` has the result `Deny` in these conditions:
 
 ### Reasons of a rejected envelope
 
-An envelope is the signed label of a request or a message. The metric `laminar_wire_envelopes_rejected_total` counts each reason.
+An envelope has the label of a request or a message, with a signature of the node that sent it. Between two wire proxies, it has an authentication code in place of the signature. The metric `laminar_wire_envelopes_rejected_total` counts each reason.
 
 | Reason | Cause | Correction |
 | :--- | :--- | :--- |
@@ -227,7 +227,7 @@ An envelope is the signed label of a request or a message. The metric `laminar_w
 | `key_expired` | The key of the sender ended, because the controller did not operate for a long time. | Start the controller. For stored messages, see [A consumer does not get messages](#a-consumer-does-not-get-messages). |
 | `destination` | Only at a gateway. The route names no guard with the Service of the gateway in `target`, or a different server used an envelope that it received. | Add a guard with `kubernetesService` for the gateway to the route, also if only Cedar or Rego policies make the decision. See [Address of the gateway](../guides/gateways.md#address-of-the-gateway). |
 | `binding` | A component between the two pods changed the method, the host, or the path of the request. | Configure that component to keep them. |
-| `signature` or `malformed` | A component changed the envelope. | Find the component that changes the header `x-laminar-flow-bin`. |
+| `signature` or `malformed` | A component changed the envelope, or an application made one. | Find the component that changes the header `x-laminar-flow-bin`. |
 | `replay` | The same envelope arrived two times. A component sent the request again, or a person copied it. | Disable the retries of the component. The client can send the request again, because it then gets a new envelope. |
 | `replay_cache_full` | The receiver gets more requests than its cache can record. | Use more replicas. See [Replay protection](../guides/gateways.md#replay-protection). |
 | `dictionary_epoch` | The two nodes have different epochs of the dictionary. | Wait for the configuration. If it continues, make sure that the two nodes are connected. |
