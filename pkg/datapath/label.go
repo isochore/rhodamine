@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/cilium/ebpf"
 
@@ -22,6 +23,9 @@ type sharedLabel struct {
 type podLabel struct {
 	all, direct sharedLabel
 }
+
+// A different size does not compile. It would give a pod the label of another pod.
+var _ = [1]struct{}{}[unsafe.Sizeof(podLabel{})-unsafe.Sizeof(corePodLabel{})]
 
 func (l *sharedLabel) load() lattice.Label {
 	return fromWords(l.tiers.Load(), l.compartments.Load())

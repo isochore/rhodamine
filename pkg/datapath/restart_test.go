@@ -382,6 +382,67 @@ func TestMigrationOfOtherMap(t *testing.T) {
 	}
 }
 
+// Versions after this one add fields to the labels.
+func TestMigrationToLongerLabels(t *testing.T) {
+	newNode(t)
+	spec, err := loadCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := spec.Maps[coreMapLabels]
+	layout.Key, layout.Value = nil, nil
+	create := func() *ebpf.Map {
+		layout.ValueSize += 8
+		m, err := ebpf.NewMap(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		return m
+	}
+	const slot = uint32(5)
+	old, longer := create(), create()
+	put := func(l lattice.Label) {
+		value := make([]byte, old.ValueSize())
+		writeLabel(value, l)
+		if err := old.Put(slot, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(m *ebpf.Map, slot uint32) lattice.Label {
+		value, err := m.LookupBytes(slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readLabel(value)
+	}
+	put(lattice.Bottom)
+	c, err := newMapCopy(coreMapLabels, old, longer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.start(); err != nil {
+		t.Fatal(err)
+	}
+	put(secret)
+	tx := transaction{copies: []mapCopy{*c}}
+	if err := tx.finishCopies(); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(longer, slot); got != secret {
+		t.Errorf("the label after the migration = %+v, want %+v", got, secret)
+	}
+	if get(old, retiredSlot) == (lattice.Label{}) {
+		t.Error("the old labels are not retired")
+	}
+	if err := tx.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(old, retiredSlot); got != (lattice.Label{}) {
+		t.Errorf("the mark of the old labels after a rollback = %+v, want none", got)
+	}
+}
+
 func mapID(t *testing.T, m *ebpf.Map) ebpf.MapID {
 	t.Helper()
 	info, err := m.Info()

@@ -137,8 +137,11 @@ func (t *transaction) finishCopies() error {
 		if c.name != coreMapLabels {
 			continue
 		}
-		t.undo = append(t.undo, func() error { return c.old.Put(retiredSlot, corePodLabel{}) })
-		if err := c.old.Put(retiredSlot, corePodLabel{All: coreLabel{Secrecy: 1}}); err != nil {
+		// The old value can be shorter than corePodLabel.
+		active, retired := make([]byte, c.old.ValueSize()), make([]byte, c.old.ValueSize())
+		retired[0] = 1
+		t.undo = append(t.undo, func() error { return c.old.Put(retiredSlot, active) })
+		if err := c.old.Put(retiredSlot, retired); err != nil {
 			return fmt.Errorf("retiring the labels: %w", err)
 		}
 	}
