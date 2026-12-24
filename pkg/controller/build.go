@@ -215,6 +215,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		sent:       newBudget(),
 		pods:       make(map[types.UID]*podResources, len(b.pods)),
 		peers:      map[netip.Addr]*pb.Resource{},
+		governed:   map[string][]labels.Set{},
 		intercept:  map[string]struct{}{},
 		global:     map[string]*pb.Resource{},
 		gateway:    map[string]*pb.Resource{},
@@ -388,7 +389,8 @@ type pass struct {
 	pods      map[types.UID]*podResources
 	granted   map[string]*bindingReport
 	peers     map[netip.Addr]*pb.Resource
-	intercept map[string]struct{} // nodes that need the interception CA
+	governed  map[string][]labels.Set // labels of the pods that a policy selects, by namespace
+	intercept map[string]struct{}     // nodes that need the interception CA
 
 	global  map[string]*pb.Resource
 	gateway map[string]*pb.Resource
@@ -717,6 +719,9 @@ func (s *pass) addPods() {
 				r.selected++
 				selected = append(selected, r)
 			}
+		}
+		if len(selected) > 0 && !p.Spec.HostNetwork {
+			s.governed[p.Namespace] = append(s.governed[p.Namespace], p.Labels)
 		}
 		if p.Spec.NodeName == "" {
 			continue

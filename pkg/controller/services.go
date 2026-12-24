@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
@@ -21,9 +22,13 @@ type frontend struct {
 	protocol corev1.Protocol
 }
 
-// addServices adds each Service that has a governed endpoint. The proxy selects
-// the endpoint of a TCP port, because it needs the identity of the peer. For other
-// protocols, the kernel needs only the addresses.
+// addServices adds each Service that has a governed endpoint, or that selects a governed
+// pod. The proxy selects the endpoint of a TCP port, because it needs the identity of the
+// peer. For other protocols, the kernel needs only the addresses.
+//
+// The nodes get a Service before its first endpoint is ready. The CNI could otherwise know
+// the endpoint before the node of a client does. If the node of the endpoint also does not
+// know the address of this client yet, no proxy sees the connection, and its label is lost.
 func (s *pass) addServices() {
 	permitted := s.externalIPs()
 	owned := map[frontend]struct{}{}
@@ -31,7 +36,8 @@ func (s *pass) addServices() {
 	rejected := 0
 	for _, svc := range s.in.services {
 		endpointSlices := s.in.slices[client.ObjectKeyFromObject(svc)]
-		governed := s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return p != nil })
+		reachable := s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return p != nil })
+		governed := reachable || s.selectsGoverned(svc)
 		ips := policy.ExternalIPs(svc)
 		slices.SortFunc(ips, netip.Addr.Compare)
 		ips = slices.DeleteFunc(slices.Compact(ips), func(ip netip.Addr) bool { return !permitted[ip] })
@@ -64,7 +70,7 @@ func (s *pass) addServices() {
 		}
 		// kube-proxy replaces the source of a packet to an external address, and the
 		// receiver then cannot verify the label.
-		if !s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return !p.GetGeneve() }) {
+		if reachable && !s.anyEndpoint(endpointSlices, func(p *pb.Peer) bool { return !p.GetGeneve() }) {
 			for _, addr := range clusterIPs {
 				out.GeneveIps = append(out.GeneveIps, addr.String())
 			}
@@ -129,6 +135,11 @@ func own(owned map[frontend]struct{}, ports []corev1.ServicePort, ips []netip.Ad
 		}
 	}
 	return ips
+}
+
+func (s *pass) selectsGoverned(svc *corev1.Service) bool {
+	selector := labels.SelectorFromSet(svc.Spec.Selector)
+	return len(svc.Spec.Selector) > 0 && slices.ContainsFunc(s.governed[svc.Namespace], func(l labels.Set) bool { return selector.Matches(l) })
 }
 
 // anyEndpoint reports whether f is true for an endpoint of any protocol, also if it is

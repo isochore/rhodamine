@@ -27,7 +27,8 @@ func TestServices(t *testing.T) {
 	}
 	m.put(t, egressPolicy("ns", "p", "app", nil),
 		&v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}}},
-		pod("a", "n", "10.0.0.1", "app"), pod("b", "n", "10.0.0.2", "app"), pod("no-policy", "n", "10.0.0.3", "other"), pod("no-geneve", "other", "10.0.0.4", "app"))
+		pod("a", "n", "10.0.0.1", "app"), pod("b", "n", "10.0.0.2", "app"), pod("no-policy", "n", "10.0.0.3", "other"), pod("no-geneve", "other", "10.0.0.4", "app"),
+		testPod("host-network", "1", func(p *corev1.Pod) { p.Spec.HostNetwork, p.Labels["host"] = true, "yes" }))
 	const a, b, noPolicy, noGeneve = "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"
 	udp := corev1.ServicePort{Name: "dns", Port: 53, Protocol: corev1.ProtocolUDP}
 	tcp := corev1.ServicePort{Name: "http", Port: 80}
@@ -36,21 +37,25 @@ func TestServices(t *testing.T) {
 	tests := []struct {
 		name      string
 		ports     []corev1.ServicePort
+		selector  map[string]string
 		endpoints []string // the first one is ready, and the others terminate
 		want      *pb.Service
 	}{
-		{"tcp", []corev1.ServicePort{tcp}, []string{a, b}, http},
-		{"udp_only", []corev1.ServicePort{udp}, []string{a, b}, &pb.Service{GeneveIps: ips}},
-		{"tcp_and_udp", []corev1.ServicePort{tcp, udp}, []string{a}, http},
-		{"endpoint_without_policy", []corev1.ServicePort{udp}, []string{a, noPolicy}, &pb.Service{}},
-		{"node_without_geneve", []corev1.ServicePort{udp}, []string{a, noGeneve}, &pb.Service{}},
-		{"endpoint_without_pod", []corev1.ServicePort{udp}, []string{a, "192.0.2.1"}, &pb.Service{}},
-		{"no_governed_endpoint", []corev1.ServicePort{udp}, []string{noPolicy}, nil},
-		{"no_endpoint", []corev1.ServicePort{udp}, nil, nil},
+		{"tcp", []corev1.ServicePort{tcp}, nil, []string{a, b}, http},
+		{"udp_only", []corev1.ServicePort{udp}, nil, []string{a, b}, &pb.Service{GeneveIps: ips}},
+		{"tcp_and_udp", []corev1.ServicePort{tcp, udp}, nil, []string{a}, http},
+		{"endpoint_without_policy", []corev1.ServicePort{udp}, nil, []string{a, noPolicy}, &pb.Service{}},
+		{"node_without_geneve", []corev1.ServicePort{udp}, nil, []string{a, noGeneve}, &pb.Service{}},
+		{"endpoint_without_pod", []corev1.ServicePort{udp}, nil, []string{a, "192.0.2.1"}, &pb.Service{}},
+		{"no_governed_endpoint", []corev1.ServicePort{udp}, nil, []string{noPolicy}, nil},
+		{"no_endpoint", []corev1.ServicePort{udp}, nil, nil, nil},
+		{"governed_pod_before_endpoint", []corev1.ServicePort{tcp, udp}, map[string]string{"app": "app"}, nil, &pb.Service{Ports: []uint32{80}}},
+		{"other_pod_before_endpoint", []corev1.ServicePort{tcp}, map[string]string{"app": "other"}, nil, nil},
+		{"host_network_before_endpoint", []corev1.ServicePort{tcp}, map[string]string{"host": "yes"}, nil, nil},
 	}
 	external := func(i int) []string { return []string{fmt.Sprint("192.0.2.", i), fmt.Sprint("192.0.3.", i)} }
 	for i, tt := range tests {
-		s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name}, Spec: corev1.ServiceSpec{ClusterIPs: ips, ExternalIPs: external(i)[:1], Ports: tt.ports}}
+		s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name}, Spec: corev1.ServiceSpec{Selector: tt.selector, ClusterIPs: ips, ExternalIPs: external(i)[:1], Ports: tt.ports}}
 		s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: external(i)[1]}}
 		slice := &discoveryv1.EndpointSlice{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: tt.name, Labels: map[string]string{discoveryv1.LabelServiceName: tt.name}},
