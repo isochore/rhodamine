@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use lattice::proto::Protocol;
 use lattice::{Guard, Label};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -667,6 +668,8 @@ impl Hooks for Resolver {
         let mut stream = resolver.open(&dial, &mut gate).await?;
         gate.chunk()?;
         let reply = dns::exchange(&mut stream, query).await?;
+        // The next query can then use the same tunnel.
+        stream.shutdown().await?;
         Intake::new(&self.node, &resolver.subject, &resolver.remote, &about).chunk()?;
         Ok(reply)
     }

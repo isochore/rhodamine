@@ -27,6 +27,7 @@ use crate::config::Store;
 use crate::keys::Keys;
 use crate::relay::{Io, Stream};
 use crate::sync::read;
+use crate::tunnel::Link;
 use crate::web::Dial;
 
 /// The ALPN value of the tunnel.
@@ -65,22 +66,26 @@ pub fn untrusted(error: &io::Error) -> Option<&'static str> {
     })
 }
 
-/// The keys of one tunnel for its envelopes, one for each direction. Only the two proxies have them.
+/// The proxy at the other end of a tunnel, and the keys of the tunnel for its envelopes, one for each
+/// direction. Only the two proxies have them.
 #[derive(Debug)]
 pub struct Channel {
     /// The node of the other proxy.
     pub node: String,
+    /// The public key of that node.
+    pub(crate) key: Vec<u8>,
     send: hmac::Key,
     receive: hmac::Key,
 }
 
 impl Channel {
-    fn new(node: String, send: &[u8; 32], receive: &[u8; 32]) -> Self {
-        let key = |secret: &[u8]| hmac::Key::new(hmac::HMAC_SHA256, secret);
+    fn new(node: String, key: Vec<u8>, send: &[u8; 32], receive: &[u8; 32]) -> Self {
+        let mac = |secret: &[u8]| hmac::Key::new(hmac::HMAC_SHA256, secret);
         Self {
             node,
-            send: key(send),
-            receive: key(receive),
+            key,
+            send: mac(send),
+            receive: mac(receive),
         }
     }
 
@@ -168,10 +173,10 @@ impl Tls {
     }
 
     /// Accepts a tunnel.
-    pub async fn accept(&self, io: Io) -> io::Result<(Io, Channel)> {
+    pub async fn accept(&self, io: Io) -> io::Result<Link> {
         let stream = self.acceptor.accept(io).await?;
         let channel = self.channel(stream.get_ref().1, [SERVER, CLIENT])?;
-        Ok((Box::new(stream), channel))
+        Ok(Link::new(Box::new(stream), Arc::new(channel)))
     }
 
     /// Opens a tunnel to a pod on `node`.
@@ -180,7 +185,7 @@ impl Tls {
         io: impl Stream + 'static,
         pod: IpAddr,
         node: &str,
-    ) -> io::Result<(Io, Channel)> {
+    ) -> io::Result<Link> {
         let stream = self
             .connector
             .connect(ServerName::IpAddress(pod.into()), io)
@@ -192,7 +197,7 @@ impl Tls {
                 "the key is not from the node of the pod",
             ));
         }
-        Ok((Box::new(stream), channel))
+        Ok(Link::new(Box::new(stream), Arc::new(channel)))
     }
 
     /// Starts TLS with an upstream that has a certificate for the name in `dial`. Reports whether
@@ -224,24 +229,31 @@ impl Tls {
         tls: &ConnectionCommon<T>,
         [send, receive]: [&[u8]; 2],
     ) -> io::Result<Channel> {
-        let certificates = tls.peer_certificates();
-        let node = certificates.and_then(|c| c.first()).and_then(|c| {
-            let store = read(&self.store);
-            store
-                .tunnel_node(c.strip_prefix(&SPKI_PREFIX)?)
-                .map(str::to_owned)
-        });
-        let node = node.ok_or_else(|| {
-            io::Error::new(
+        let key = tls
+            .peer_certificates()
+            .and_then(|c| c.first()?.strip_prefix(&SPKI_PREFIX));
+        let node = key.and_then(|k| read(&self.store).tunnel_node(k).map(str::to_owned));
+        let (Some(key), Some(node)) = (key, node) else {
+            return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the key is not in the key ring",
-            )
-        })?;
+            ));
+        };
         let secret = |side| {
             tls.export_keying_material([0; 32], EXPORTER, Some(side))
                 .map_err(io::Error::other)
         };
-        Ok(Channel::new(node, &secret(send)?, &secret(receive)?))
+        Ok(Channel::new(
+            node,
+            key.to_vec(),
+            &secret(send)?,
+            &secret(receive)?,
+        ))
+    }
+
+    /// Reports whether the key ring still has the key of the other proxy.
+    pub fn knows(&self, channel: &Channel) -> bool {
+        read(&self.store).tunnel_node(&channel.key) == Some(&channel.node)
     }
 }
 
@@ -413,8 +425,9 @@ impl Channel {
     /// The two ends of a tunnel between two pods of one node.
     pub fn pair(node: &str) -> [Arc<Self>; 2] {
         let (client, server) = ([1; 32], [2; 32]);
-        [(client, server), (server, client)]
-            .map(|(send, receive)| Arc::new(Self::new(node.to_owned(), &send, &receive)))
+        [(client, server), (server, client)].map(|(send, receive)| {
+            Arc::new(Self::new(node.to_owned(), Vec::new(), &send, &receive))
+        })
     }
 }
 
@@ -459,7 +472,7 @@ mod tests {
                 b.tls.accept(Box::new(server)),
             )
             .unwrap();
-            (client.1, server.1)
+            (client.channel, server.channel)
         };
         let (client, server) = open().await;
         let (other_client, _) = open().await;
@@ -497,7 +510,7 @@ mod tests {
         let byte = |i: usize| u8::from_str_radix(&tunnel.key[2 * i..][..2], 16).unwrap();
         let key = std::array::from_fn(byte);
         let want = lattice::decode_header(tunnel.header.as_bytes()).unwrap();
-        let channel = Channel::new("node-a".to_owned(), &key, &key);
+        let channel = Channel::new("node-a".to_owned(), Vec::new(), &key, &key);
         let mut got = want.clone();
         lattice::seal(&mut got, |message| {
             assert!(channel.is_authentic(&want, message));

@@ -12,6 +12,7 @@ use hyper_util::rt::TokioIo;
 use lattice::proto::{self, TlsMode, Usage};
 use lattice::{FLOW_HEADER, Label, encode_header, response_binding};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::{TlsAcceptor, rustls};
 
@@ -28,7 +29,8 @@ use crate::relay::{
     first_bytes, relay, supervise,
 };
 use crate::sync::read;
-use crate::tunnel::Tunnel;
+use crate::tls::Channel;
+use crate::tunnel::{Link, Tunnel, keep};
 use crate::web::{
     self, BUSY, Body, DECLASSIFIER_HEADER, Dial, INCOMPLETE, Problem, Security, Server, Start,
     Target, Upstream,
@@ -204,24 +206,26 @@ impl Outbound {
             }
             _ => {}
         }
-        let stream = pod.netns()?.connect(route.address).await?;
         let (io, channel): (Io, _) = match &route.node {
             None => {
+                let stream = pod.netns()?.connect(route.address).await?;
                 // The node of a new governed pod does not have each such connection in its proxy.
                 let stream = Box::new(stream);
                 let io = Watched::without_tunnel(stream, &self.node, pod, route.address);
                 (io, None)
             }
             Some(name) => {
-                let tls = &self.node.tls;
-                let (stream, channel) = tls
-                    .connect(stream, route.address.ip(), name)
-                    .await
-                    .map_err(NoProxy::find)?;
                 let opaque = dial.opaque || dial.tls().is_some();
-                let mut tunnel =
-                    Tunnel::open(stream, &self.node, pod, &self.remote, opaque).await?;
-                if let Security::Tunnel(expected) = &dial.security
+                let (mut tunnel, channel) = self.tunnel(route, name, opaque).await?;
+                let expected = match &dial.security {
+                    Security::Tunnel(expected) => Some(expected),
+                    _ => None,
+                };
+                // The server can speak first, and it opens its connection after `HELLO`.
+                if dial.opaque || expected.is_some() {
+                    tunnel.greet().await?;
+                }
+                if let Some(expected) = expected
                     && tunnel.peer().await?.source_workload_id != *expected
                 {
                     // The address is that of a Service, and it does not prove who the endpoint is.
@@ -229,7 +233,7 @@ impl Outbound {
                         .rejected(pod, &self.remote.describe("http"), "wrong_workload");
                     return Err(denied("the server is a different workload"));
                 }
-                (Box::new(tunnel), Some(Arc::new(channel)))
+                (Box::new(tunnel), Some(channel))
             }
         };
         let (io, h2) = match &dial.security {
@@ -249,6 +253,32 @@ impl Outbound {
             Security::Client | Security::Tunnel(_) => (io, dial.h2),
         };
         Ok(Server { io, h2, channel })
+    }
+
+    /// Starts a connection in a tunnel that waits, or in a new one.
+    async fn tunnel(
+        &self,
+        route: &Route,
+        node: &str,
+        opaque: bool,
+    ) -> io::Result<(Tunnel, Arc<Channel>)> {
+        let (pod, to) = (&self.subject.pod, route.address);
+        let start = |link: Link| {
+            let channel = link.channel.clone();
+            let (back, next) = oneshot::channel();
+            pod.spawn(keep(self.node.clone(), pod.clone(), to, next));
+            let tunnel = Tunnel::new(link, &self.node, pod, &self.remote, opaque, back);
+            (tunnel, channel)
+        };
+        if let Some((link, is_recent)) = pod.links.take(&self.node, route) {
+            let (mut tunnel, channel) = start(link);
+            if is_recent || tunnel.is_answered().await {
+                return Ok((tunnel, channel));
+            }
+        }
+        let stream = pod.netns()?.connect(to).await?;
+        let link = self.node.tls.connect(stream, to.ip(), node).await;
+        Ok(start(link.map_err(NoProxy::find)?))
     }
 
     async fn intercept(&self, app: Io) -> io::Result<(Io, String)> {

@@ -240,6 +240,8 @@ Do not run code that you do not trust on the same nodes as sensitive workloads. 
 
 Laminar does not replace NetworkPolicy. A NetworkPolicy limits which pods can connect. Laminar limits which data can go through a permitted connection. The wire proxy keeps the address of the pod and the destination port, so your existing policies continue to apply.
 
+The wire proxy uses a connection between two governed pods again for the next connection of the application, until 60 seconds after its start. If your CNI keeps the open connections after a change of a NetworkPolicy, the change thus applies to all new connections only after 60 seconds.
+
 Permit these connections:
 
 | From | To | Port | Function |

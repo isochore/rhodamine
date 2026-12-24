@@ -7,6 +7,7 @@ use lattice::proto::service::Endpoints;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
@@ -33,6 +34,145 @@ async fn labels_move_in_both_directions() {
     server.taint(SECRET);
     exchange(&mut b, &mut a, "answer").await;
     assert_eq!(client.label(), SECRET.join(PII));
+}
+
+/// Sends a request on a connection, and an answer after the client ended its side.
+async fn visit(client: &App, server: &App, listener: &TcpListener) {
+    let (mut a, mut b) = open(client.dial(server.at(80)).unwrap(), listener).await;
+    exchange(&mut a, &mut b, "request").await;
+    a.shutdown().await.unwrap();
+    assert!(closed(&mut b).await);
+    exchange(&mut b, &mut a, "answer").await;
+    drop(b);
+    assert!(closed(&mut a).await);
+}
+
+/// Waits until the client has this number of tunnels to the server.
+async fn tunnels(client: &App, server: &App, count: usize) -> Vec<String> {
+    let wait = async {
+        loop {
+            let open = client.connections(server.at(80));
+            if open.len() == count {
+                return open;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let found = tokio::time::timeout(Duration::from_secs(5), wait).await;
+    found.expect("the number of tunnels is different")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn tunnel_carries_one_connection_after_the_other() {
+    let host = TestNode::new().await;
+    let server = host.pod("server", sandbox(1, vec![])).await;
+    let client = host.pod("client", sandbox(2, only(&server))).await;
+    let listener = server.listen(80);
+    visit(&client, &server, &listener).await;
+    let first = tunnels(&client, &server, 1).await;
+    for _ in 0..3 {
+        visit(&client, &server, &listener).await;
+    }
+    assert_eq!(client.connections(server.at(80)), first);
+
+    let (mut a, mut b) = open(client.dial(server.at(80)).unwrap(), &listener).await;
+    let (mut c, mut d) = open(client.dial(server.at(80)).unwrap(), &listener).await;
+    exchange(&mut a, &mut b, "a").await;
+    exchange(&mut c, &mut d, "c").await;
+    exchange(&mut b, &mut a, "b").await;
+    assert_eq!(client.connections(server.at(80)).len(), 2);
+    b.set_zero_linger().unwrap();
+    drop(b);
+    let error = a.read_u8().await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    exchange(&mut d, &mut c, "d").await;
+    drop((c, d));
+    // The tunnel of the reset closed too.
+    let last = tunnels(&client, &server, 1).await;
+
+    let mut http = http1(client.dial(server.at(80)).unwrap()).await;
+    serve(listener, |_| async { Response::new(web::full("ok")) });
+    let answer = text(send(&mut http, get("/")).await).await;
+    assert_eq!(answer, (StatusCode::OK, "ok".into()));
+    assert_eq!(client.connections(server.at(80)), last);
+    drop(http);
+
+    // A tunnel without a connection does not delay the end of the proxy.
+    tunnels(&client, &server, 1).await;
+    let end = host.node.shutdown(Duration::from_secs(20));
+    let end = tokio::time::timeout(Duration::from_secs(5), end).await;
+    end.expect("the proxy waits for a tunnel");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn idle_tunnel_needs_the_node_of_its_key() {
+    let host = TestNode::new().await;
+    let other = host.second().await;
+    let server = other.pod("server", sandbox(1, vec![])).await;
+    let client = host.pod("client", sandbox(2, only(&server))).await;
+    let listener = server.listen(80);
+    for (proxy, peer, change) in [
+        (&host, &server, "address"),
+        (&other, &client, "address"),
+        (&host, &server, "key"),
+        (&other, &client, "key"),
+    ] {
+        visit(&client, &server, &listener).await;
+        tunnels(&client, &server, 1).await;
+        match change {
+            "address" => proxy.set_own_peer(peer.ip, "node-c").await,
+            _ => proxy.remove_keys(&peer.host.node).await,
+        }
+        let mut a = client.dial(server.at(80)).unwrap();
+        a.write_all(b"\0secret").await.unwrap();
+        assert!(closed(&mut a).await, "{change} of {}", peer.name);
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "{change} of {}", peer.name);
+        proxy.set_own_peer(peer.ip, &peer.host.node.name).await;
+        proxy.add_keys(&peer.host.node).await;
+    }
+    visit(&client, &server, &listener).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn closed_tunnel_does_not_delay_the_next_connection() {
+    let host = TestNode::new().await;
+    let other = host.second().await;
+    let server = other.pod("server", sandbox(1, vec![])).await;
+    let client = host.pod("client", sandbox(2, only(&server))).await;
+    let listener = server.listen(80);
+    visit(&client, &server, &listener).await;
+    let first = tunnels(&client, &server, 1).await;
+    // The proxy closes all connections of a pod that changes to this scope.
+    let task = node::policy(3, lattice::proto::Granularity::Task, vec![]);
+    server.set_policy(task).await;
+    let start = Instant::now();
+    visit(&client, &server, &listener).await;
+    assert!(start.elapsed() < Duration::from_millis(100));
+    assert_ne!(tunnels(&client, &server, 1).await, first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn idle_tunnel_is_not_used_without_an_answer() {
+    let host = TestNode::new().await;
+    let server = host.pod("server", sandbox(1, vec![])).await;
+    let client = host.pod("client", sandbox(2, only(&server))).await;
+    let listener = server.listen(80);
+    visit(&client, &server, &listener).await;
+    tunnels(&client, &server, 1).await;
+    // The proxy uses the tunnel of an earlier connection without a check for one second.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    server.set_link("down");
+    serve(listener, |_| async { Response::new(web::full("ok")) });
+    let mut http = http1(client.dial(server.at(80)).unwrap()).await;
+    let answer = tokio::spawn(async move { text(send(&mut http, get("/")).await).await });
+    tunnels(&client, &server, 0).await;
+    server.set_link("up");
+    assert_eq!(answer.await.unwrap(), (StatusCode::OK, "ok".into()));
 }
 
 /// Sends a CONNECT request or offers a different protocol. The first part of the result keeps the

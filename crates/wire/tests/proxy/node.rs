@@ -267,6 +267,33 @@ pub fn sandbox(id: u32, targets: Vec<Target>) -> PolicySet {
     policy(id, proto::Granularity::Sandbox, targets)
 }
 
+fn delta(upserts: Vec<Resource>) -> ConfigDelta {
+    ConfigDelta {
+        upserts,
+        removed: Vec::new(),
+        synced: true,
+    }
+}
+
+/// The public keys of a node.
+fn public_keys(node: &Node) -> impl Iterator<Item = (String, Kind)> {
+    let keys = node.keys.public(&node.name).keys.into_iter();
+    keys.map(|key| {
+        let name = format!("key/{}/{}/{}", node.name, key.usage, key.epoch);
+        let node = node.name.clone();
+        (name, Kind::PublicKey(proto::PublicKey { node, ..key }))
+    })
+}
+
+fn peer(ip: IpAddr, node: &str) -> (String, Kind) {
+    let peer = proto::Peer {
+        ip: ip.to_string(),
+        node: node.into(),
+        ..Default::default()
+    };
+    (format!("peer/{ip}"), Kind::Peer(peer))
+}
+
 impl TestNode {
     pub async fn new() -> Arc<Self> {
         Self::with_resolver("127.0.0.1:53".parse().unwrap()).await
@@ -328,13 +355,14 @@ impl TestNode {
         node.open_maps().unwrap();
         tokio::spawn(node.clone().beat());
         machine.nodes.lock().unwrap().push(node.clone());
-        let keys = Vec::from_iter(machine.nodes.lock().unwrap().iter().flat_map(|node| {
-            node.keys.public(&node.name).keys.into_iter().map(|key| {
-                let name = format!("key/{}/{}/{}", node.name, key.usage, key.epoch);
-                let node = node.name.clone();
-                (name, Kind::PublicKey(proto::PublicKey { node, ..key }))
-            })
-        }));
+        let keys = Vec::from_iter(
+            machine
+                .nodes
+                .lock()
+                .unwrap()
+                .iter()
+                .flat_map(|n| public_keys(n)),
+        );
         let settings = proto::Settings {
             trust_domain: "test".into(),
             cluster_domain: "cluster.local".into(),
@@ -377,11 +405,6 @@ impl TestNode {
                 kind: Some(kind),
             })
             .partition(|r| matches!(r.kind, Some(Kind::Pod(_) | Kind::PolicySet(_))));
-        let delta = |upserts| ConfigDelta {
-            upserts,
-            removed: Vec::new(),
-            synced: true,
-        };
         let nodes = self.machine.nodes.lock().unwrap().clone();
         for node in nodes {
             node.apply(delta(shared.clone())).await;
@@ -391,12 +414,35 @@ impl TestNode {
 
     /// Sets the node of a governed address.
     pub async fn set_peer(&self, ip: IpAddr, node: &str) {
-        let peer = proto::Peer {
-            ip: ip.to_string(),
-            node: node.into(),
-            ..Default::default()
+        self.apply([peer(ip, node)]).await;
+    }
+
+    /// Sets the node of a governed address, and the other nodes do not get it.
+    pub async fn set_own_peer(&self, ip: IpAddr, node: &str) {
+        self.apply_own([peer(ip, node)]).await;
+    }
+
+    /// Adds the keys of a node, and the other nodes do not get them.
+    pub async fn add_keys(&self, of: &Node) {
+        self.apply_own(public_keys(of)).await;
+    }
+
+    /// Removes the keys of a node, and the other nodes keep them.
+    pub async fn remove_keys(&self, of: &Node) {
+        let removed = public_keys(of).map(|(name, _)| name).collect();
+        let delta = ConfigDelta {
+            removed,
+            ..delta(Vec::new())
         };
-        self.apply([(format!("peer/{ip}"), Kind::Peer(peer))]).await;
+        self.node.apply(delta).await;
+    }
+
+    async fn apply_own(&self, resources: impl IntoIterator<Item = (String, Kind)>) {
+        let resources = resources.into_iter().map(|(name, kind)| Resource {
+            name,
+            kind: Some(kind),
+        });
+        self.node.apply(delta(resources.collect())).await;
     }
 
     fn next(&self) -> u32 {
@@ -546,6 +592,28 @@ impl App {
         let socket = std::net::UdpSocket::from(self.take(&socket.unwrap()));
         socket.set_nonblocking(true).unwrap();
         UdpSocket::from_std(socket).unwrap()
+    }
+
+    /// The local ports of the open connections from the namespace of the process to `to`.
+    pub fn connections(&self, to: SocketAddr) -> Vec<String> {
+        let IpAddr::V4(ip) = to.ip() else {
+            panic!("{to}")
+        };
+        let to = format!("{:08X}:{:04X}", u32::from_ne_bytes(ip.octets()), to.port());
+        let table = std::fs::read_to_string(format!("/proc/{}/net/tcp", self.pid)).unwrap();
+        let sockets = table
+            .lines()
+            .map(|line| Vec::from_iter(line.split_whitespace()));
+        let open = sockets.filter(|s| (s[2], s[3]) == (&to, "01"));
+        open.map(|s| s[1].to_owned()).collect()
+    }
+
+    /// Sets the state of the network interface to `up` or `down`.
+    pub fn set_link(&self, state: &str) {
+        let namespace = format!("--net=/proc/{}/ns/net", self.pid);
+        let mut command = Command::new("nsenter");
+        command.args([&namespace, "ip", "link", "set", "eth0", state]);
+        assert!(command.status().unwrap().success());
     }
 
     pub fn write(&self, fd: &Value, data: impl AsRef<[u8]>) -> io::Result<()> {

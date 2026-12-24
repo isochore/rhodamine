@@ -65,6 +65,8 @@ impl<T: Stream> Stream for tokio_rustls::server::TlsStream<T> {
 
 impl Stream for hyper_util::rt::TokioIo<hyper::upgrade::Upgraded> {}
 
+impl Stream for tokio::io::Empty {}
+
 /// A stream that gives `prefix` first.
 pub struct Prefixed {
     prefix: Bytes,

@@ -23,12 +23,13 @@ use crate::netns::{self, Netns};
 use crate::node::{Description, Node};
 use crate::policy::Policy;
 use crate::sync::{lock, read};
+use crate::tunnel::Links;
 use crate::{inbound, outbound};
 
 pub(crate) const OUTBOUND_PORT: u16 = 15480;
 pub(crate) const DNS_PORT: u16 = 15481;
 /// The buffers of one connection on both sides, and of its TLS sessions.
-const CONNECTION: usize = 128 << 10;
+pub(crate) const CONNECTION: usize = 128 << 10;
 /// The unit of the memory limit of a pod.
 const KIB: usize = 1 << 10;
 /// The events and receipts of one pod in the queue for the agent. All pods of the node share the queue.
@@ -55,6 +56,7 @@ pub struct Pod {
     conf: watch::Sender<Arc<Conf>>,
     netns: OnceLock<Netns>,
     pub leases: Arc<Leases>,
+    pub links: Links,
     pub tasks: TaskTracker,
     stop: CancellationToken,
     /// Stops the open connections.
@@ -80,6 +82,7 @@ impl Pod {
             conf: watch::Sender::new(Arc::new(Conf { pod, policy })),
             netns: OnceLock::new(),
             leases: Arc::default(),
+            links: Links::default(),
             tasks: TaskTracker::new(),
             disconnect: Mutex::new(stop.child_token()),
             stop,
@@ -171,7 +174,8 @@ impl Pod {
             .spawn(async move { stop.run_until_cancelled_owned(task).await });
     }
 
-    fn spawn_listener(&self, task: impl Future<Output = ()> + Send + 'static) {
+    /// Runs a task until it ends or the pod stops. It continues after [`Self::disconnect`].
+    pub fn spawn_until_stop(&self, task: impl Future<Output = ()> + Send + 'static) {
         let stop = self.stop.clone();
         self.tasks
             .spawn(async move { stop.run_until_cancelled_owned(task).await });
@@ -181,6 +185,7 @@ impl Pod {
     pub fn disconnect(&self) {
         let next = self.stop.child_token();
         std::mem::replace(&mut *lock(&self.disconnect), next).cancel();
+        self.links.clear();
     }
 
     /// Steers inbound connections to the listeners of the pod.
@@ -249,7 +254,7 @@ impl Pod {
             .set(inbound.iter().map(Arc::downgrade).collect());
         for listener in inbound {
             let (node, pod) = (node.clone(), self.clone());
-            self.spawn_listener(accept(node.clone(), listener, move |stream, client| {
+            self.spawn_until_stop(accept(node.clone(), listener, move |stream, client| {
                 inbound::accept(&node, &pod, stream, client)
             }));
         }
@@ -336,7 +341,7 @@ fn serve(node: &Arc<Node>, owner: Option<&Arc<Pod>>, netns: &Netns) -> io::Resul
     maps.labels.check()?;
     let cookie = netns.cookie;
     let spawn = |task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>| match owner {
-        Some(pod) => pod.spawn_listener(task),
+        Some(pod) => pod.spawn_until_stop(task),
         None => drop(node.tasks.spawn(task)),
     };
     for listener in tcp {

@@ -14,6 +14,7 @@ use lattice::proto::{Granularity, Usage};
 use lattice::{FLOW_HEADER, encode_header, response_binding};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -23,7 +24,7 @@ use crate::maps::{Flow, FlowKey, TCP};
 use crate::messages::{Envelopes, Messages};
 use crate::node::{Description, Node};
 use crate::outbound::{CONNECT_TIMEOUT, SILENCE};
-use crate::pod::{Connection, Pod, Subject, Task};
+use crate::pod::{CONNECTION, Connection, Pod, Reservation, Subject, Task};
 use crate::policy::Traffic;
 use crate::relay::{
     Gate, Intake, Io, Protocol, Remote, Stream, Tracked, Watched, denied, first_bytes, no_tunnel,
@@ -31,7 +32,7 @@ use crate::relay::{
 };
 use crate::sync::{lock, read};
 use crate::tls::Channel;
-use crate::tunnel::Tunnel;
+use crate::tunnel::{IDLE_MEMORY, SERVER_IDLE, Tunnel};
 use crate::web::{self, BUSY, Body, Dial, INCOMPLETE, Problem, Server, Target, Upstream};
 use crate::{cloudevents, jsonrpc, netns};
 
@@ -52,35 +53,18 @@ pub fn accept(
             // The listener has this address. A connection to the address of the pod comes from eBPF.
             return Err(denied("a process connected directly to the listener"));
         }
-        Ok((
-            pod.admit(node)?,
-            local,
-            Remote::client(node, client, local)?,
-        ))
+        Ok((pod.admit(node)?, Inbound::new(node, pod, client, local)?))
     };
-    let (permit, local, remote) = match start() {
+    let (mut permit, connection) = match start() {
         Ok(started) => started,
         Err(error) => {
             stream.abort();
             return Err(error);
         }
     };
-    node.metrics.count(|m| &m.inbound_connections);
-    let task = Arc::new(Task::new(None));
-    let connection = Inbound {
-        node: node.clone(),
-        subject: Subject::new(pod.clone(), task.clone()),
-        task,
-        remote: Arc::new(remote),
-        local,
-        source: None,
-        channel: None,
-        closed: node.drain.child_token(),
-    };
     let pod = pod.clone();
     pod.clone().spawn(async move {
-        let _permit = permit;
-        if let Err(error) = connection.run(Box::new(stream)).await {
+        if let Err(error) = connection.run(Box::new(stream), &mut permit).await {
             tracing::debug!(pod = pod.name, kind = ?error.kind(), "inbound connection ended with an error");
         }
     });
@@ -114,12 +98,37 @@ impl Drop for Ended {
 }
 
 impl Inbound {
-    async fn run(mut self, client: Io) -> io::Result<()> {
-        let peer = || read(&self.node.store).peer(self.remote.address.ip());
+    fn new(
+        node: &Arc<Node>,
+        pod: &Arc<Pod>,
+        client: SocketAddr,
+        local: SocketAddr,
+    ) -> io::Result<Self> {
+        let remote = Arc::new(Remote::client(node, client, local)?);
+        node.metrics.count(|m| &m.inbound_connections);
+        let task = Arc::new(Task::new(None));
+        Ok(Self {
+            node: node.clone(),
+            subject: Subject::new(pod.clone(), task.clone()),
+            task,
+            remote,
+            local,
+            source: None,
+            channel: None,
+            closed: node.drain.child_token(),
+        })
+    }
+
+    /// The node of the client, if the client is a governed pod.
+    fn peer(&self) -> Option<String> {
+        read(&self.node.store).peer(self.remote.address.ip())
+    }
+
+    async fn run(self, client: Io, permit: &mut Reservation) -> io::Result<()> {
         // The label of the client does not arrive without a tunnel (RFC section 4.3).
         let refuse = || no_tunnel(&self.node, &self.subject.pod, self.remote.address);
         // A client in a tunnel speaks first, so a silent client has a plain protocol.
-        let must_tunnel = peer().is_some();
+        let must_tunnel = self.peer().is_some();
         let wait = if must_tunnel { TUNNEL_START } else { SILENCE };
         let dial = async || match must_tunnel {
             true => Err(refuse()),
@@ -127,39 +136,60 @@ impl Inbound {
         };
         let (first, server) = first_bytes(client, wait, dial).await?;
         let mut client = first.io;
-        let is_http = match first.protocol {
-            Protocol::Tunnel => {
-                let accepted = timeout(CONNECT_TIMEOUT, async {
-                    let (stream, channel) = self.node.tls.accept(client).await?;
-                    // A new client can connect before its address arrives in the configuration.
-                    let ip = self.remote.address.ip();
-                    let known = read(&self.node.store).is_on(ip, channel.node.clone());
-                    if !known.await {
-                        return Err(denied("the key is not from the node of the client"));
-                    }
-                    let pod = &self.subject.pod;
-                    let mut tunnel =
-                        Tunnel::open(stream, &self.node, pod, &self.remote, false).await?;
-                    let hello = tunnel.peer().await?;
-                    Ok((tunnel, hello, channel))
-                });
-                let (tunnel, hello, channel) = accepted.await??;
-                self.channel = Some(Arc::new(channel));
-                self.source = Some(hello.source_workload_id);
-                client = Box::new(tunnel);
-                !hello.opaque
+        if first.protocol == Protocol::Tunnel {
+            return self.tunnel(client, permit).await;
+        }
+        // The address can become known during the wait.
+        if must_tunnel || self.peer().is_some() {
+            client.abort();
+            return Err(refuse());
+        }
+        let (pod, remote) = (&self.subject.pod, self.remote.address);
+        let client = Watched::without_tunnel(client, &self.node, pod, remote);
+        let is_http = first.protocol == Protocol::Http && server.is_none();
+        self.serve(client, server, is_http).await
+    }
+
+    /// Serves the connections that the proxy of the client sends in one tunnel, one after the other.
+    async fn tunnel(self, client: Io, permit: &mut Reservation) -> io::Result<()> {
+        let (node, pod) = (self.node.clone(), self.subject.pod.clone());
+        let (address, local) = (self.remote.address, self.local);
+        let accepted = timeout(CONNECT_TIMEOUT, async {
+            let link = node.tls.accept(client).await?;
+            // A new client can connect before its address arrives in the configuration.
+            let known = read(&node.store).is_on(address.ip(), link.channel.node.clone());
+            known.await;
+            io::Result::Ok(link)
+        });
+        let mut link = accepted.await??;
+        let mut connection = self;
+        loop {
+            let channel = link.channel.clone();
+            let (back, next) = oneshot::channel();
+            let mut tunnel = Tunnel::new(link, &node, &pod, &connection.remote, false, back);
+            let hello = timeout(CONNECT_TIMEOUT, tunnel.peer()).await??;
+            if connection.peer().as_ref() != Some(&channel.node) || !node.tls.knows(&channel) {
+                return Err(denied("the key is not from the node of the client"));
             }
-            // The address can become known during the wait.
-            _ if must_tunnel || peer().is_some() => {
-                client.abort();
-                return Err(refuse());
-            }
-            protocol => {
-                let (pod, remote) = (&self.subject.pod, self.remote.address);
-                client = Watched::without_tunnel(client, &self.node, pod, remote);
-                protocol == Protocol::Http && server.is_none()
-            }
-        };
+            tunnel.answer().await?;
+            connection.source = Some(hello.source_workload_id);
+            connection.channel = Some(channel);
+            connection
+                .serve(Box::new(tunnel), None, !hello.opaque)
+                .await?;
+
+            permit.resize(IDLE_MEMORY)?;
+            let Ok(ended) = next.await else { return Ok(()) };
+            let idle = timeout(SERVER_IDLE, ended.next());
+            let Some(Ok(Ok(next))) = node.drain.run_until_cancelled(idle).await else {
+                return Ok(());
+            };
+            permit.resize(CONNECTION)?;
+            (link, connection) = (next, Self::new(&node, &pod, address, local)?);
+        }
+    }
+
+    async fn serve(self, mut client: Io, server: Option<Io>, is_http: bool) -> io::Result<()> {
         if is_http {
             Arc::new(self).http(client).await;
             return Ok(());
