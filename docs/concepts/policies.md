@@ -355,7 +355,7 @@ The kernel finds the pod of a packet from its socket. A process with the capabil
 
 Init containers and ephemeral containers also count. `hostNetwork: true` does not count.
 
-The runtime class selects the program that starts the containers. Some of these programs, for example Kata Containers, give the pod its own network stack. The packets of such a pod do not have a socket on the node, so no guard applies to them. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
+The runtime class selects the program that starts the containers. Some of these programs, for example Kata Containers, give the pod its own network stack. Laminar cannot apply the guards to such a pod, and some of these runtimes do not operate in a governed pod. [Sandbox runtimes](../limits.md#sandbox-runtimes) has the results for each runtime. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
 
 Remove the privilege, or do not use a sandbox for the pod. The Pod Security level `baseline` rejects pods with one of the other properties, but it does not examine the runtime class. Use it for the namespace:
 

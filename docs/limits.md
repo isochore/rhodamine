@@ -45,12 +45,33 @@ A guard with `cidrBlocks: ["0.0.0.0/0"]` includes this address.
 | Kubernetes gives the start of a container in full seconds, and the clock of the node can change. | The condition `PodsConfined` does not find a container that started less than one second before the enforcement. After a step of the clock, the comparison can be incorrect. | After a restart of a machine, delete the pods that ran before the agent. |
 | The init container of a service mesh needs `CAP_NET_ADMIN`. | The pod has a privilege that can avoid the guards. | Use the CNI mode of the mesh. |
 | A node has no process hooks. | A container with the capability `CAP_NET_RAW`, which many container runtimes give by default, can open `AF_PACKET` sockets. No guard applies to their packets. The packets can also go to the wire proxy as data of a different process of the same network namespace. | Use nodes with process hooks, or use the Pod Security level `restricted`, which removes this capability. |
-| A pod runs in a sandbox with its own network stack, such as Kata Containers (`runtimeClassName`). | The packets do not come from a socket of the kernel of the node. No guard applies to them, the pod gets no labels, and it has a network before its registration. The condition `PodsConfined` of the policy is false. This condition does not find a sandbox that is the default runtime of the node, because the pod then has no `runtimeClassName`. | Do not use Laminar as the protection for such a pod. Run it on different nodes, and limit its network with a NetworkPolicy. If a runtime class uses the kernel of the node, add its name to the chart value `controller.nodeKernelRuntimeClasses`. |
+| A pod runs in a sandbox with its own network stack, such as Kata Containers (`runtimeClassName`). | Laminar cannot apply the guards to the pod. With some runtimes, a pod that a policy selects has no network, or its containers stop. The condition `PodsConfined` of the policy is false. This condition does not find a sandbox that is the default runtime of the node, because the pod then has no `runtimeClassName`. | See [Sandbox runtimes](#sandbox-runtimes). |
 | A pod uses the network of the node (`hostNetwork: true`). | The pod is never blocked before its registration. It does not get the labels of other governed pods through the wire proxy. | Do not use the network of the node for governed pods. The level `baseline` rejects it. |
 | A person has root on a node. | The person controls the labels of this node, and can sign an envelope with each label and each workload ID. | See [Root on a node](operations/security.md#root-on-a-node). |
 | The controller has the permission to list Secrets. | RBAC cannot limit this permission to metadata. | Limit the access to the namespace of Laminar. |
 | A person can change or delete a `FlowLatticePolicy`. | The person can remove its guards. | Limit write access with RBAC. |
 | A person can change the annotations of a Secret or a PersistentVolumeClaim. | New pods do not get the label. | Limit write access with RBAC. |
+
+### Sandbox runtimes
+
+The guards apply to the sockets of the kernel of the node. A sandbox can have a different network stack, and the result then depends on the runtime. These results are from tests with containerd 2.2.1 on one node with Linux 7.0 and process hooks:
+
+| Runtime | Result for a pod that a policy selects |
+| :--- | :--- |
+| gVisor `release-20261224.0` | The pod has no network. The sandbox sends all packets through an `AF_PACKET` socket, and the process hooks do not permit this socket in a governed pod. |
+| gVisor with the option `network = "host"` | The pod has a network, and the guards apply to it. TCP between the pod and other governed pods operates. |
+| Kata Containers 4.5.0 with QEMU | The containers stop 20 to 30 seconds after the start, and the pod does not start again. The runtime controls the virtual machine through an `AF_VSOCK` socket in the cgroup of the pod, and the process hooks do not permit this socket in a governed pod. |
+| Kata Containers 4.5.0 with Cloud Hypervisor or Dragonball | The pod has a network, and no guard applies to it. It can send data with each label to each destination. |
+
+A pod that no policy selects starts and has a network with each of these runtimes.
+
+These limits apply to a sandbox with its own network stack:
+
+* The pod can have a network before its registration, also with `agent.unregisteredPods: Block`.
+* The pod gets the labels of its Secrets and volumes, but no labels from its network traffic.
+* TCP between the pod and a governed pod fails, because the sandbox has no tunnel to the wire proxy.
+
+Do not use Laminar as the protection for such a pod. Do not select it with a policy, run it on different nodes, and limit its network with a NetworkPolicy. If the containers of a runtime class use the network stack of the node, add the name of the class to the chart value `controller.nodeKernelRuntimeClasses`. The condition `PodsConfined` is false for each other class, also if its handler is `runc`.
 
 ## Labels and scopes
 

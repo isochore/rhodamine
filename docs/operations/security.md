@@ -25,7 +25,7 @@ It does not trust the containers of a pod, the sidecars, or the network.
 
 With `spiffe.enabled: true`, the agent and the enforcer have an X.509-SVID in place of the token.
 
-Kubernetes gives added capabilities only to a process with the user ID 0. The agent and the wire proxy thus run with this ID. They are two containers of the DaemonSet `node`. All containers have a root file system that is read-only, and the seccomp profile `RuntimeDefault`. The agent and the wire proxy have the SELinux type `spc_t`, because SELinux does not permit other types to use the directories of the node.
+Kubernetes gives added capabilities only to a process with the user ID 0. The agent and the wire proxy thus run with this ID. They are two containers of the DaemonSet `node`. All containers have a root file system that is read-only, and the seccomp profile `RuntimeDefault`. The agent and the wire proxy have the SELinux type `spc_t`, because SELinux does not permit the type of a normal container, `container_t`, to make eBPF maps or to connect to the socket of the agent.
 
 ### Agent
 
@@ -234,7 +234,7 @@ The attacker cannot sign with the key of a different node, change the policies, 
 
 If the nodes of your cluster have different levels of trust, do not use the workload ID as the only condition in a Cedar or Rego policy. A node with a low level of trust can sign an envelope with each workload ID.
 
-Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. But no guard applies to a pod in such a sandbox. The controller reports it as a pod that can avoid the guards. See [Governed pods with privileges](#governed-pods-with-privileges).
+Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. But Laminar cannot apply the guards to a pod in such a sandbox. The controller reports it as a pod that can avoid the guards. See [Sandbox runtimes](../limits.md#sandbox-runtimes) and [Governed pods with privileges](#governed-pods-with-privileges).
 
 ## Network policies
 

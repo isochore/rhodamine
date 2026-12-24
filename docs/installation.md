@@ -82,7 +82,7 @@ The defaults are correct for a cluster with private addresses, containerd, and t
 | :--- | :--- |
 | The DNS domain of the cluster is not `cluster.local` | `clusterDomain` |
 | Pods or nodes have addresses outside the private ranges, or a private range is outside your control | `internalCIDRs`. See [Internal addresses](#internal-addresses). |
-| The CRI socket is not `/run/containerd/containerd.sock` | `agent.runtimeSocket` |
+| The CRI socket is not `/run/containerd/containerd.sock` | `agent.runtimeSocket`. For CRI-O, use `/var/run/crio/crio.sock`. |
 | The directory of the kubelet is not `/var/lib/kubelet` | `agent.kubeletDir` |
 | The controller, the CNI, or SPIRE needs a pod in a namespace other than `kube-system` | `agent.bootstrapNamespaces`. See [Namespaces without governed pods](operations/security.md#namespaces-without-governed-pods). |
 | Pods with a label must send UDP to governed pods | `agent.geneve`. See [Geneve](#geneve). |
@@ -206,6 +206,14 @@ The repository has test environments for these networks:
 | GKE with Dataplane V2, with nodes for amd64 and arm64 | `test/gke/cluster.sh up` |
 
 Do not write a policy that selects the pods of the CNI. [Namespaces without governed pods](operations/security.md#namespaces-without-governed-pods) has the reason.
+
+### SELinux
+
+SELinux can stay in the mode `Enforcing`, and no value is necessary. The chart gives the SELinux type `spc_t` to the agent and the wire proxy. The other pods of Laminar and the governed pods keep the type `container_t`. On a node without SELinux, the setting has no effect. [Privileges of the components](operations/security.md#privileges-of-the-components) has the reason for this type.
+
+The end-to-end tests passed on one node with CentOS Stream 10, Linux 6.12, container-selinux 2.251.0, CRI-O 1.37.5, and Kubernetes 1.37.4. They passed with the two values of the CRI-O option `hostnetwork_disable_selinux`. OpenShift is not tested.
+
+`laminarctl check` causes one denial in the audit log: `{ map }` for `/sys/kernel/btf/vmlinux`. It has no effect on the result of the command.
 
 ### Geneve
 
