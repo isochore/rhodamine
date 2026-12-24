@@ -84,8 +84,6 @@ struct Inbound {
     /// The workload at the other end of a tunnel.
     source: Option<String>,
     channel: Option<Arc<Channel>>,
-    /// The application closed its connection, or the node drains.
-    closed: CancellationToken,
 }
 
 /// Ends the lease of a request together with the response.
@@ -115,7 +113,6 @@ impl Inbound {
             local,
             source: None,
             channel: None,
-            closed: node.drain.child_token(),
         })
     }
 
@@ -132,7 +129,7 @@ impl Inbound {
         let wait = if must_tunnel { TUNNEL_START } else { SILENCE };
         let dial = async || match must_tunnel {
             true => Err(refuse()),
-            false => self.dial().await.map(Some),
+            false => self.dial(None).await.map(Some),
         };
         let (first, server) = first_bytes(client, wait, dial).await?;
         let mut client = first.io;
@@ -196,7 +193,7 @@ impl Inbound {
         }
         let server = match server {
             Some(server) => Ok(server),
-            None => self.dial().await,
+            None => self.dial(None).await,
         };
         match server {
             Ok(server) => {
@@ -213,9 +210,13 @@ impl Inbound {
         }
     }
 
-    /// Connects to the application. The kernel selects the address of the pod as the source, and
-    /// eBPF does not steer such a connection to this proxy.
-    async fn dial(&self) -> io::Result<Io> {
+    /// Connects to the application, and cancels `closed` when the connection ends. The kernel selects
+    /// the address of the pod as the source, and eBPF does not steer such a connection to this proxy.
+    async fn dial(&self, closed: Option<&CancellationToken>) -> io::Result<Io> {
+        let tracked = |connection, stream| -> Io {
+            let closed = closed.map(|c| c.clone().drop_guard());
+            Box::new(Tracked::new(connection, stream, closed))
+        };
         let pod = &self.subject.pod;
         let netns = pod.netns()?;
         let socket = netns.socket(self.local, true)?;
@@ -223,7 +224,7 @@ impl Inbound {
         if !pod.is_task_scope()? {
             let connection = Connection::new(&self.node, &self.task, cookie, false);
             let stream = netns::connect(socket, self.local).await?;
-            return Ok(self.tracked(connection, stream));
+            return Ok(tracked(connection, stream));
         }
         let maps = self.node.maps()?;
         let flow = Flow {
@@ -247,23 +248,19 @@ impl Inbound {
         let found = maps.flows.get(&key)?.filter(|f| f.cookie == cookie);
         maps.labels.check()?;
         found.ok_or(io::ErrorKind::NotConnected)?;
-        Ok(self.tracked(connection, stream))
-    }
-
-    fn tracked(&self, connection: Connection, stream: TcpStream) -> Io {
-        let closed = Some(self.closed.clone().drop_guard());
-        Box::new(Tracked::new(connection, stream, closed))
+        Ok(tracked(connection, stream))
     }
 
     async fn http(self: Arc<Self>, client: Io) {
         let (node, pod) = (self.node.clone(), self.subject.pod.clone());
-        let closed = self.closed.clone();
-        let this = self.clone();
+        // The application closed its connection, or the node drains.
+        let closed = node.drain.child_token();
+        let (this, token) = (self.clone(), closed.clone());
         let upstream = Arc::new(Upstream::new(node.clone(), pod.clone(), move |dial, _| {
-            let this = this.clone();
+            let (this, closed) = (this.clone(), token.clone());
             Box::pin(async move {
                 Ok(Server {
-                    io: this.dial().await?,
+                    io: this.dial(Some(&closed)).await?,
                     h2: dial.h2,
                     channel: None,
                 })

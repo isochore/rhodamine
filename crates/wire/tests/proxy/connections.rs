@@ -11,6 +11,7 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
+use wire::outbound::SILENCE;
 use wire::web::DECLASSIFIER_HEADER;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -428,6 +429,27 @@ async fn server_can_speak_first() {
     );
     a.write_all(b"HELO\r\n").await.unwrap();
     assert!(closed(&mut a).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn slow_http_client_keeps_its_connection() {
+    let host = TestNode::new().await;
+    // The proxy gets each client of a pod in lease scope.
+    let server = host.pod("server", leases(1, vec![])).await;
+    let client = host.internal("client");
+    serve(server.listen(80), |_| async {
+        Response::new(web::full("ok"))
+    });
+    let stream = client.dial(server.at(80)).unwrap();
+    // The proxy opened a connection for a server that speaks first, and it does not use it.
+    tokio::time::sleep(SILENCE * 2).await;
+    let mut http = http1(stream).await;
+    for _ in 0..3 {
+        let answer = text(send(&mut http, get("/")).await).await;
+        assert_eq!(answer, (StatusCode::OK, "ok".into()));
+        http.ready().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
