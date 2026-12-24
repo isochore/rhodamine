@@ -54,14 +54,15 @@ fetch() {
 
 boot() {
 	local arch=$1 dir=$2 lsm=$3 accel=tcg cpu=max console=ttyS0 run=() qemu machine
+	case $arch in
+	amd64) qemu=qemu-system-x86_64 machine=q35 ;;
+	# QEMU needs much time to calculate the default algorithm for pointer authentication.
+	arm64) qemu=qemu-system-aarch64 machine=virt console=ttyAMA0 cpu=max,pauth-impdef=on ;;
+	esac
 	if [[ $arch == "$host" && -e /dev/kvm ]]; then
 		accel=kvm cpu=host
 		[[ -w /dev/kvm ]] || run=(sudo)
 	fi
-	case $arch in
-	amd64) qemu=qemu-system-x86_64 machine=q35 ;;
-	arm64) qemu=qemu-system-aarch64 machine=virt console=ttyAMA0 ;;
-	esac
 	timeout 60m "${run[@]}" "$qemu" -machine "$machine" -accel "$accel" -cpu "$cpu" -smp 4 -m 4G \
 		-nodefaults -nographic -serial stdio -no-reboot \
 		-kernel "$dir/vmlinuz" -initrd "$work/initrd" \
