@@ -1,0 +1,43 @@
+package cli
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
+)
+
+// labelView is a label with the names of its compartments.
+type labelView struct {
+	Secrecy      uint8    `json:"secrecy"`
+	Integrity    uint8    `json:"integrity"`
+	Compartments []string `json:"compartments"`
+}
+
+// newLabelView uses the bit number of a compartment that has no name.
+func newLabelView(l lattice.Label, names map[uint32]string) labelView {
+	v := labelView{Secrecy: l.Secrecy, Integrity: l.Integrity, Compartments: []string{}}
+	for bit := range uint32(64) {
+		if l.Compartments>>bit&1 == 1 {
+			v.Compartments = append(v.Compartments, cmp.Or(names[bit], "bit"+strconv.Itoa(int(bit))))
+		}
+	}
+	slices.Sort(v.Compartments)
+	return v
+}
+
+func (v labelView) String() string {
+	return fmt.Sprintf("S=%d C={%s} I=%d", v.Secrecy, strings.Join(v.Compartments, ","), v.Integrity)
+}
+
+func compartmentNames(d *v1alpha1.CompartmentDictionary) map[uint32]string {
+	names := make(map[uint32]string, len(d.Spec.Compartments))
+	for _, c := range d.Spec.Compartments {
+		names[uint32(c.BitIndex)] = string(c.Name)
+	}
+	return names
+}
