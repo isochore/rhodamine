@@ -75,7 +75,15 @@ kubectl describe pod claims-triage-agent-0 --namespace claims-prod
 
 ### The pod `node` of Laminar does not start
 
-While the agent does not operate, new pods on the node have no network. The pods that run keep their network, labels, and guards.
+The effect depends on the programs in the kernel. If an earlier agent loaded them, new pods on the node have no network, and the pods that run keep their network, labels, and guards. If no agent loaded them, for example in a first installation, all pods have a network, and the node has no enforcement.
+
+```sh
+kubectl describe pod --namespace laminar-system node-7xk2p
+```
+
+If the status is `Init:0/1` and the events contain `configmap "ca" not found`, the controller did not operate yet. Examine the pods of the Deployment `controller`, and correct their error. The pod `node` then starts without an operation from you.
+
+For all other conditions, read the log of the agent before its last stop:
 
 ```sh
 kubectl logs --namespace laminar-system node-7xk2p --container agent --previous
@@ -363,7 +371,7 @@ If the reason is `StreamClosed`, or if there is no `FlowNode` with the name of t
 | Error | Cause | Correction |
 | :--- | :--- | :--- |
 | No message, because the agent does not run | The agent stopped. | See [The pod `node` of Laminar does not start](#the-pod-node-of-laminar-does-not-start). |
-| It contains `connecting to the controller` | The controller does not run, the address in `--controller-address` is wrong, or a NetworkPolicy blocks the port 9443. | Examine the Deployment `controller` and the NetworkPolicies. |
+| It contains `Error while dialing` | The controller does not run, the address in `--controller-address` is wrong, or a NetworkPolicy blocks the port 9443. | Examine the Deployment `controller` and the NetworkPolicies. The agent connects again in 45 seconds or less after the controller is ready. |
 | It contains `reading the CA of the controller` or `reading the ServiceAccount token` | A volume of the agent is absent. | Compare the volumes of the DaemonSet with the chart. |
 | It contains `the client has no valid credentials` | The API server does not accept the token, or the token is not bound to a pod that exists. | Delete the pod `node` to get a new token. |
 | It contains `is not an agent or an enforcer` | The ServiceAccount is not the one in `--agent-service-account` of the controller. | Correct the flag or the ServiceAccount. |

@@ -118,7 +118,9 @@ Helm installs the CustomResourceDefinitions first. A pod `node` waits until the 
 
 The pods that run keep their network during the installation. A pod that starts after the agent loaded its programs has no network until the agent gets its first configuration. The exceptions are the pods in the network of the node and in the [bootstrap namespaces](operations/security.md#namespaces-without-governed-pods).
 
-If the controller never started, the ConfigMap `ca` does not exist and the agents do not start. The nodes then have [no enforcement](#nodes-without-the-agent), and all pods have a network. With SPIFFE, the agents do not need this ConfigMap.
+If the controller never started, the ConfigMap `ca` does not exist and the agents do not start. The nodes then have [no enforcement](#nodes-without-the-agent), and all pods have a network.
+
+The agents start without the controller in two cases: with SPIFFE, because they do not need this ConfigMap, and if the ConfigMap stayed from an earlier installation. `helm uninstall` does not delete it. New pods outside the bootstrap namespaces then have no network until the controller operates.
 
 The installation adds no guard. A pod has a label and guards only if a [policy](concepts/policies.md) selects it.
 
