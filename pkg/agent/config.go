@@ -139,6 +139,7 @@ func movedBits(old, current map[string]uint32) map[uint32]uint32 {
 // saveConfig writes the configuration to a file that only root can read,
 // because it contains the interception and Geneve keys. The result has the encoding of
 // each resource, for the next call. Almost all resources of a large cluster stay the same.
+// The key is the pointer, so the caller must not change a resource in place.
 func saveConfig(dir string, resources []*pb.Resource, last map[*pb.Resource][]byte) (map[*pb.Resource][]byte, error) {
 	encoded := make(map[*pb.Resource][]byte, len(resources))
 	size := 0
