@@ -1017,7 +1017,7 @@ int BPF_PROG(file_open, struct file *file)
 		return 0;
 	key.cgroup_id = s.cgroup_id;
 	key.dev = file->f_inode->i_sb->s_dev;
-	l = find_entry(&volumes, &key);
+	l = bpf_map_lookup_elem(&volumes, &key);
 	if (!l)
 		return 0;
 	if (s.pod.flags & POD_TASK_SCOPE)
@@ -1085,6 +1085,24 @@ int change_peer(struct __sk_buff *skb)
 
 	if (peer)
 		WRITE_ONCE(peer->flags, changed_flags);
+	return 0;
+}
+
+__u64 changed_pod_id;
+struct pod changed_pod;
+
+/*
+ * Changes a pod. User space can only replace the full entry, and then a program can find
+ * no pod (see find_entry). The agent starts this program.
+ */
+SEC("tc")
+int change_pod(struct __sk_buff *skb)
+{
+	__u64 id = changed_pod_id;
+	struct pod *pod = bpf_map_lookup_elem(&pods, &id);
+
+	if (pod)
+		copy_pod(pod, &changed_pod);
 	return 0;
 }
 

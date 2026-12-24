@@ -103,7 +103,7 @@ pub struct RawRule {
 
 /// `struct rule_key`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RuleKey {
     pub prefixlen: u32,
     pub policy: u32,
@@ -113,15 +113,18 @@ pub struct RuleKey {
     pub addr: Addr,
 }
 
-/// `struct fqdn_key`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct FqdnKey {
-    pub policy: u32,
-    pub port: [u8; 2],
-    pub protocol: u8,
-    pub pad: u8,
-    pub addr: Addr,
+impl RuleKey {
+    /// The key of one address.
+    pub fn new(policy: u32, port: u16, protocol: u8, ip: IpAddr) -> Self {
+        Self {
+            prefixlen: RULE_KEY_BITS + 128,
+            policy,
+            port: port.to_be_bytes(),
+            protocol,
+            pad: 0,
+            addr: ip.into(),
+        }
+    }
 }
 
 /// `struct fqdn_rule`.
@@ -225,8 +228,6 @@ unsafe impl Pod for RawLabel {}
 unsafe impl Pod for RawRule {}
 // SAFETY: as above.
 unsafe impl Pod for RuleKey {}
-// SAFETY: as above.
-unsafe impl Pod for FqdnKey {}
 // SAFETY: as above.
 unsafe impl Pod for FqdnValue {}
 // SAFETY: as above.
@@ -712,7 +713,7 @@ pub struct Maps {
     /// More than one query can come from one socket.
     joining: Mutex<()>,
     pub rules: Map<RuleKey, RawRule>,
-    pub fqdn_rules: Map<FqdnKey, FqdnValue>,
+    pub fqdn_rules: Map<RuleKey, FqdnValue>,
     pub listeners: Map<Addr, u32>,
     heartbeat: Words,
 }
@@ -760,17 +761,9 @@ impl Maps {
 
     /// Returns the indexes in `rules` for traffic with `addr`, for the exact port and for all ports.
     pub fn lookup(&self, policy: u32, addr: SocketAddr, protocol: u8) -> io::Result<[u32; 2]> {
-        let prefixlen = RULE_KEY_BITS + 128;
         let mut found = [0; 2];
         for (index, (port, protocol)) in found.iter_mut().zip([(addr.port(), protocol), (0, 0)]) {
-            let key = RuleKey {
-                prefixlen,
-                policy,
-                port: port.to_be_bytes(),
-                protocol,
-                pad: 0,
-                addr: addr.ip().into(),
-            };
+            let key = RuleKey::new(policy, port, protocol, addr.ip());
             *index = self.rules.get(&key)?.map_or(0, |r| r.index);
         }
         Ok(found)
@@ -913,7 +906,6 @@ mod tests {
         check!(RawRule, "rule", source => "source", guards => "guards", flags => "flags", index => "index");
         check!(RuleKey, "rule_key", prefixlen => "prefixlen", policy => "policy", port => "port",
             protocol => "protocol", addr => "addr");
-        check!(FqdnKey, "fqdn_key", policy => "policy", port => "port", protocol => "protocol", addr => "addr");
         check!(FqdnValue, "fqdn_rule", rule => "rule", expires_ns => "expires_ns");
         check!(FlowKey, "flow_key", netns => "netns", saddr => "saddr", sport => "sport", dport => "dport",
             protocol => "protocol");

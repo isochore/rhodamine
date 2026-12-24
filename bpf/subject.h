@@ -56,6 +56,13 @@ static __always_inline int find_kubepods(void *ctx, ancestor_fn ancestor)
 	return 0;
 }
 
+/* change_pod can run at the same time, so each word is read and written one time. */
+static __always_inline void copy_pod(struct pod *to, const struct pod *from)
+{
+	WRITE_ONCE(((__u64 *)to)[0], READ_ONCE(((const __u64 *)from)[0]));
+	WRITE_ONCE(((__u64 *)to)[1], READ_ONCE(((const __u64 *)from)[1]));
+}
+
 /*
  * Returns false if the packet or the process is not from a pod. A pod is two
  * levels below kubepods, or one level if its QoS class is Guaranteed.
@@ -71,28 +78,18 @@ static __always_inline bool find_subject(void *ctx, ancestor_fn ancestor, struct
 	if (!level)
 		return false;
 	s->cgroup_id = ancestor(ctx, level + 2);
-	if (s->cgroup_id) {
-		pod = bpf_map_lookup_elem(&pods, &s->cgroup_id);
-		if (pod)
-			goto found;
+	pod = s->cgroup_id ? bpf_map_lookup_elem(&pods, &s->cgroup_id) : NULL;
+	if (!pod) {
+		id = ancestor(ctx, level + 1);
+		if (!id)
+			return false;
+		pod = bpf_map_lookup_elem(&pods, &id);
+		if (!s->cgroup_id || pod)
+			s->cgroup_id = id;
+		if (!pod)
+			return true;
 	}
-	id = ancestor(ctx, level + 1);
-	if (!id)
-		return false;
-	pod = find_entry(&pods, &id);
-	if (!pod && s->cgroup_id) {
-		/* The second lookup of find_entry, after its barrier. */
-		pod = bpf_map_lookup_elem(&pods, &s->cgroup_id);
-		if (pod)
-			goto found;
-	}
-	if (!s->cgroup_id || pod)
-		s->cgroup_id = id;
-	if (!pod)
-		return true;
-found:
-	/* The agent can replace the entry while the program runs. */
-	s->pod = *pod;
+	copy_pod(&s->pod, pod);
 	s->registered = !(s->pod.flags & POD_PENDING);
 	return true;
 }

@@ -92,11 +92,12 @@ struct {
 	__type(value, struct rule);
 } rules SEC(".maps");
 
+/* The key is a full address. A program always finds an entry of a trie, also during its replacement. */
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1 << 17);
-	__type(key, struct fqdn_key);
+	__type(key, struct rule_key);
 	__type(value, struct fqdn_rule);
 } fqdn_rules SEC(".maps");
 
@@ -228,9 +229,12 @@ struct {
 } throttle SEC(".maps");
 
 /*
- * Finds an entry of a hash map that user space can replace. The kernel adds the new
- * element in front of its bucket and then removes the old one, so a lookup that is
- * between the two finds none. A second lookup finds the new element.
+ * Finds an entry of a hash map that can be replaced. The kernel adds the new element in
+ * front of its bucket and then removes the old one, so a lookup that is between the two
+ * finds none. A second lookup finds the new element on amd64. On arm64 it can also find
+ * none: the kernel has no barrier between the two steps, and a different CPU can see the
+ * removal first. The caller must be safe then. An entry that a program must always find
+ * is in a trie, which changes with one pointer, or it changes in place.
  */
 static __always_inline void *find_entry(void *map, const void *key)
 {

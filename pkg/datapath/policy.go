@@ -142,7 +142,7 @@ func (d *Datapath) DeletePolicy(id uint32) error {
 	}
 	err = errors.Join(
 		deleteMatches(d.core.Maps[coreMapRules], func(k *coreRuleKey, _ *coreRule) bool { return k.Policy == id }),
-		deleteMatches(d.core.Maps[coreMapFqdnRules], func(k *coreFqdnKey, _ *coreFqdnRule) bool { return k.Policy == id }),
+		deleteMatches(d.core.Maps[coreMapFqdnRules], func(k *coreRuleKey, _ *coreFqdnRule) bool { return k.Policy == id }),
 	)
 	if err != nil {
 		return fmt.Errorf("removing policy set %d: %w", id, err)
@@ -157,7 +157,7 @@ func (d *Datapath) Policies() ([]uint32, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = matches(d.core.Maps[coreMapFqdnRules], func(k *coreFqdnKey, _ *coreFqdnRule) bool { ids[k.Policy] = true; return false })
+	_, err = matches(d.core.Maps[coreMapFqdnRules], func(k *coreRuleKey, _ *coreFqdnRule) bool { ids[k.Policy] = true; return false })
 	if err != nil {
 		return nil, err
 	}
@@ -170,27 +170,29 @@ func (d *Datapath) Policies() ([]uint32, error) {
 // its bit in to by its bit in from. A nil map leaves the compartments as they are.
 func (d *Datapath) CopyFQDN(from, to uint32, bits map[uint32]uint32) error {
 	m := d.core.Maps[coreMapFqdnRules]
-	copies := map[coreFqdnKey]coreFqdnRule{}
-	// The proxy can replace a rule at the same time. The kernel then moves the rule to
-	// the start of its bucket, and one pass can miss it.
-	for range 2 {
-		if _, err := matches(m, func(k *coreFqdnKey, r *coreFqdnRule) bool {
-			if k.Policy == from {
-				key := *k
-				key.Policy = to
-				rule := *r
-				if bits != nil {
-					translate(&rule.Rule, bits)
-				}
-				copies[key] = rule
+	copies := map[coreRuleKey]coreFqdnRule{}
+	if _, err := matches(m, func(k *coreRuleKey, r *coreFqdnRule) bool {
+		if k.Policy == from {
+			key := *k
+			key.Policy = to
+			rule := *r
+			if bits != nil {
+				translate(&rule.Rule, bits)
 			}
-			return false
-		}); err != nil {
-			return err
+			copies[key] = rule
 		}
+		return false
+	}); err != nil {
+		return err
 	}
 	for key, rule := range copies {
-		if err := m.Update(key, rule, ebpf.UpdateNoExist); err != nil && !errors.Is(err, ebpf.ErrKeyExist) {
+		// Without the fix of Linux 6.13, a trie ignores UpdateNoExist. A rule that the proxy
+		// adds after this lookup is then lost until the next answer.
+		err := m.Lookup(key, new(coreFqdnRule))
+		if errors.Is(err, ebpf.ErrKeyNotExist) {
+			err = m.Update(key, rule, ebpf.UpdateNoExist)
+		}
+		if err != nil && !errors.Is(err, ebpf.ErrKeyExist) {
 			return fmt.Errorf("copying DNS rules to policy set %d: %w", to, err)
 		}
 	}

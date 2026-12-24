@@ -52,14 +52,14 @@ func TestReusedElements(t *testing.T) {
 		n.policy(t, policyID, guard(everyIPv4, denySecret()))
 		p := n.governed(t, "client", 0)
 		remote := netip.MustParseAddr("10.101.7.9")
-		entry := func(addr netip.Addr, source lattice.Label) (coreFqdnKey, coreFqdnRule) {
+		entry := func(addr netip.Addr, source lattice.Label) (coreRuleKey, coreFqdnRule) {
 			r := denySecret()
 			r.Source = source.Proto()
 			compiled, err := compileRule(r)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return coreFqdnKey{Policy: policyID, Port: swapPort(443), Protocol: unix.IPPROTO_TCP, Addr: newAddr(addr)}, coreFqdnRule{Rule: compiled}
+			return fqdnKey(policyID, netip.AddrPortFrom(addr, 443)), coreFqdnRule{Rule: compiled}
 		}
 		key, rule := entry(remote, mine)
 		otherKey, otherRule := entry(remote.Next(), other)
@@ -96,58 +96,16 @@ func TestReusedElements(t *testing.T) {
 	})
 }
 
-// neighbor returns a key that is in the bucket of key.
-func neighbor[K comparable](t *testing.T, m *ebpf.Map, key K, value any, candidate func(n uint32) K) K {
-	t.Helper()
-	count := m.MaxEntries() / 2
-	for first := uint32(1); ; first += count {
-		if first > 100*count {
-			t.Fatal("no key is in the same bucket")
-		}
-		candidates := make([]K, count)
-		for i := range candidates {
-			candidates[i] = candidate(first + uint32(i))
-			if err := m.Put(candidates[i], value); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// A new entry is the first one of its bucket.
-		next := func(k K) (after K) {
-			if err := errors.Join(m.Put(k, value), m.NextKey(k, &after)); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-				t.Fatal(err)
-			}
-			return after
-		}
-		other := next(key)
-		if slices.Contains(candidates, other) && next(other) == key {
-			return other
-		}
-		if err := deleteKeys(m, candidates); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// The kernel replaces an entry in two steps. A lookup that is at a different entry of
-// the bucket between the steps does not find the key.
+// The kernel replaces an entry of a hash map in two steps, and a lookup between them does
+// not find the key. On arm64, a second lookup can also find none. The entries that a
+// program must always find thus change in place, or they are in a trie.
 func TestReplacedEntry(t *testing.T) {
-	replace := func(m *ebpf.Map, value any, keys ...any) func() error {
-		return func() error {
-			for _, key := range keys {
-				if err := m.Put(key, value); err != nil {
-					return err
-				}
-				time.Sleep(50 * time.Microsecond) // The two lookups of a program are closer.
-			}
-			return nil
-		}
-	}
 	mustNotHave := func(t *testing.T, n *node, wrong func(Event) bool) {
 		t.Helper()
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		if i := slices.IndexFunc(n.received, wrong); i >= 0 {
-			t.Errorf("a program did not find the entry: the event is %+v", n.received[i])
+			t.Errorf("a program used the wrong entry: the event is %+v", n.received[i])
 		}
 	}
 	remote := netip.MustParseAddr("10.101.7.9")
@@ -157,13 +115,50 @@ func TestReplacedEntry(t *testing.T) {
 			n := newNode(t)
 			p := n.pod(t, "ungoverned", class)
 			n.register(t, p, Pod{Slot: 100})
-			m, value := n.core.Maps[coreMapPods], corePod{Slot: 100}
-			other := neighbor(t, m, p.id, value, func(n uint32) uint64 { return uint64(n) })
+			// The kernel now refuses each write of user space.
+			if err := n.core.Maps[coreMapPods].Freeze(); err != nil {
+				t.Fatal(err)
+			}
+			netns := uint32(0)
 			data := packet(p.v4, remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
-			race(t, n.runner(t, p, coreProgEgress), data, replace(m, value, other, p.id))
+			race(t, n.runner(t, p, coreProgEgress), data, func() error {
+				netns++
+				return n.SetPod(p.id, Pod{Slot: 100, NodeNetns: netns})
+			})
 			mustNotHave(t, n, func(e Event) bool { return e.Kind == EventUnregistered })
+			pods, err := n.Pods()
+			if want := (Pod{Slot: 100, NodeNetns: netns}); err != nil || pods[p.id] != want {
+				t.Errorf("the entry = %+v, %v, want %+v", pods[p.id], err, want)
+			}
 		})
 	}
+
+	t.Run("old policy set of a pending pod", func(t *testing.T) {
+		n := newNode(t)
+		n.policy(t, policyID, guard(everyIPv4, denySecret()))
+		p := n.governed(t, "client", 0)
+		n.Join(p.slot, secret)
+		data := packet(p.v4, remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
+		race(t, n.runner(t, p, coreProgEgress), data, func() error {
+			for _, pod := range []Pod{{Slot: p.slot, Flags: Pending}, {Slot: p.slot, Policy: policyID, Flags: Pending}, {Slot: p.slot}} {
+				if err := n.SetPod(p.id, pod); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		mustNotHave(t, n, func(e Event) bool { return e.Rule != 0 })
+	})
+
+	t.Run("volume", func(t *testing.T) {
+		n := newNode(t)
+		if err := errors.Join(n.SetVolume(1, 2, secret), n.core.Maps[coreMapVolumes].Freeze(), n.SetVolume(1, 2, secret)); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.SetVolume(1, 2, lattice.Bottom); !errors.Is(err, ErrOtherLabel) {
+			t.Errorf("SetVolume() with a different label = %v, want %v", err, ErrOtherLabel)
+		}
+	})
 
 	t.Run("FQDN rule", func(t *testing.T) {
 		n := newNode(t)
@@ -175,19 +170,15 @@ func TestReplacedEntry(t *testing.T) {
 		n.policy(t, policyID, set)
 		p := n.governed(t, "client", 0)
 		n.Join(p.slot, secret)
-		rule, err := compileRule(set.Rules[0])
-		if err != nil {
-			t.Fatal(err)
+		// The race alone cannot show a miss of a hash map if no other key is in the bucket.
+		if got := n.core.Maps[coreMapFqdnRules].Type(); got != ebpf.LPMTrie {
+			t.Errorf("the type of the map = %v, want %v", got, ebpf.LPMTrie)
 		}
-		m, value := n.core.Maps[coreMapFqdnRules], coreFqdnRule{Rule: rule}
-		key := coreFqdnKey{Policy: policyID, Port: swapPort(443), Protocol: unix.IPPROTO_TCP, Addr: newAddr(remote)}
-		other := neighbor(t, m, key, value, func(n uint32) coreFqdnKey {
-			other := key
-			other.Policy = policyID + n
-			return other
-		})
+		to := netip.AddrPortFrom(remote, 443)
+		put := func() { n.putFQDN(t, policyID, to, set.Rules[0]) }
+		put()
 		data := packet(p.v4, remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
-		race(t, n.runner(t, p, coreProgEgress), data, replace(m, value, other, key))
+		race(t, n.runner(t, p, coreProgEgress), data, func() error { put(); return nil })
 		mustNotHave(t, n, func(e Event) bool { return e.Rule == external.Index })
 	})
 }

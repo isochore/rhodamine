@@ -293,14 +293,16 @@ func (w *wireJoins) check(t *testing.T, n *node) {
 // one mark for all of its maps. The state of its flows is in four maps, which are
 // valid only together.
 func TestMigrationOfOtherMap(t *testing.T) {
-	rule, value := coreFqdnKey{Policy: 9}, coreFqdnRule{ExpiresNs: 3}
+	rule, value := fqdnKey(9, netip.MustParseAddrPort("192.0.2.1:443")), coreFqdnRule{ExpiresNs: 3}
 	for _, tt := range []struct {
 		name, layout string // of the pinned map
+		isHash       bool   // the layout of fqdn_rules in an earlier version
 		keepsFlows   bool
 	}{
-		{coreMapFqdnRules, coreMapFqdnRules, true},
-		{coreMapProxied, coreMapSocks, false},
-		{coreMapFlowLabels, coreMapFlowLabels, false},
+		{coreMapFqdnRules, coreMapFqdnRules, false, true},
+		{coreMapFqdnRules, coreMapFqdnRules, true, true},
+		{coreMapProxied, coreMapSocks, false, false},
+		{coreMapFlowLabels, coreMapFlowLabels, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newNode(t)
@@ -317,6 +319,16 @@ func TestMigrationOfOtherMap(t *testing.T) {
 			}
 			layout := spec.Maps[tt.layout]
 			layout.MaxEntries /= 2
+			oldRule := any(rule)
+			if tt.isHash {
+				layout.Type, layout.KeySize, layout.Key = ebpf.Hash, layout.KeySize-4, nil
+				oldRule = struct {
+					Policy        uint32
+					Port          uint16
+					Protocol, Pad uint8
+					Addr          coreAddr
+				}{rule.Policy, rule.Port, rule.Protocol, 0, rule.Addr}
+			}
 			old, err := ebpf.NewMap(layout)
 			if err != nil {
 				t.Fatal(err)
@@ -327,7 +339,7 @@ func TestMigrationOfOtherMap(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.keepsFlows {
-				if err := old.Put(rule, value); err != nil {
+				if err := old.Put(oldRule, value); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -350,9 +362,12 @@ func TestMigrationOfOtherMap(t *testing.T) {
 				t.Errorf("the label after the migration = %+v, want %+v", got, secret)
 			}
 			if tt.keepsFlows {
+				var key coreRuleKey
 				var got coreFqdnRule
-				if err := n.core.Maps[tt.name].Lookup(rule, &got); err != nil || got != value {
-					t.Errorf("the entry after the migration = %+v, %v, want %+v", got, err, value)
+				// A lookup also finds an entry with a shorter prefix.
+				m := n.core.Maps[tt.name]
+				if err := errors.Join(m.NextKey(nil, &key), m.Lookup(rule, &got)); err != nil || key != rule || got != value {
+					t.Errorf("the entry after the migration = %+v, %+v, %v, want %+v, %+v", key, got, err, rule, value)
 				}
 			}
 			for name, m := range before {

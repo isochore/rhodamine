@@ -14,7 +14,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::dns::{self, Dns, Hooks};
 use crate::maps::{
-    FqdnKey, FqdnValue, Maps, RULE_FAIL_OPEN, RULE_REDIRECT, RawRule, TCP, UDP, boottime_ns,
+    FqdnValue, Maps, RULE_FAIL_OPEN, RULE_REDIRECT, RawRule, RuleKey, TCP, UDP, boottime_ns,
 };
 use crate::netns::Netns;
 use crate::node::{Description, Node, log_failure};
@@ -41,7 +41,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn load(maps: &Maps, key: &FqdnKey) -> io::Result<Self> {
+    fn load(maps: &Maps, key: &RuleKey) -> io::Result<Self> {
         Ok(Self {
             rules: BTreeMap::new(),
             inherited: maps.fqdn_rules.read(key)?,
@@ -65,7 +65,7 @@ impl Entry {
     }
 
     /// The rules of all names. Hosts that share an address thus get the strict part of each rule.
-    fn rules(&self, policy: &Policy, key: &FqdnKey) -> io::Result<Rules> {
+    fn rules(&self, policy: &Policy, key: &RuleKey) -> io::Result<Rules> {
         let mut rules = policy.rules(self.rules.keys().copied())?;
         if let Some(value) = &self.inherited {
             // The value has all guards without an L7 condition. It has no conditions and no TLS modes,
@@ -81,7 +81,7 @@ impl Entry {
     }
 
     /// Writes the rules to the kernel, or deletes them if none is left.
-    fn write(&self, maps: &Maps, policy: &Policy, key: &FqdnKey) -> io::Result<()> {
+    fn write(&self, maps: &Maps, policy: &Policy, key: &RuleKey) -> io::Result<()> {
         let rules = policy.rules(self.rules.keys().copied())?;
         let rules = rules.iter().map(to_kernel);
         let rules = rules.chain(self.inherited.map(|v| v.rule));
@@ -150,7 +150,7 @@ fn fold(a: RawRule, b: RawRule) -> RawRule {
 /// The addresses of one policy set.
 #[derive(Default)]
 struct Table {
-    entries: HashMap<FqdnKey, Entry>,
+    entries: HashMap<RuleKey, Entry>,
     /// The addresses of each name, with the time at which each one ends. A new policy set can have
     /// different rules for a name.
     names: HashMap<String, HashMap<IpAddr, u64>>,
@@ -179,7 +179,7 @@ impl Table {
         true
     }
 
-    fn entry(&mut self, maps: &Maps, key: FqdnKey) -> io::Result<&mut Entry> {
+    fn entry(&mut self, maps: &Maps, key: RuleKey) -> io::Result<&mut Entry> {
         Ok(match self.entries.entry(key) {
             hash_map::Entry::Occupied(entry) => entry.into_mut(),
             hash_map::Entry::Vacant(entry) => entry.insert(Entry::load(maps, &key)?),
@@ -255,7 +255,7 @@ impl Names {
         let tables = lock(&self.tables);
         let table = tables.get(&policy.id);
         for (port, protocol) in [(address.port(), protocol), (0, 0)] {
-            let key = key(policy.id, port, protocol, address.ip());
+            let key = RuleKey::new(policy.id, port, protocol, address.ip());
             match table.and_then(|t| t.entries.get(&key)) {
                 Some(entry) => rules.extend(&entry.rules(policy, &key)?),
                 None => rules.extend(&Entry::load(maps, &key)?.rules(policy, &key)?),
@@ -326,7 +326,7 @@ impl Names {
                 }
             }
             for group in rules.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-                let key = key(policy.id, group[0].0, group[0].1, ip);
+                let key = RuleKey::new(policy.id, group[0].0, group[0].1, ip);
                 if !table.entries.contains_key(&key) {
                     space = space.checked_sub(1).ok_or_else(full)?;
                 }
@@ -358,7 +358,7 @@ impl Names {
             let source = tables.entry(old.id).or_default();
             let known = source.entries.iter().map(|(key, entry)| {
                 let policy = new.id;
-                (FqdnKey { policy, ..*key }, entry.inherited)
+                (RuleKey { policy, ..*key }, entry.inherited)
             });
             (source.names.clone(), HashMap::<_, _>::from_iter(known))
         };
@@ -387,7 +387,7 @@ impl Names {
                 let mut space = space(&tables, maps, new.id, true);
                 let table = tables.entry(new.id).or_default();
                 for f in &rules {
-                    let key = key(new.id, f.port as u16, f.protocol as u8, ip);
+                    let key = RuleKey::new(new.id, f.port as u16, f.protocol as u8, ip);
                     // The address keeps a rule on each port that has one now.
                     if !known.contains_key(&key) && !table.entries.contains_key(&key) {
                         let Some(left) = space.checked_sub(1) else {
@@ -474,16 +474,6 @@ impl Names {
             let task = async move { dns.keep_resolved(&Session::Policy(policy), &names).await };
             watches.insert(id, AbortOnDropHandle::new(tokio::spawn(task)));
         }
-    }
-}
-
-fn key(policy: u32, port: u16, protocol: u8, ip: IpAddr) -> FqdnKey {
-    FqdnKey {
-        policy,
-        port: port.to_be_bytes(),
-        protocol,
-        pad: 0,
-        addr: ip.into(),
     }
 }
 
@@ -770,7 +760,7 @@ mod tests {
         })
         .unwrap();
         let raw = |index| to_kernel(&policy.rule(index).unwrap().unwrap());
-        let key = key(0, 443, 6, IpAddr::from([10, 0, 0, 1]));
+        let key = RuleKey::new(0, 443, 6, IpAddr::from([10, 0, 0, 1]));
         for (value, want) in [
             (raw(1), vec![1, 1]),
             (fold(raw(1), raw(2)), vec![1, 1, 2]),

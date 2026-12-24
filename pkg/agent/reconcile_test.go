@@ -756,6 +756,14 @@ func TestVolumeLabel(t *testing.T) {
 			change: func(n *node, _ *testPod, _ func()) { n.set(podWithVolume("a", "set/1", lattice.Label{Secrecy: 50})) },
 		},
 		{
+			name: "new_label_after_a_restart", later: true, want: lattice.Label{Secrecy: 50},
+			change: func(n *node, _ *testPod, _ func()) {
+				n.restart()
+				n.set(podWithVolume("a", "set/1", lattice.Label{Secrecy: 50}))
+				n.attach()
+			},
+		},
+		{
 			name: "restart_with_a_container", later: true, want: label,
 			change: func(n *node, p *testPod, _ func()) {
 				n.runtime.sandboxes[p.sandbox] = p.status("a", "10.0.0.2")

@@ -89,14 +89,6 @@ struct rule_key {
 	struct addr addr;
 };
 
-struct fqdn_key {
-	__u32 policy;
-	__be16 port;
-	__u8 protocol;
-	__u8 pad;
-	struct addr addr;
-};
-
 struct fqdn_rule {
 	struct rule rule;
 	__u64 expires_ns; /* CLOCK_BOOTTIME */
@@ -107,7 +99,7 @@ struct pod {
 	__u32 policy; /* 0 = ungoverned */
 	__u32 flags;
 	__u32 node_netns; /* 1 + the ID of the network namespace of the node in that of the pod; 0 = not known */
-};
+} __attribute__((aligned(8)));
 
 /*
  * A connection or a DNS query that goes through the wire proxy. The entry in flows

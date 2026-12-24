@@ -84,15 +84,6 @@ type coreFlowLabelKey struct {
 	Pad       uint32
 }
 
-type coreFqdnKey struct {
-	_        structs.HostLayout
-	Policy   uint32
-	Port     uint16
-	Protocol uint8
-	Pad      uint8
-	Addr     coreAddr
-}
-
 type coreFqdnRule struct {
 	_         structs.HostLayout
 	Rule      coreRule
@@ -254,6 +245,7 @@ const (
 	coreMapThrottle            = "throttle"
 	coreMapVolumes             = "volumes"
 	coreProgChangePeer         = "change_peer"
+	coreProgChangePod          = "change_pod"
 	coreProgConnect4           = "connect4"
 	coreProgConnect6           = "connect6"
 	coreProgEgress             = "egress"
@@ -282,6 +274,8 @@ const (
 	coreVarBlockUnregistered   = "block_unregistered"
 	coreVarChangedFlags        = "changed_flags"
 	coreVarChangedPeer         = "changed_peer"
+	coreVarChangedPod          = "changed_pod"
+	coreVarChangedPodId        = "changed_pod_id"
 	coreVarGeneveReads         = "geneve_reads"
 	coreVarGeneveSends         = "geneve_sends"
 	coreVarHostNetns           = "host_netns"
@@ -340,6 +334,7 @@ type coreSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type coreProgramSpecs struct {
 	ChangePeer       *ebpf.ProgramSpec `ebpf:"change_peer"`
+	ChangePod        *ebpf.ProgramSpec `ebpf:"change_pod"`
 	Connect4         *ebpf.ProgramSpec `ebpf:"connect4"`
 	Connect6         *ebpf.ProgramSpec `ebpf:"connect6"`
 	Egress           *ebpf.ProgramSpec `ebpf:"egress"`
@@ -399,6 +394,8 @@ type coreVariableSpecs struct {
 	BlockUnregistered   *ebpf.VariableSpec `ebpf:"block_unregistered"`
 	ChangedFlags        *ebpf.VariableSpec `ebpf:"changed_flags"`
 	ChangedPeer         *ebpf.VariableSpec `ebpf:"changed_peer"`
+	ChangedPod          *ebpf.VariableSpec `ebpf:"changed_pod"`
+	ChangedPodId        *ebpf.VariableSpec `ebpf:"changed_pod_id"`
 	GeneveReads         *ebpf.VariableSpec `ebpf:"geneve_reads"`
 	GeneveSends         *ebpf.VariableSpec `ebpf:"geneve_sends"`
 	HostNetns           *ebpf.VariableSpec `ebpf:"host_netns"`
@@ -486,6 +483,8 @@ type coreVariables struct {
 	BlockUnregistered   *ebpf.Variable `ebpf:"block_unregistered"`
 	ChangedFlags        *ebpf.Variable `ebpf:"changed_flags"`
 	ChangedPeer         *ebpf.Variable `ebpf:"changed_peer"`
+	ChangedPod          *ebpf.Variable `ebpf:"changed_pod"`
+	ChangedPodId        *ebpf.Variable `ebpf:"changed_pod_id"`
 	GeneveReads         *ebpf.Variable `ebpf:"geneve_reads"`
 	GeneveSends         *ebpf.Variable `ebpf:"geneve_sends"`
 	HostNetns           *ebpf.Variable `ebpf:"host_netns"`
@@ -506,6 +505,7 @@ type coreVariables struct {
 // It can be passed to loadCoreObjects or ebpf.CollectionSpec.LoadAndAssign.
 type corePrograms struct {
 	ChangePeer       *ebpf.Program `ebpf:"change_peer"`
+	ChangePod        *ebpf.Program `ebpf:"change_pod"`
 	Connect4         *ebpf.Program `ebpf:"connect4"`
 	Connect6         *ebpf.Program `ebpf:"connect6"`
 	Egress           *ebpf.Program `ebpf:"egress"`
@@ -536,6 +536,7 @@ type corePrograms struct {
 func (p *corePrograms) Close() error {
 	return _CoreClose(
 		p.ChangePeer,
+		p.ChangePod,
 		p.Connect4,
 		p.Connect6,
 		p.Egress,

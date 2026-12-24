@@ -3,6 +3,7 @@
 package datapath
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -38,6 +39,7 @@ const retiredSlot = uint32(0)
 type mapCopy struct {
 	name     string
 	old, new *ebpf.Map
+	prefix   []byte // of each new key
 }
 
 // newMapCopy returns nil for the maps that keep no taint of a subject.
@@ -50,7 +52,12 @@ func newMapCopy(name string, old, m *ebpf.Map) (*mapCopy, error) {
 	default:
 		return nil, nil
 	}
-	supported := old.Type() == m.Type() && old.KeySize() == m.KeySize() && old.ValueSize() <= m.ValueSize()
+	var prefix []byte
+	// An earlier version had a hash map here, with the keys of the trie without their length.
+	if name == coreMapFqdnRules && old.Type() == ebpf.Hash {
+		prefix = binary.NativeEndian.AppendUint32(nil, old.KeySize()*8)
+	}
+	supported := (old.Type() == m.Type() || prefix != nil) && uint32(len(prefix))+old.KeySize() == m.KeySize() && old.ValueSize() <= m.ValueSize()
 	// An empty value in the place of a label would be the wrong label.
 	for _, offset := range labelOffsets[name] {
 		supported = supported && uint32(offset) < old.ValueSize()
@@ -58,7 +65,7 @@ func newMapCopy(name string, old, m *ebpf.Map) (*mapCopy, error) {
 	if !supported {
 		return nil, fmt.Errorf("the layout changed from %s to %s, and no conversion exists", old, m)
 	}
-	return &mapCopy{name, old, m}, nil
+	return &mapCopy{name, old, m, prefix}, nil
 }
 
 // start copies all entries before a program uses the new map.
@@ -116,7 +123,7 @@ func (c mapCopy) each(f func(key, from, to []byte) error) error {
 		} else if !exists {
 			continue
 		}
-		if err := f(key, from, to); err != nil {
+		if err := f(slices.Concat(c.prefix, key), from, to); err != nil {
 			return err
 		}
 	}

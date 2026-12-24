@@ -290,6 +290,10 @@ func TestSteering(t *testing.T) {
 	reaches(peer, application)
 }
 
+func fqdnKey(policy uint32, to netip.AddrPort) coreRuleKey {
+	return coreRuleKey{Prefixlen: ruleKeyBits + 128, Policy: policy, Port: swapPort(to.Port()), Protocol: unix.IPPROTO_TCP, Addr: newAddr(to.Addr())}
+}
+
 // putFQDN writes a rule that comes from a DNS answer, as the wire proxy does.
 func (n *node) putFQDN(t testing.TB, policy uint32, to netip.AddrPort, r *pb.Rule) (remove func()) {
 	t.Helper()
@@ -297,7 +301,7 @@ func (n *node) putFQDN(t testing.TB, policy uint32, to netip.AddrPort, r *pb.Rul
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := coreFqdnKey{Policy: policy, Port: swapPort(to.Port()), Protocol: unix.IPPROTO_TCP, Addr: newAddr(to.Addr())}
+	key := fqdnKey(policy, to)
 	m := n.core.Maps[coreMapFqdnRules]
 	if err := m.Put(key, coreFqdnRule{Rule: compiled}); err != nil {
 		t.Fatal(err)
@@ -476,9 +480,8 @@ func TestCopyFQDN(t *testing.T) {
 		if err := n.CopyFQDN(tt.from, tt.to, tt.bits); err != nil {
 			t.Fatal(err)
 		}
-		key := coreFqdnKey{Policy: tt.to, Port: swapPort(443), Protocol: unix.IPPROTO_TCP, Addr: newAddr(to.Addr())}
 		var got coreFqdnRule
-		if err := n.core.Maps[coreMapFqdnRules].Lookup(key, &got); err != nil {
+		if err := n.core.Maps[coreMapFqdnRules].Lookup(fqdnKey(tt.to, to), &got); err != nil {
 			t.Fatal(err)
 		}
 		if source, allowed := got.Rule.Source.Compartments, got.Rule.Guards[coreGuardKindGUARD_ENFORCE].Allowed; source != tt.source || allowed != tt.allowed {

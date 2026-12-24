@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -617,8 +618,8 @@ func (a *Agent) writePolicy(want *pb.Pod) error {
 }
 
 // syncVolumes sets the label that the first open of a volume adds. The label
-// goes directly to the pod if the kernel cannot see that open, or if the pod
-// could have read the volume before.
+// goes directly to the pod if the kernel cannot see that open, if the pod could
+// have read the volume before, or if the device already has a different label.
 func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 	var devices map[string]uint64
 	for name, l := range want.Volumes {
@@ -634,11 +635,15 @@ func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 				return err
 			}
 		}
-		if dev, ok := devices[name]; ok {
-			if err := a.datapath.SetVolume(p.cgroup.id, dev, label); err != nil {
+		dev, visible := devices[name]
+		if visible {
+			err := a.datapath.SetVolume(p.cgroup.id, dev, label)
+			if err != nil && !errors.Is(err, datapath.ErrOtherLabel) {
 				return fmt.Errorf("labeling volume %s: %w", name, err)
 			}
-		} else {
+			visible = err == nil
+		}
+		if !visible {
 			a.datapath.Join(p.slot, label)
 		}
 		if p.volumes == nil {

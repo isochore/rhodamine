@@ -53,15 +53,6 @@ type geneveFlowLabelKey struct {
 	Pad       uint32
 }
 
-type geneveFqdnKey struct {
-	_        structs.HostLayout
-	Policy   uint32
-	Port     uint16
-	Protocol uint8
-	Pad      uint8
-	Addr     geneveAddr
-}
-
 type geneveFqdnRule struct {
 	_         structs.HostLayout
 	Rule      geneveRule

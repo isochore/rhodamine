@@ -7,9 +7,6 @@
 
 #define DNS_PORT 53
 
-_Static_assert(sizeof(struct fqdn_key) == sizeof(struct rule_key) - offsetof(struct rule_key, policy),
-	       "fqdn_key is the end of rule_key");
-
 /* 1 if this node adds the Geneve option, and if it reads the option. */
 volatile __u32 geneve_sends, geneve_reads;
 
@@ -50,7 +47,6 @@ static __always_inline __u32 count_moves(void)
 	return count ? READ_ONCE(*count) : 0;
 }
 
-/* The key in fqdn_rules, and after prefixlen in rules. */
 static __always_inline struct rule_key make_key(__u32 policy, const struct remote *to)
 {
 	return (struct rule_key){
@@ -66,15 +62,6 @@ static __always_inline void match_all_ports(struct rule_key *key)
 {
 	key->port = ANY_PORT;
 	key->protocol = 0;
-}
-
-/*
- * Returns the same as read_entry. The wire proxy replaces these rules at any time. The
- * function is not global, because Linux 6.1 then does not accept the key.
- */
-static __noinline int read_fqdn_rule(const struct rule_key *key, struct rule *copy)
-{
-	return read_entry(&fqdn_rules, &key->policy, (__u64 *)copy, sizeof(*copy) / 8);
 }
 
 /* A DNS query can carry data out of the cluster, so the external rule applies too. */
@@ -158,30 +145,29 @@ struct sources {
 
 /*
  * The next functions apply the rules for an address: exact port, all ports, and
- * the same from fqdn_rules. An FQDN rule that changes in each attempt fails closed.
+ * the same from fqdn_rules.
  */
 
 /*
  * An open connection keeps its FQDN rules in state after the map entries end. Returns
- * -1 also if compartments moved after the socket got its rule, and no newer rule
- * exists. The application must then make a new connection.
+ * -1 if compartments moved after the socket got its rule, and no newer rule exists. The
+ * application must then make a new connection.
  */
 static __always_inline int find_fqdn_rule(const struct rule_key *key, struct sock_state *state, int i, __u32 moves,
-					  struct rule *copy)
+					  const struct rule **rule)
 {
-	int found = read_fqdn_rule(key, copy);
-
-	if (!state || found < 0)
-		return found;
-	if (found) {
-		if (state->policy != key->policy || state->moves != moves || state->fqdn[i].index != copy->index)
-			state->fqdn[i] = *copy;
-		return 1;
+	*rule = bpf_map_lookup_elem(&fqdn_rules, key);
+	if (!state)
+		return 0;
+	if (*rule) {
+		if (state->policy != key->policy || state->moves != moves || state->fqdn[i].index != (*rule)->index)
+			state->fqdn[i] = **rule;
+		return 0;
 	}
 	if (!state->fqdn[i].index)
 		return 0;
-	*copy = state->fqdn[i];
-	return READ_ONCE(state->moves) == moves ? 1 : -1;
+	*rule = &state->fqdn[i];
+	return READ_ONCE(state->moves) == moves ? 0 : -1;
 }
 
 static __always_inline void renew_state(struct sock_state *state, __u32 policy, __u32 moves)
@@ -196,20 +182,18 @@ static __always_inline void renew_state(struct sock_state *state, __u32 policy, 
 __noinline int merge_sources(const struct rule_key *from, struct sock_state *state, struct sources *out)
 {
 	__u32 moves = count_moves();
+	const struct rule *fqdn;
 	struct rule_key key;
-	struct rule copy;
 
 	if (!from || !out)
 		return -1;
 	key = *from;
 	for (int i = 0; i < 2; i++) {
-		int found = find_fqdn_rule(&key, state, i, moves, &copy);
-
-		if (found < 0)
+		if (find_fqdn_rule(&key, state, i, moves, &fqdn))
 			return -1;
 		add_source(bpf_map_lookup_elem(&rules, &key), &out->label, &out->rule);
-		if (found) {
-			add_source(&copy, &out->label, &out->rule);
+		if (fqdn) {
+			add_source(fqdn, &out->label, &out->rule);
 			out->has_fqdn = true;
 		}
 		match_all_ports(&key);
@@ -222,22 +206,19 @@ __noinline int check_rules(const struct rule_key *to, struct sock_state *state, 
 			   enum route route, struct verdict *v)
 {
 	__u32 moves = count_moves();
+	const struct rule *fqdn;
 	struct rule_key key;
-	struct rule copy;
 
 	if (!to || !v)
 		return 0;
 	key = *to;
 	for (int i = 0; i < 2; i++) {
-		int found = find_fqdn_rule(&key, state, i, moves, &copy);
-
-		if (found < 0) {
+		if (find_fqdn_rule(&key, state, i, moves, &fqdn)) {
 			v->denied = true;
 			return 0;
 		}
 		check_rule(bpf_map_lookup_elem(&rules, &key), l, route, v);
-		if (found)
-			check_rule(&copy, l, route, v);
+		check_rule(fqdn, l, route, v);
 		match_all_ports(&key);
 	}
 	renew_state(state, key.policy, moves);
@@ -251,19 +232,16 @@ __noinline int check_rules(const struct rule_key *to, struct sock_state *state, 
 __noinline int find_modes(const struct rule_key *to)
 {
 	struct rule_key key;
-	struct rule copy;
 	int modes = 0;
 
 	if (!to)
 		return REDIRECT_CLOSED;
 	key = *to;
 	for (int i = 0; i < 2; i++) {
-		int found = read_fqdn_rule(&key, &copy);
+		const struct rule *fqdn = bpf_map_lookup_elem(&fqdn_rules, &key);
 
-		if (found < 0)
-			return REDIRECT_CLOSED | HAS_FQDN;
-		if (found)
-			modes |= HAS_FQDN | redirect_mode(&copy, false);
+		if (fqdn)
+			modes |= HAS_FQDN | redirect_mode(fqdn, false);
 		modes |= redirect_mode(bpf_map_lookup_elem(&rules, &key), false);
 		match_all_ports(&key);
 	}
@@ -272,27 +250,24 @@ __noinline int find_modes(const struct rule_key *to)
 	return modes;
 }
 
-/* Records the rules of a new flow in its socket. Returns -1 if they are not complete. */
+/* Records the rules of a new flow in its socket. */
 __noinline int record_rules(const struct rule_key *to, struct sock_state *state, bool connect)
 {
 	__u32 moves = count_moves();
-	struct rule copy = {};
 	struct rule_key key;
 
 	if (!to || !state)
 		return -1;
 	key = *to;
 	for (int i = 0; i < 2; i++) {
-		int found = read_fqdn_rule(&key, &copy);
+		const struct rule *fqdn = bpf_map_lookup_elem(&fqdn_rules, &key);
 
-		if (found < 0)
-			return -1;
-		if (!found)
-			copy.index = 0;
 		state->flow.rules[i] = rule_index(bpf_map_lookup_elem(&rules, &key));
-		state->flow.rules[2 + i] = copy.index;
-		if (connect)
-			state->fqdn[i] = copy;
+		state->flow.rules[2 + i] = rule_index(fqdn);
+		if (connect && fqdn)
+			state->fqdn[i] = *fqdn;
+		else if (connect)
+			state->fqdn[i].index = 0;
 		match_all_ports(&key);
 	}
 	if (connect) {

@@ -32,10 +32,10 @@ type Pod struct {
 	NodeNetns uint32 // from NodeNetns; 0 = the guards also apply to replies to processes of the node
 }
 
-// SetPod registers a pod, or changes its entry in one atomic step. If the pod
-// leaves TaskScope, its entry gets the flags TaskScope and TaskJoin: the kernel
-// still uses the label of each process, and new labels go to the pod. The label
-// of the pod is complete when SetPod returns nil.
+// SetPod registers a pod, or changes its entry in place. If the pod leaves
+// TaskScope, its entry gets the flags TaskScope and TaskJoin: the kernel still uses
+// the label of each process, and new labels go to the pod. The label of the pod is
+// complete when SetPod returns nil.
 func (d *Datapath) SetPod(cgroupID uint64, p Pod) error {
 	if err := d.checkSlot(p.Slot); err != nil {
 		return fmt.Errorf("pod %d: %w", cgroupID, err)
@@ -45,7 +45,8 @@ func (d *Datapath) SetPod(cgroupID uint64, p Pod) error {
 	}
 	m := d.core.Maps[coreMapPods]
 	var old corePod
-	if err := m.Lookup(cgroupID, &old); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+	err := m.Lookup(cgroupID, &old)
+	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
 		return fmt.Errorf("reading pod %d: %w", cgroupID, err)
 	}
 	leaves := old.Flags&TaskScope != 0 && p.Flags&TaskScope == 0
@@ -56,7 +57,12 @@ func (d *Datapath) SetPod(cgroupID uint64, p Pod) error {
 	if entry == old && !leaves {
 		return nil
 	}
-	if err := d.put(m, cgroupID, entry); err != nil {
+	if old == (corePod{}) {
+		err = d.put(m, cgroupID, entry)
+	} else {
+		err = d.changePod(cgroupID, old, entry)
+	}
+	if err != nil {
 		return fmt.Errorf("writing pod %d: %w", cgroupID, err)
 	}
 	if !leaves {
@@ -66,6 +72,26 @@ func (d *Datapath) SetPod(cgroupID uint64, p Pod) error {
 		return fmt.Errorf("joining the processes of pod %d: %w", cgroupID, err)
 	}
 	return nil
+}
+
+// changePod does not replace the entry, because a program could then find no pod. A
+// program reads the slot and the policy set in one step, and the flags in a different one.
+func (d *Datapath) changePod(cgroupID uint64, old, entry corePod) error {
+	change := func(entry corePod) error {
+		return errors.Join(
+			d.core.Variables[coreVarChangedPodId].Set(cgroupID),
+			d.core.Variables[coreVarChangedPod].Set(entry),
+			d.run(coreProgChangePod))
+	}
+	// A pod that gets its network must not use it with the old policy set.
+	if old.Flags&^entry.Flags&Pending != 0 {
+		pending := entry
+		pending.Flags = old.Flags
+		if err := errors.Join(change(pending), waitForPrograms()); err != nil {
+			return err
+		}
+	}
+	return change(entry)
 }
 
 // joinTasks joins the label of each process of a pod into the pod, also of a
@@ -157,11 +183,24 @@ func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 	return deleteKeys(m[coreMapPods], []uint64{cgroupID})
 }
 
+// ErrOtherLabel tells that a volume has a label, and that it stays. A program could find
+// no label while the kernel replaces it.
+var ErrOtherLabel = errors.New("the volume has a different label")
+
 // SetVolume sets the label that the first open of a file on a device adds. dev is
-// the st_dev value of the file system. DeletePod removes the entry.
+// the st_dev value of the file system. DeletePod removes the entry. After
+// ErrOtherLabel, the caller must join the label into the pod.
 func (d *Datapath) SetVolume(cgroupID, dev uint64, l lattice.Label) error {
+	m := d.core.Maps[coreMapVolumes]
 	key := coreVolumeKey{CgroupId: cgroupID, Dev: unix.Major(dev)<<20 | unix.Minor(dev)}
-	if err := d.put(d.core.Maps[coreMapVolumes], key, newLabel(l)); err != nil {
+	var old coreLabel
+	err := m.Lookup(key, &old)
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		err = d.put(m, key, newLabel(l))
+	} else if err == nil && old != newLabel(l) {
+		err = ErrOtherLabel
+	}
+	if err != nil {
 		return fmt.Errorf("writing a volume of pod %d: %w", cgroupID, err)
 	}
 	return nil
