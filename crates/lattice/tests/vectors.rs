@@ -170,11 +170,7 @@ struct Envelopes {
 #[test]
 fn bindings() {
     let v: Envelopes = read("envelope.json");
-    let (http, response, message) = (
-        &v.bindings["http"],
-        &v.bindings["response"],
-        &v.bindings["message"],
-    );
+    let (http, response) = (&v.bindings["http"], &v.bindings["response"]);
     assert_eq!(
         hex::encode(lattice::http_binding(
             &http["method"],
@@ -187,14 +183,13 @@ fn bindings() {
         hex::encode(lattice::response_binding(&unhex(&response["nonce"]))),
         response["want"]
     );
-    assert_eq!(
-        hex::encode(lattice::message_binding(
-            &message["topic"],
-            &message["event_id"],
-            &unhex(&message["payload_digest"])
-        )),
-        message["want"]
-    );
+    let messages = v.bindings.iter().filter(|(n, _)| n.starts_with("message"));
+    for (name, message) in messages {
+        let payload_digest = unhex(&message["payload_digest"]);
+        let got =
+            lattice::message_binding(&message["topic"], &message["event_id"], &payload_digest);
+        assert_eq!(hex::encode(got), message["want"], "{name}");
+    }
 }
 
 #[test]

@@ -44,15 +44,16 @@ pub fn response_binding(nonce: &[u8; 16]) -> [u8; 32] {
     digest(&[b"response\n", nonce])
 }
 
-/// Binds an envelope to one stored message.
+/// Binds an envelope to one stored message. The lengths make the input unique,
+/// because each field can contain all characters.
 #[must_use]
 pub fn message_binding(topic: &str, event_id: &str, payload_digest: &[u8; 32]) -> [u8; 32] {
     digest(&[
         b"message\n",
+        &(topic.len() as u32).to_be_bytes(),
         topic.as_bytes(),
-        b"\n",
+        &(event_id.len() as u32).to_be_bytes(),
         event_id.as_bytes(),
-        b"\n",
         payload_digest,
     ])
 }

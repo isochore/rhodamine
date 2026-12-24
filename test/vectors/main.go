@@ -237,7 +237,22 @@ func envelopes() any {
 	nonce := [16]byte{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f}
 	httpBinding := sha256.Sum256([]byte("http\nPOST\nledger.finance:8080\n/v1/payouts?dry=1"))
 	responseBinding := sha256.Sum256(append([]byte("response\n"), nonce[:]...))
-	messageBinding := sha256.Sum256(append([]byte("message\nclaims.new\nevent-1\n"), payload[:]...))
+	bindings := map[string]map[string]string{
+		"http":     {"method": "POST", "authority": "ledger.finance:8080", "path": "/v1/payouts?dry=1", "want": hex.EncodeToString(httpBinding[:])},
+		"response": {"nonce": hex.EncodeToString(nonce[:]), "want": hex.EncodeToString(responseBinding[:])},
+	}
+	bindMessage := func(name, topic, eventID string) [32]byte {
+		input := []byte("message\n")
+		for _, field := range []string{topic, eventID} {
+			input = append(binary.BigEndian.AppendUint32(input, uint32(len(field))), field...)
+		}
+		want := sha256.Sum256(append(input, payload[:]...))
+		bindings[name] = map[string]string{"topic": topic, "event_id": eventID, "payload_digest": hex.EncodeToString(payload[:]), "want": hex.EncodeToString(want[:])}
+		return want
+	}
+	messageBinding := bindMessage("message", "claims.new", "event-1")
+	bindMessage("message_newline_in_topic", "claims\nnew", "event-1")
+	bindMessage("message_newline_in_event_id", "claims", "new\nevent-1")
 
 	// 10.96.0.10:8080
 	destination := slices.Concat(make([]byte, 10), []byte{0xff, 0xff, 10, 96, 0, 10, 0x1f, 0x90})
@@ -367,11 +382,7 @@ func envelopes() any {
 			// ProductionSecrets has no current bit, and bit 40 never had a name.
 			"previous_epoch": 1, "previous_bits": map[string]int{"CustomerPII": 0, "PaymentCard": 1, "ProductionSecrets": 2},
 		},
-		"bindings": map[string]any{
-			"http":     map[string]string{"method": "POST", "authority": "ledger.finance:8080", "path": "/v1/payouts?dry=1", "want": hex.EncodeToString(httpBinding[:])},
-			"response": map[string]string{"nonce": hex.EncodeToString(nonce[:]), "want": hex.EncodeToString(responseBinding[:])},
-			"message":  map[string]string{"topic": "claims.new", "event_id": "event-1", "payload_digest": hex.EncodeToString(payload[:]), "want": hex.EncodeToString(messageBinding[:])},
-		},
+		"bindings":     bindings,
 		"signed_bytes": hex.EncodeToString(signedBytes(live())),
 		"tunnel":       map[string]string{"key": hex.EncodeToString(tunnelKey), "header": sealed},
 		"verify":       cases,
