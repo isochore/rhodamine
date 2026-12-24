@@ -20,6 +20,7 @@ import (
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/proto"
@@ -28,7 +29,13 @@ import (
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
 
-const maxMessage = 64 << 20
+const (
+	maxMessage = 64 << 20
+	// connectTimeout is for TCP and TLS. The CNI can give the address of a controller
+	// that stopped, and a new attempt then gets one that runs. The default of gRPC is
+	// 20 seconds.
+	connectTimeout = 5 * time.Second
+)
 
 // MaxDelta is the size at which a message is sent. One resource can be larger.
 const MaxDelta = 1 << 20
@@ -142,6 +149,7 @@ func (c *Client) stream(ctx context.Context, security func() ([]grpc.DialOption,
 	}
 	conn, err := grpc.NewClient(c.Address, append(options,
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 10 * time.Second}),
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.DefaultConfig, MinConnectTimeout: connectTimeout}),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxMessage)),
 	)...)
 	if err != nil {

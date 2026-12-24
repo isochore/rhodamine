@@ -199,6 +199,24 @@ func TestRunConnectsAgain(t *testing.T) {
 	}
 }
 
+func TestConnectTimeout(t *testing.T) {
+	t.Parallel()
+	client, events := start(t, &controller{}, credentials.NewServerTLSFromCert(new(newAuthority(t))))
+	useToken(t, client, newAuthority(t))
+	silent, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close() //nolint:errcheck // the test ends
+	client.Address = silent.Addr().String()
+	go client.Run(t.Context()) //nolint:errcheck // The context ends it.
+	select {
+	case <-events:
+	case <-time.After(2 * connectTimeout):
+		t.Errorf("the client waits more than %s for an address that does not answer", 2*connectTimeout)
+	}
+}
+
 func TestDivide(t *testing.T) {
 	large := func(name string) *pb.Resource {
 		return &pb.Resource{Name: name + strings.Repeat("x", MaxDelta/2)}
