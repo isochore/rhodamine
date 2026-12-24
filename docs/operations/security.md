@@ -90,6 +90,8 @@ These permissions are equal to root on each node. The ServiceAccount, its Role, 
 
 The agent has a Unix socket at `/run/laminar/agent.sock` with the mode 0600. It has no other authentication. `laminarctl flows` starts a command in the container of the agent, and thus needs the permission `create` for `pods/exec` in the namespace of Laminar. This permission is equal to root on all nodes. Give it only to the administrators of the nodes.
 
+Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient to start a command, because a WebSocket connection starts with a `GET` request. A role that can read all resources contains this permission, so do not bind such a role in the namespace of Laminar or in the full cluster.
+
 ## Keys
 
 | Key | Owner | Location | Rotation | Validity after rotation |
@@ -293,7 +295,7 @@ A pod that no policy selects has no label. If a governed pod sends data to it, t
 | No guard against an attacker has `FailOpenWithAlert` | [Failure mode](../concepts/policies.md#failure-mode) |
 | Namespaces with governed pods have Pod Security `baseline` or `restricted` | `kubectl get namespaces -L pod-security.kubernetes.io/enforce` |
 | Only administrators can write `compartmentdictionaries`, `flownodes`, and `flownodes/status` | `kubectl auth can-i --list --as <user>` |
-| Only administrators can create pods, tokens, and `pods/exec`, and read Secrets, in the namespace of Laminar | The same command with `--namespace laminar-system` |
+| Only administrators can create pods and tokens, read Secrets, and `get` or `create` `pods/exec`, in the namespace of Laminar | The same command with `--namespace laminar-system` |
 | Secrets are encrypted in etcd | The configuration of your control plane. The Secrets of the controller contain CA keys. |
 | Users cannot set `externalIPs` of a Service | Start the API server with the admission plugin `DenyServiceExternalIPs`. Such a Service can receive the traffic for an address that belongs to a different workload. |
 | Each namespace of a tenant has a limit for the number of its policies | A ResourceQuota with `count/flowlatticepolicies.laminar.yukiku.me`. The controller and all nodes keep the policies of all namespaces in memory. |
