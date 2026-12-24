@@ -443,7 +443,8 @@ async fn read_frame(stream: &mut (impl AsyncRead + Unpin), limit: u16) -> io::Re
 async fn write_frame(stream: &mut (impl AsyncWrite + Unpin), message: &[u8]) -> io::Result<()> {
     let length = u16::try_from(message.len()).map_err(io::Error::other)?;
     let frame = [&length.to_be_bytes(), message].concat();
-    stream.write_all(&frame).await
+    stream.write_all(&frame).await?;
+    stream.flush().await
 }
 
 #[cfg(test)]
@@ -551,6 +552,19 @@ mod tests {
         reply.insert_answers(answers);
         reply.insert_additionals(additionals);
         reply
+    }
+
+    #[tokio::test]
+    async fn query_does_not_stay_in_the_buffer_of_the_stream() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut near = tokio::io::BufWriter::new(near);
+        let server = async {
+            assert_eq!(read_frame(&mut far, 64).await.unwrap(), b"query");
+            write_frame(&mut far, b"reply").await.unwrap();
+        };
+        let both = async { tokio::join!(exchange(&mut near, b"query"), server) };
+        let (reply, ()) = timeout(Duration::from_secs(5), both).await.unwrap();
+        assert_eq!(reply.unwrap(), b"reply");
     }
 
     #[test]
