@@ -33,7 +33,7 @@ kubectl rollout status daemonset/node --namespace laminar-system --timeout 1h
 laminarctl status
 ```
 
-Kubernetes changes the DaemonSet `node` on one node after the other. `node.maxUnavailable` permits more nodes at the same time. The enforcer and the controller are Deployments with two replicas, so one replica answers while the other one starts.
+Kubernetes changes the DaemonSet `node` on one node after the other. `node.maxUnavailable` permits more nodes at the same time. Each node needs about 10 seconds, and up to `wire.drainSeconds` more if connections are open. In a cluster with 100 nodes, use for example `10%`. The enforcer and the controller are Deployments with two replicas, so one replica answers while the other one starts.
 
 Use a new field of a policy only after the last command shows no error. Install a new version of the Envoy filter in your gateways at the end.
 
