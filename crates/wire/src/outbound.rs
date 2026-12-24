@@ -65,7 +65,7 @@ pub fn accept(node: &Arc<Node>, owner: Option<&Arc<Pod>>, mut stream: TcpStream)
     let pod = outbound.subject.pod.clone();
     pod.clone().spawn(async move {
         let _permit = permit;
-        let stream = Box::new(Tracked::new(connection, stream));
+        let stream = Box::new(Tracked::new(connection, stream, None));
         if let Err(error) = Arc::new(outbound).run(stream).await {
             tracing::debug!(pod = pod.name, kind = ?error.kind(), "outbound connection ended with an error");
         }
@@ -310,7 +310,7 @@ impl Outbound {
             let (this, upstream, security) = (self.clone(), upstream.clone(), security.clone());
             async move { this.request(&upstream, security, request).await }
         };
-        web::serve(&node, &pod, app, handle).await;
+        web::serve(&node, &pod, app, &node.drain, handle).await;
     }
 
     async fn request(

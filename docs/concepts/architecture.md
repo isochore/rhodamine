@@ -242,6 +242,7 @@ If the proxy cannot read the traffic, for example TLS of the application, it cop
 4. For each HTTP request, the proxy verifies the envelope: the authentication code, the method, the host, the path, and the time. For a request without a tunnel, the envelope has a signature of the node, and the proxy also verifies that nobody used the envelope before. It answers with HTTP 403 if a check fails.
 5. It joins the label into the server or into a new lease, and sends the request to the application. The application sees the address of its own pod as the client. The header `x-forwarded-for` has the address of the client.
 6. The response takes the same path. The guards of the server for the address of the client apply to it.
+7. When the application closes its connection, the proxy completes the open requests and closes the connection of the client.
 
 A connection that is not HTTP uses the same tunnel. The label then applies to the connection, and moves in both directions.
 

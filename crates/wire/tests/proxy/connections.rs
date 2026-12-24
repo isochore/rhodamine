@@ -685,6 +685,36 @@ async fn http_removes_reserved_headers_and_carries_labels() {
     assert_eq!(client.label(), SECRET.join(PII));
 }
 
+/// When a pod ends, its network can go away before the proxy closes the connection. The client would
+/// then wait for a reply that cannot come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn connection_ends_with_the_connection_of_the_server() {
+    let host = TestNode::new().await;
+    let external = host.external("external");
+    let server = host.pod("server", leases(1, vec![])).await;
+    let listener = server.listen(80);
+    let mut client = external.dial(server.at(80)).unwrap();
+    let request = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+    client.write_all(request).await.unwrap();
+    let (mut accepted, _) = listener.accept().await.unwrap();
+    accepted.read_u8().await.unwrap();
+    let reply = "HTTP/1.1 204 No Content\r\n\r\n";
+    accepted.write_all(reply.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(client.read_u8().await.unwrap());
+    }
+    let end = tokio::time::timeout(Duration::from_millis(200), client.read_u8());
+    assert!(
+        end.await.is_err(),
+        "the server did not close the connection"
+    );
+
+    drop(accepted);
+    assert!(closed(&mut client).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]
 async fn grpc_streams_with_trailers_and_labels() {

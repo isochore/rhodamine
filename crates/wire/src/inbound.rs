@@ -15,6 +15,7 @@ use lattice::{FLOW_HEADER, encode_header, response_binding};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 use crate::declassify::{Operation, REQUEST_HEADER};
 use crate::lease::{LEASE_HEADER, Lease};
@@ -74,6 +75,7 @@ pub fn accept(
         local,
         source: None,
         channel: None,
+        closed: node.drain.child_token(),
     };
     let pod = pod.clone();
     pod.clone().spawn(async move {
@@ -98,6 +100,8 @@ struct Inbound {
     /// The workload at the other end of a tunnel.
     source: Option<String>,
     channel: Option<Arc<Channel>>,
+    /// The application closed its connection, or the node drains.
+    closed: CancellationToken,
 }
 
 /// Ends the lease of a request together with the response.
@@ -187,7 +191,7 @@ impl Inbound {
         if !pod.is_task_scope()? {
             let connection = Connection::new(&self.node, &self.task, cookie, false);
             let stream = netns::connect(socket, self.local).await?;
-            return Ok(Box::new(Tracked::new(connection, stream)));
+            return Ok(self.tracked(connection, stream));
         }
         let maps = self.node.maps()?;
         let flow = Flow {
@@ -211,11 +215,17 @@ impl Inbound {
         let found = maps.flows.get(&key)?.filter(|f| f.cookie == cookie);
         maps.labels.check()?;
         found.ok_or(io::ErrorKind::NotConnected)?;
-        Ok(Box::new(Tracked::new(connection, stream)))
+        Ok(self.tracked(connection, stream))
+    }
+
+    fn tracked(&self, connection: Connection, stream: TcpStream) -> Io {
+        let closed = Some(self.closed.clone().drop_guard());
+        Box::new(Tracked::new(connection, stream, closed))
     }
 
     async fn http(self: Arc<Self>, client: Io) {
         let (node, pod) = (self.node.clone(), self.subject.pod.clone());
+        let closed = self.closed.clone();
         let this = self.clone();
         let upstream = Arc::new(Upstream::new(node.clone(), pod.clone(), move |dial, _| {
             let this = this.clone();
@@ -231,7 +241,7 @@ impl Inbound {
             let (this, upstream) = (self.clone(), upstream.clone());
             async move { this.request(&upstream, request).await }
         };
-        web::serve(&node, &pod, client, handle).await;
+        web::serve(&node, &pod, client, &closed, handle).await;
     }
 
     async fn request(

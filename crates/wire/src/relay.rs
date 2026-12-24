@@ -14,6 +14,7 @@ use lattice::{Guard, Label};
 use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio_util::sync::DropGuard;
 
 use crate::config::Store;
 use crate::maps::{Flow, TCP};
@@ -147,12 +148,17 @@ pub struct Tracked {
     io: TcpStream,
     /// The last label comes after the last read.
     connection: Connection,
+    _closed: Option<DropGuard>,
 }
 
 impl Tracked {
-    /// Keeps the connection of the process as long as the socket.
-    pub fn new(connection: Connection, io: TcpStream) -> Self {
-        Self { io, connection }
+    /// Keeps the connection of the process and `closed` as long as the socket.
+    pub fn new(connection: Connection, io: TcpStream, closed: Option<DropGuard>) -> Self {
+        Self {
+            io,
+            connection,
+            _closed: closed,
+        }
     }
 }
 

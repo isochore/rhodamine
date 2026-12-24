@@ -463,9 +463,15 @@ impl<F: Future<Output: Send> + Send + 'static> hyper::rt::Executor<F> for Execut
 /// Without this, HTTP/1.1 copies a body into its own buffer, and the reservation of the body ends.
 const WRITEV: bool = true;
 
-/// Serves HTTP/1.1 and HTTP/2 on a connection until it ends.
-pub async fn serve<H, F>(node: &Arc<Node>, pod: &Arc<Pod>, io: Io, handle: H)
-where
+/// Serves HTTP/1.1 and HTTP/2 on a connection until it ends. After `drain`, it completes only the open
+/// requests.
+pub async fn serve<H, F>(
+    node: &Arc<Node>,
+    pod: &Arc<Pod>,
+    io: Io,
+    drain: &CancellationToken,
+    handle: H,
+) where
     H: Fn(Request<Incoming>) -> F + Clone + Send + 'static,
     F: Future<Output = Result<Response<Body>, Problem>> + Send + 'static,
 {
@@ -514,7 +520,7 @@ where
     let mut connection = std::pin::pin!(connection);
     let result = tokio::select! {
         result = connection.as_mut() => result,
-        () = node.drain.cancelled() => {
+        () = drain.cancelled() => {
             connection.as_mut().graceful_shutdown();
             connection.await
         }
