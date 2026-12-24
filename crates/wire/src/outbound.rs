@@ -12,8 +12,8 @@ use hyper_util::rt::TokioIo;
 use lattice::proto::{self, TlsMode, Usage};
 use lattice::{FLOW_HEADER, Label, encode_header, response_binding};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
-use tokio_rustls::TlsAcceptor;
+use tokio::time::{sleep, timeout};
+use tokio_rustls::{TlsAcceptor, rustls};
 
 use crate::config::Route;
 use crate::keys::random;
@@ -40,6 +40,8 @@ pub const SILENCE: Duration = Duration::from_millis(500);
 /// The limit for a TCP connection and its TLS handshake.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ATTEMPTS: usize = 3;
+/// The first wait and the last one for a node that does not know the address of a new client.
+const NEW_CLIENT: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(1600)];
 
 /// Accepts a connection from an application. Without `owner`, the flow gives the pod.
 pub fn accept(node: &Arc<Node>, owner: Option<&Arc<Pod>>, mut stream: TcpStream) -> io::Result<()> {
@@ -165,20 +167,32 @@ impl Outbound {
 
     /// Opens a connection to an endpoint of the destination. `start` checks the rules of the
     /// endpoint before it gets data, and the name in a TLS handshake is data too.
+    ///
+    /// The kernel of a different node gives the connection of a governed pod to the proxy only if it
+    /// knows the address of the pod. For a new pod, the application gets the first message of TLS.
     pub async fn dial(&self, dial: &Dial, start: Start<'_>) -> io::Result<Server> {
-        let first = usize::from_ne_bytes(random()?);
-        let routes = read(&self.node.store).route(self.remote.address, first, MAX_ATTEMPTS);
-        let mut result = Err(io::ErrorKind::HostUnreachable.into());
-        for route in &routes {
-            self.remote.add_endpoint(route.address);
-            start(route.node.is_some())?;
-            let attempt = timeout(CONNECT_TIMEOUT, self.connect(route, dial)).await;
-            result = attempt.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-            if result.is_ok() {
-                break;
+        let [mut wait, last] = NEW_CLIENT;
+        loop {
+            let first = usize::from_ne_bytes(random()?);
+            let routes = read(&self.node.store).route(self.remote.address, first, MAX_ATTEMPTS);
+            let mut result = Err(io::ErrorKind::HostUnreachable.into());
+            let mut is_new = false;
+            for route in &routes {
+                self.remote.add_endpoint(route.address);
+                start(route.node.is_some())?;
+                let attempt = timeout(CONNECT_TIMEOUT, self.connect(route, dial)).await;
+                result = attempt.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+                match &result {
+                    Ok(_) => return result,
+                    Err(error) => is_new = error.get_ref().is_some_and(|e| e.is::<NoProxy>()),
+                }
             }
+            if !is_new || wait > last {
+                return result;
+            }
+            sleep(wait).await;
+            wait *= 2;
         }
-        result
     }
 
     async fn connect(&self, route: &Route, dial: &Dial) -> io::Result<Server> {
@@ -200,7 +214,10 @@ impl Outbound {
             }
             Some(name) => {
                 let tls = &self.node.tls;
-                let (stream, channel) = tls.connect(stream, route.address.ip(), name).await?;
+                let (stream, channel) = tls
+                    .connect(stream, route.address.ip(), name)
+                    .await
+                    .map_err(NoProxy::find)?;
                 let opaque = dial.opaque || dial.tls().is_some();
                 let mut tunnel =
                     Tunnel::open(stream, &self.node, pod, &self.remote, opaque).await?;
@@ -660,3 +677,28 @@ const BAD_REPLY: Problem = Problem::new(
     StatusCode::BAD_GATEWAY,
     "the label of the response is not valid",
 );
+
+/// The application of a governed pod answered in place of the proxy.
+#[derive(Debug)]
+struct NoProxy;
+
+impl std::fmt::Display for NoProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the application answered in place of the proxy")
+    }
+}
+
+impl std::error::Error for NoProxy {}
+
+impl NoProxy {
+    /// Finds this condition in the error of a handshake. A proxy that refuses a connection resets
+    /// it or sends an alert.
+    fn find(error: io::Error) -> io::Error {
+        let tls = error.get_ref().and_then(|e| e.downcast_ref());
+        let is_other = matches!(tls, Some(rustls::Error::InvalidMessage(_)));
+        if is_other || error.kind() == io::ErrorKind::UnexpectedEof {
+            return io::Error::other(Self);
+        }
+        error
+    }
+}

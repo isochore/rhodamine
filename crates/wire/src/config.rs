@@ -441,6 +441,16 @@ impl Store {
             .cloned()
     }
 
+    /// Waits until an address is that of a governed pod on `node`. The result is false if the
+    /// configuration ends first.
+    pub fn is_on(&self, ip: IpAddr, node: String) -> impl Future<Output = bool> + Send + use<> {
+        let (ip, mut governed) = (ip.to_canonical(), self.governed.subscribe());
+        async move {
+            let is_known = |g: &Governed| g.peers.get(&ip) == Some(&node);
+            governed.wait_for(is_known).await.is_ok()
+        }
+    }
+
     /// Waits until an address is that of a governed pod, or of a Service that has one.
     pub fn governed(
         &self,

@@ -129,10 +129,12 @@ impl Inbound {
         let mut client = first.io;
         let is_http = match first.protocol {
             Protocol::Tunnel => {
-                let peer = peer();
                 let accepted = timeout(CONNECT_TIMEOUT, async {
                     let (stream, channel) = self.node.tls.accept(client).await?;
-                    if peer.is_none_or(|peer| peer != channel.node) {
+                    // A new client can connect before its address arrives in the configuration.
+                    let ip = self.remote.address.ip();
+                    let known = read(&self.node.store).is_on(ip, channel.node.clone());
+                    if !known.await {
                         return Err(denied("the key is not from the node of the client"));
                     }
                     let pod = &self.subject.pod;

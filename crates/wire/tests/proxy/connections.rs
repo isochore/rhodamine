@@ -642,6 +642,57 @@ async fn wrong_node_key_stops_the_connection() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]
+async fn connection_waits_for_the_address_of_a_new_client() {
+    let host = TestNode::new().await;
+    let server = host.pod("server", sandbox(1, vec![])).await;
+    let client = host.pod("client", sandbox(2, only(&server))).await;
+    let listener = server.listen(80);
+    let accept = async |wait| tokio::time::timeout(wait, listener.accept()).await;
+    // The last pod with this address was on a different node.
+    host.set_peer(client.ip, "node-b").await;
+
+    let mut a = client.dial(server.at(80)).unwrap();
+    a.write_all(b"\0data").await.unwrap();
+    assert!(accept(Duration::from_millis(500)).await.is_err());
+    host.set_peer(client.ip, &host.node.name).await;
+    let (mut b, _) = accept(Duration::from_secs(5)).await.unwrap().unwrap();
+    let mut data = [0; 5];
+    b.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"\0data");
+    let metrics = host.node.metrics.text();
+    assert!(
+        metrics.contains("laminar_wire_inbound_connections_total 1\n"),
+        "the client did not wait: {metrics}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn new_client_tries_again_while_the_application_answers() {
+    let host = TestNode::new().await;
+    // The kernel does not give a connection with this server to a proxy.
+    let server = host.internal("server");
+    host.set_peer(server.ip, &host.node.name).await;
+    let client = host.pod("client", sandbox(1, only(&server))).await;
+    let listener = server.listen(80);
+
+    let mut a = client.dial(server.at(80)).unwrap();
+    a.write_all(b"\0secret").await.unwrap();
+    for answer in ["HTTP/1.1 400 Bad Request\r\n\r\n", ""] {
+        let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+        let (mut b, _) = accepted.expect("no new attempt").unwrap();
+        let mut hello = vec![0; 4096];
+        let size = b.read(&mut hello).await.unwrap();
+        assert_eq!(hello[..2], [22, 3], "this is not the start of TLS");
+        assert!(!hello[..size].windows(6).any(|w| w == b"secret"));
+        b.write_all(answer.as_bytes()).await.unwrap();
+    }
+    drop(listener);
+    assert!(closed(&mut a).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
 async fn http_removes_reserved_headers_and_carries_labels() {
     let host = TestNode::new().await;
     let external = host.external("external");
