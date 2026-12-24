@@ -7,7 +7,8 @@ cargo build --package wire
 target=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-go test -v -count=1 -exec sudo ./pkg/datapath | tee "$log"
+# Each test loads the programs again, which can take more than the usual 10 minutes in total.
+go test -v -count=1 -timeout=30m -exec sudo ./pkg/datapath | tee "$log"
 go test -v -count=1 -exec sudo ./pkg/agent -wire="$target/debug/wire" | tee -a "$log"
 # go test reports ok for a skipped test.
 if grep -e '--- SKIP' "$log"; then
