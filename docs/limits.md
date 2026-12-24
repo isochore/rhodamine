@@ -16,6 +16,7 @@ This document has the known limits of Laminar, the effect of each limit, and wha
 | ConfigMaps, image pull Secrets, `hostPath` and `emptyDir` volumes, and Secrets from a CSI driver have no label. | A pod that reads them keeps its label. | Put sensitive data in a Secret or a PersistentVolumeClaim with annotations. |
 | Laminar does not see that a pod reads a Secret from the Kubernetes API. | The pod does not get the label of the Secret. | Add a source for the address of the API server. |
 | A pod that can send to a destination can encode data in the time between packets, or in the selection of the destination. | The guard permits the packets. | Limit the permitted destinations. |
+| A pod with a label can send data to a second pod or keep it back. The label of the second pod rises or stays, and an external server can see if this pod can still send. | The first pod sends one bit to the server through each such pod. See [A rising label as a channel](concepts/information-flow-control.md#a-rising-label-as-a-channel). | Give the first pod a guard for each pod that can use the internet. Limit the number of pods that a user can start. |
 | Laminar does not examine the content of data. | A label is correct only if the policies and the annotations describe the sources correctly. | Examine the events in the mode `Audit` before you use `Enforce`. |
 | A declassifier can return data that it did not change correctly. | The proxy limits the label that a declassifier can lower, but it does not check the content. | Review the code of the declassifier. Keep the [receipts](guides/declassification.md#receipts). |
 | The destination of a declassified request sees the HTTP version and the [form of the target](guides/declassification.md#request). The declassifier does not see them. | An application can send approximately two bits of data with each request, and the declassifier cannot examine them. | Use a guard with the action `Deny` if this is too much for your data. |
@@ -341,10 +342,11 @@ The kernel reports equal events one time in each second at most. If the buffer f
 
 ## Related documents
 
+* [Threat model](internals/threat-model.md)
+* [Information flow control](concepts/information-flow-control.md)
 * [Security](operations/security.md)
 * [Architecture](concepts/architecture.md)
 * [Labels](concepts/labels.md)
 * [Policies](concepts/policies.md)
 * [Events and storage](guides/events-and-storage.md)
 * [Gateways](guides/gateways.md)
-* [RFC](../RFC.md)

@@ -8,7 +8,7 @@ These are measurements of Laminar 0.4.0-beta.1. They show the cost of each part,
 
 ## Results and targets
 
-[Section 11 of the RFC](../RFC.md#11-failure-modes-and-performance-targets) has the targets. For each group of programs, the table has the slowest one.
+The first column has the design targets. For each group of programs, the table has the slowest one.
 
 | Target | amd64 | arm64 | Result |
 | :--- | ---: | ---: | :--- |
@@ -19,7 +19,7 @@ These are measurements of Laminar 0.4.0-beta.1. They show the cost of each part,
 | Verify an envelope: less than 50 µs | 54 µs | 43 µs | Not met on amd64 |
 | Geneve option: less than 2 µs | Not measured | 0.18 µs | Met |
 
-The targets are for a current server CPU, and the CPU of the amd64 machine is from 2016.
+The option also has a target for its size, 32 bytes, and it meets this target. The targets are for a current server CPU, and the CPU of the amd64 machine is from 2016.
 
 ## Test conditions
 

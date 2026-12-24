@@ -6,7 +6,7 @@ Don't report a vulnerability here. Follow [SECURITY.md](SECURITY.md).
 
 Open an issue first if your change affects one of these:
 
-* the design in [RFC.md](RFC.md)
+* the design in [docs/internals](docs/internals) or [docs/concepts](docs/concepts). [Design decisions](docs/internals/design-decisions.md) has the reasons and the alternatives.
 * a Kubernetes API in `api/v1alpha1`
 * a message in `api/proto/v1alpha1`, or the layout of an eBPF map in `bpf/abi.h`
 * a new dependency

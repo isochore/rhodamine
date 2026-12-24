@@ -6,7 +6,7 @@ This document describes where the code is, how to change each part, and how to e
 
 | Path | Content |
 | :--- | :--- |
-| `RFC.md` | The design, the memory layouts, and the wire formats |
+| `docs/concepts`, `docs/internals` | The model, the design and its [reasons](../internals/design-decisions.md), the memory layouts, and the wire formats |
 | `api/v1alpha1` | Kubernetes API types |
 | `api/proto/v1alpha1` | Protobuf messages between the components (`config.proto`), and the envelope of a label (`flow.proto`) |
 | `bpf` | eBPF programs in C. `abi.h` has the layouts that C, Go, and Rust share. |

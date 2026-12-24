@@ -1,6 +1,6 @@
 # Laminar documentation
 
-Start with [Getting started](getting-started.md) if you want to see Laminar stop a flow. Read [Architecture](concepts/architecture.md) and [Labels](concepts/labels.md) before you write a policy for your own workloads.
+Start with [Getting started](getting-started.md) if you want to see Laminar stop a flow. Read [Architecture](concepts/architecture.md) and [Labels](concepts/labels.md) before you write a policy for your own workloads. If information flow control is new to you, start with [Information flow control](concepts/information-flow-control.md).
 
 ## Install and operate
 
@@ -17,9 +17,12 @@ Start with [Getting started](getting-started.md) if you want to see Laminar stop
 
 | Document | Content |
 | :--- | :--- |
+| [Information flow control](concepts/information-flow-control.md) | The problem, the model and its history, and an attack step by step |
 | [Architecture](concepts/architecture.md) | Components, the start of a pod, and the path of a packet and a request |
 | [Labels](concepts/labels.md) | Secrecy, integrity, compartments, and the scope of a label |
 | [Policies](concepts/policies.md) | Sources, guards, modes, and the combination of policies |
+| [Lattice](concepts/lattice.md) | The formal model of labels and guards, and why a label is safe |
+| [Label algorithms](concepts/label-algorithms.md) | High-water mark of leases, declassification, lineage, and change of the dictionary |
 | [Limits](limits.md) | What Laminar does not see and does not stop |
 
 ## Guides
@@ -43,7 +46,19 @@ Start with [Getting started](getting-started.md) if you want to see Laminar stop
 | [Metrics](reference/metrics.md) | Metrics of each component |
 | [Events](reference/events.md) | Types and fields of the events |
 | [Performance](performance.md) | Measured latency, throughput, CPU, and memory |
-| [RFC](../RFC.md) | Design, threat model, memory layouts, and wire formats |
+
+## Internals
+
+These documents are for contributors and for persons who review the security of Laminar.
+
+| Document | Content |
+| :--- | :--- |
+| [Threat model](internals/threat-model.md) | Assets, attackers, borders, and what remains possible |
+| [Design decisions](internals/design-decisions.md) | The reason for each part of the design, and the alternatives |
+| [Kernel datapath](internals/datapath.md) | Programs and maps in the kernel, and their algorithms |
+| [Wire proxy](internals/wire-proxy.md) | Connections, protocols, and labels in the proxy |
+| [Wire formats](internals/wire-formats.md) | Layout of labels, envelopes, frames, and the Geneve option |
+| [Control plane](internals/control-plane.md) | Compiler, stream of the configuration, identities, and keys |
 
 ## Contribute
 

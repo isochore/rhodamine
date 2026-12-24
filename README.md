@@ -80,6 +80,8 @@ flowchart LR
     W -->|"request with a label"| D
 ```
 
+A label has a secrecy, an integrity, and a set of compartments. New data can only make it stricter, so the order and the number of the reads don't matter. The pod can send to a destination only if your other policies permit it and the guard accepts the label. [Information flow control](docs/concepts/information-flow-control.md) explains the model with an attack as the example.
+
 The eBPF programs join the label of new data into the label of the pod before the application receives the data. They check each packet that the pod sends. The wire proxy reads the protocols for which a guard needs the content, and carries labels between pods in a TLS 1.3 tunnel.
 
 | Function | More information |
@@ -105,8 +107,10 @@ You don't need a service mesh, a kernel module, or a kernel boot parameter. [Ins
 ## Documentation
 
 * [Getting started](docs/getting-started.md): stop a data leak in a local cluster
+* [Information flow control](docs/concepts/information-flow-control.md): the model, its history, and an attack step by step
+* [Threat model](docs/internals/threat-model.md): what Laminar trusts, what it stops, and what remains
+* [Design decisions](docs/internals/design-decisions.md): the reasons for the design
 * [All documents](docs/README.md)
-* [RFC](RFC.md): the design, the threat model, and the wire formats
 
 ## Contribute
 

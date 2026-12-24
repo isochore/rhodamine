@@ -29,4 +29,4 @@ These examples are vulnerabilities:
 * A pod gets access to the label, the lease, or the keys of a different pod or node.
 * A component permits a flow in a failure for which the documentation says that it denies the flow.
 
-The [threat model](RFC.md#12-threat-model) lists the components that Laminar trusts and the known limits. A known limit is not a vulnerability. Report it if its effect is larger than the threat model says.
+The [threat model](docs/internals/threat-model.md) lists the components that Laminar trusts and the attacks that it stops. [Limits](docs/limits.md) has the known limits. A known limit is not a vulnerability. Report it if its effect is larger than these documents say.

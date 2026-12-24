@@ -6,7 +6,7 @@ Laminar has one maintainer. [MAINTAINERS.md](MAINTAINERS.md) has the GitHub hand
 
 The maintainer decides which changes the project accepts, when it makes a release, and what the design is. There is no vote, and no second person approves the changes of the maintainer.
 
-Decisions are public, except for vulnerability reports and conduct reports. A change to the design starts with an issue. [RFC.md](RFC.md) records the design, and a pull request that changes the design also changes that document. If the maintainer does not accept a proposal, the issue or the pull request has the reason.
+Decisions are public, except for vulnerability reports and conduct reports. A change to the design starts with an issue. The documents in [docs/internals](docs/internals) and [docs/concepts](docs/concepts) record the design. A pull request that changes the design also changes them, and [Design decisions](docs/internals/design-decisions.md) gets the reason. If the maintainer does not accept a proposal, the issue or the pull request has the reason.
 
 If you disagree with a decision, write your reason there. The maintainer decides again. There is no further step.
 
