@@ -79,6 +79,7 @@ jobs:
               -ldflags "-s -w -X main.version=$VERSION" -o "laminarctl-${platform/\//-}" ./cmd/laminarctl
           done
           sha256sum laminarctl-* envoy_filter.wasm > checksums.txt
+          go clean -cache # 4.5 GB, and the images need the space
       - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
       - name: Push the images
         run: |
