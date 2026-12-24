@@ -74,7 +74,7 @@ This table shows the change of the pod `node` on one node. The chart gives the p
 | New pods on the node | Governed pods wait for a network | All pods wait for a network | Get a network |
 | Changes of policies | Arrive | Wait | Arrive |
 
-A pod in the network of the node never waits. With `agent.unregisteredPods: Allow`, new pods do not wait for the agent, but they can then send data without a guard.
+A pod that no policy selects keeps its network and its connections during this change. A pod in the network of the node never waits. With `agent.unregisteredPods: Allow`, new pods do not wait for the agent, but they can then send data without a guard.
 
 ### Drain of the wire proxy
 
@@ -177,7 +177,7 @@ To reverse a change, increase the epoch again and write the old compartments. Th
    helm uninstall laminar --namespace laminar-system
    ```
 
-   Before Helm deletes the DaemonSet, the Job `cleanup` runs `laminarctl cleanup`. This command replaces each pod `node` with a pod that only removes the pinned programs and maps. When all nodes are clean, it deletes the DaemonSet. The enforcement on a node stops when its programs are removed. Open connections through the wire proxy get `wire.drainSeconds` to complete.
+   Before Helm deletes the DaemonSet, the Job `cleanup` runs `laminarctl cleanup`. This command replaces each pod `node` with a pod that only removes the pinned programs and maps. When all nodes are clean, it deletes the DaemonSet. The enforcement on a node stops when its programs are removed. The pods keep their network. Open connections through the wire proxy get `wire.drainSeconds` to complete.
 5. Delete the objects that Helm does not own:
 
    ```sh
