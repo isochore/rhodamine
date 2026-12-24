@@ -11,14 +11,15 @@ use lattice::{CLOCK_SKEW_MS, ReplayId, VerifyError};
 const WINDOW_MS: i64 = 2 * CLOCK_SKEW_MS + 1;
 const HEADER: usize = 12;
 const ID: usize = size_of::<ReplayId>();
-const SHARDS: u8 = 64;
-/// The host copies the value for each request, so a shard has a maximum of 64 KiB.
-const SHARD_CAPACITY: usize = 4096;
+/// The host copies the value of a shard for each request, so a shard is small.
+const SHARDS: u16 = 1024;
+const SHARD_CAPACITY: usize = 512;
 
 /// Returns the shared data key of the shard for an ID.
 #[must_use]
 pub fn shard_key(id: &ReplayId) -> String {
-    format!("laminar/nonces/{}", id[0] % SHARDS)
+    let shard = u16::from_be_bytes([id[0], id[1]]) % SHARDS;
+    format!("laminar/nonces/{shard}")
 }
 
 /// Returns the new value of a shard with the ID, or rejects the ID.

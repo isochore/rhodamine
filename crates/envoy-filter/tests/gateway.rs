@@ -1,6 +1,6 @@
 //! Decisions of the filter without Envoy. `test/envoy` runs the filter in Envoy.
 
-use std::net::SocketAddr;
+use std::{collections::BTreeSet, net::SocketAddr};
 
 use ed25519_dalek::SigningKey;
 use envoy_filter::{
@@ -320,14 +320,22 @@ fn a_shard_rejects_a_replay_after_a_small_step_of_the_clock() {
 }
 
 #[test]
+fn ids_use_all_shards() {
+    let keys: BTreeSet<_> = (0..=u16::MAX)
+        .map(|i| nonces::shard_key(&(u128::from(i) << 112).to_be_bytes()))
+        .collect();
+    assert_eq!(keys.len(), 1024);
+}
+
+#[test]
 fn a_full_shard_rejects_new_ids() {
     let mut value = Vec::new();
     let id = |i: u32| u128::from(i).to_be_bytes();
-    for i in 0..4096 {
+    for i in 0..512 {
         value = nonces::insert(&value, &id(i), NOW).unwrap();
     }
     assert_eq!(
-        nonces::insert(&value, &id(4096), NOW),
+        nonces::insert(&value, &id(512), NOW),
         Err(VerifyError::ReplayCacheFull)
     );
     assert!(nonces::insert(&value, &id(4096), NOW + 30_000).is_ok());

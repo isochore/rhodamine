@@ -408,7 +408,7 @@ An envelope is valid for 5 seconds before and after the time in its signature. A
 | | Scope of the cache | Capacity |
 | :--- | :--- | :--- |
 | Enforcer | One enforcer process | 1,048,576 envelopes (`-max-nonces`), for about 52,000 requests per second |
-| Envoy filter | One Envoy process, with all its workers | 262,144 envelopes, for about 13,000 requests per second |
+| Envoy filter | One Envoy process, with all its workers | 524,288 envelopes, for about 20,000 requests per second |
 
 A component with a full cache denies each new envelope with the reason `replay_cache_full`.
 
