@@ -83,7 +83,7 @@ claims-prod/settlement-webhook-validator   true       -
 | Column | Meaning |
 | :--- | :--- |
 | `READY` | Pods that are ready, and all pods of the component |
-| `CONNECTED` | The agent has a stream to the controller |
+| `CONNECTED` | The agent has a stream to the controller. After a machine stops, the value can stay `true` for 40 seconds. |
 | `HOOKS`, `TASKSCOPE`, `GENEVE` | [Capabilities](../concepts/architecture.md#capabilities-of-a-node) that the agent found |
 | `ACCEPTED` | The [condition `Accepted`](../concepts/policies.md#status-conditions) of the object |
 | `CONFINED` | `false` if the policy selects a pod that can avoid the guards, because of a [privilege](../concepts/policies.md#pods-with-privileges) or a [node without enforcement](../concepts/policies.md#pods-without-enforcement) |

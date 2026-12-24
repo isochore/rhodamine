@@ -178,13 +178,13 @@ The programs are only in the memory of the kernel, and the kubelet can start oth
    ```
 
 2. Restart the machine.
-3. Wait until the agent has a connection:
+3. Wait until the agent loaded its programs and has a new connection. This time must then be later than the restart:
 
    ```sh
-   bin/laminarctl status
+   kubectl get flownode node-a -o jsonpath='{.status.enforcedSince}'
    ```
 
-   The column `CONNECTED` of the node must be `true`.
+   Do not use the column `CONNECTED` of `laminarctl status` for this. It can stay `true` for 40 seconds after the machine stopped.
 4. Permit new pods:
 
    ```sh
