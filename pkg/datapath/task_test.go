@@ -110,6 +110,9 @@ func TestTaskScopeBlockedReader(t *testing.T) {
 			})
 			return err == nil && len(found) == 1
 		})
+		if !canSend(t, worker, sink) {
+			t.Errorf("type %d: the process cannot send before the data arrives", typ)
+		}
 		if err := remote.send("secret"); err != nil {
 			t.Fatal(err)
 		}
@@ -146,6 +149,50 @@ func TestTaskScopeSharedSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the label of the pod", func() bool { return n.Label(p.slot) == secret })
+}
+
+// The data of an accepted connection can arrive before the socket has an entry. The first
+// read is then not always the first step that makes the entry.
+func TestTaskScopeAcceptedSocket(t *testing.T) {
+	_, p, source, sink := taskNode(t)
+	for _, tt := range []struct {
+		name  string
+		first func(t *testing.T, conn *sock)
+		want  string
+	}{
+		{"read", func(*testing.T, *sock) {}, "secret"},
+		{"send before the read", func(t *testing.T, conn *sock) {
+			if err := conn.send("greeting"); err != nil {
+				t.Fatal(err)
+			}
+		}, "secret"},
+		{"read of a child before the read", func(t *testing.T, conn *sock) {
+			child := conn.p.spawn(t)
+			fd := child.must(t, Call{Op: "inherit", FD: conn.fd, Value: conn.p.pid}).N
+			child.must(t, Call{Op: "recvmsg", FD: fd, Value: 1})
+			if canSend(t, child, sink) {
+				t.Error("the child that has data can send it")
+			}
+		}, "ecret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			worker := p.spawn(t)
+			listener := worker.deferred(t)
+			remote := source.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+			if err := errors.Join(remote.connect(listener.addr(t)), remote.send("secret")); err != nil {
+				t.Fatal(err)
+			}
+			conn, _ := listener.accept(t)
+			tt.first(t, conn)
+			if !canSend(t, worker, sink) {
+				t.Error("the process cannot send before it reads the data")
+			}
+			conn.mustReceive(t, tt.want)
+			if canSend(t, worker, sink) {
+				t.Error("the process that has the data can send it")
+			}
+		})
+	}
 }
 
 func TestTaskScopeOpenSocket(t *testing.T) {
@@ -363,6 +410,12 @@ func TestPendingTaskScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.mustReceive(t, "secret")
+	asking := p.spawn(t)
+	question, answer := open(t, asking, source, unix.SOCK_STREAM)
+	if err := errors.Join(question.send("question"), answer.send("secret")); err != nil {
+		t.Fatal(err)
+	}
+	question.mustReceive(t, "secret")
 	client, remote = open(t, worker, sink, unix.SOCK_DGRAM)
 	if err := client.send("secret"); err != nil {
 		t.Fatal(err)
@@ -372,8 +425,8 @@ func TestPendingTaskScope(t *testing.T) {
 	if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: policyID, Flags: TaskScope}); err != nil {
 		t.Fatal(err)
 	}
-	if canSend(t, worker, sink) {
-		t.Error("the process that has the data can send it")
+	if canSend(t, worker, sink) || canSend(t, asking, sink) {
+		t.Error("a process that has the data can send it")
 	}
 	if !canSend(t, p.process, sink) {
 		t.Error("a different process cannot send")
@@ -381,6 +434,29 @@ func TestPendingTaskScope(t *testing.T) {
 	shared := &sock{p.process, p.must(t, Call{Op: "inherit", FD: client.fd, Value: worker.pid}).N, unix.AF_INET}
 	if err := shared.send("later"); !errors.Is(err, unix.EPERM) {
 		t.Errorf("send() on the socket of the process that has the data = %v, want EPERM", err)
+	}
+}
+
+// The data of a pending pod can come from a node with Geneve, and its label did not arrive.
+// Each read must fail, because the first one makes the entry of the socket.
+func TestPendingTaskScopeWithoutLabel(t *testing.T) {
+	n := newNode(t, func(c *Config, _ *Capabilities) { c.BlockUnregistered = false })
+	if !n.caps.TaskScope {
+		t.Skip("the kernel does not support TaskScope")
+	}
+	far := n.external(t, "far")
+	n.policy(t, policyID)
+	if err := errors.Join(n.setGeneve(coreVarGeneveReads, true), n.SetPeer(far.v4, true)); err != nil {
+		t.Fatal(err)
+	}
+	client, remote := open(t, n.governed(t, "pending", TaskScope|Pending).process, far, unix.SOCK_DGRAM)
+	if err := remote.send("data"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if got, _, err := client.receive(); !errors.Is(err, unix.EPERM) {
+			t.Errorf("read %d = %q, %v, want EPERM", i+1, got, err)
+		}
 	}
 }
 

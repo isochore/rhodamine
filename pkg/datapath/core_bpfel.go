@@ -209,7 +209,7 @@ type coreTaskSock struct {
 	Sent      coreLabel
 	Received  coreLabel
 	Reader    uint32
-	Shared    uint32
+	Flags     uint32
 	Initiator uint64
 }
 

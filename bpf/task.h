@@ -13,12 +13,10 @@
 /* The initiator of a connection from the proxy with data that lost its label. */
 #define INITIATOR_LOST (~0ULL)
 
-static __always_inline struct task_sock *task_sock_get(__u64 cookie, bool *created)
+static __always_inline struct task_sock *task_sock_get(__u64 cookie)
 {
 	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie), new = {};
 
-	if (created)
-		*created = !t;
 	if (t)
 		return t;
 	new.sent = bottom;
@@ -60,7 +58,7 @@ static __always_inline int assign_received(const struct subject *s, struct task_
 
 	if (join(&t->received, src) < 0)
 		return -1;
-	if (READ_ONCE(t->shared))
+	if (READ_ONCE(t->flags) & TASK_SOCK_SHARED)
 		return join_pod(s, src, from, 0, 0);
 	reader = READ_ONCE(t->reader);
 	if (!reader)
@@ -79,17 +77,17 @@ static __always_inline void set_reader(const struct subject *s, struct task_sock
 	__u32 tgid = current_tgid(), old = READ_ONCE(t->reader);
 
 	if (!task_get(s, tgid)) {
-		__sync_fetch_and_or(&t->shared, 1);
+		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
 		return;
 	}
 	if (old == tgid)
 		return;
 	if (old && bpf_map_lookup_elem(&tasks, &old)) {
-		__sync_fetch_and_or(&t->shared, 1);
+		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
 		return;
 	}
 	if (__sync_val_compare_and_swap(&t->reader, old, tgid) != old)
-		__sync_fetch_and_or(&t->shared, 1);
+		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
 }
 
 struct endpoints {
@@ -184,12 +182,11 @@ static __always_inline bool before_receive(const struct subject *s, const struct
 	struct endpoints e = {};
 	struct sources src = {.label = bottom};
 	struct task_sock *t;
-	bool created;
 
 	/* The hooks see the MPTCP socket, and the packets belong to its subflows. */
 	if (is_mptcp(sk) || !cookie)
 		return false;
-	t = task_sock_get(cookie, &created);
+	t = task_sock_get(cookie);
 	if (!t) {
 		report_full(s, &bottom, &e.remote);
 		return false;
@@ -197,12 +194,18 @@ static __always_inline bool before_receive(const struct subject *s, const struct
 	if (READ_ONCE(t->initiator) == INITIATOR_LOST)
 		return false;
 	set_reader(s, t);
-	/* The packets of an accepted socket had no entry until now. */
-	if (created && read_endpoints(sk, &e) && !is_loopback(&e.remote.addr) && !is_equal(&e.remote.addr, &e.local) &&
-	    merge_peer(NULL, s->pod.policy, &e.remote, NULL, &src))
-		return false;
-	if (READ_ONCE(t->shared) && join_pod(s, &src.label, &e.remote, 0, current_tgid()))
-		return false;
+	/*
+	 * Data can arrive before the entry, if the pod accepted the connection or was pending.
+	 * The entry can also be from a send or from a different reader.
+	 */
+	if (!(READ_ONCE(t->flags) & TASK_SOCK_COMPLETE)) {
+		if (read_endpoints(sk, &e) && !is_loopback(&e.remote.addr) && !is_equal(&e.remote.addr, &e.local) &&
+		    merge_peer(NULL, s->pod.policy, &e.remote, NULL, &src))
+			return false;
+		if (join(&t->received, &src.label) < 0)
+			return false;
+		__sync_fetch_and_or(&t->flags, TASK_SOCK_COMPLETE);
+	}
 	merge(&src.label, &t->received);
 	return !join_current(s, &src.label, &e.remote);
 }
@@ -217,7 +220,7 @@ static __always_inline bool before_send(const struct subject *s, struct sock *sk
 
 	if (is_mptcp(sk))
 		return false;
-	t = task_sock_get(bpf_get_socket_cookie(sk), NULL);
+	t = task_sock_get(bpf_get_socket_cookie(sk));
 	if (!t) {
 		report_full(s, l, to);
 		return false;

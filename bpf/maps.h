@@ -46,12 +46,17 @@ struct task {
 	__u64 cgroup_id; /* of the pod */
 };
 
+enum task_sock_flag {
+	TASK_SOCK_SHARED = 1 << 0,   /* more than one process reads the socket */
+	TASK_SOCK_COMPLETE = 1 << 1, /* received has the label of the data from before the entry */
+};
+
 /* TaskScope state of one socket. The key is the socket cookie. */
 struct task_sock {
 	struct label sent;     /* join of the labels of the processes that sent data */
 	struct label received; /* join of the labels of the data */
 	__u32 reader;	       /* process that reads the socket */
-	__u32 shared;	       /* more than one process reads the socket */
+	__u32 flags;	       /* enum task_sock_flag */
 	__u64 initiator;       /* cookie of the socket that started the flow with wire; 0 = no flow */
 };
 

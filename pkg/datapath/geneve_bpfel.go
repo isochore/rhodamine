@@ -158,7 +158,7 @@ type geneveTaskSock struct {
 	Sent      geneveLabel
 	Received  geneveLabel
 	Reader    uint32
-	Shared    uint32
+	Flags     uint32
 	Initiator uint64
 }
 

@@ -3,6 +3,7 @@
 package datapath
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -212,7 +213,7 @@ func setTimeout(fd, option int, d time.Duration) error {
 }
 
 func receive(c Call, r *Result) (err error) {
-	buf := make([]byte, 8192)
+	buf := make([]byte, cmp.Or(c.Value, 8192))
 	switch c.Op {
 	case "recvmsg":
 		var from unix.Sockaddr
@@ -458,6 +459,16 @@ func (p *process) listen(t testing.TB, typ int, addr netip.Addr, port uint16) *s
 	if typ == unix.SOCK_STREAM {
 		s.listen(t, 128)
 	}
+	return s
+}
+
+// deferred returns a socket that accepts a connection after its first data arrived.
+func (p *process) deferred(t testing.TB) *sock {
+	t.Helper()
+	s := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+	s.set(t, unix.IPPROTO_TCP, unix.TCP_DEFER_ACCEPT, 5)
+	s.bind(t, netip.AddrPortFrom(p.v4, 0))
+	s.listen(t, 128)
 	return s
 }
 

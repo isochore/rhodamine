@@ -493,10 +493,7 @@ func TestLostLabelOfHandshake(t *testing.T) {
 	w := n.wire(t, p)
 	for _, lost := range []string{coreMapFlowLabels, coreMapFlows} {
 		t.Run(lost, func(t *testing.T) {
-			listener := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
-			listener.set(t, unix.IPPROTO_TCP, unix.TCP_DEFER_ACCEPT, 5)
-			listener.bind(t, netip.AddrPortFrom(p.v4, 0))
-			listener.listen(t, 128)
+			listener := p.deferred(t)
 			to := listener.addr(t)
 			upstream := n.dial(t, w, p, to, secret)
 			if lost == coreMapFlows {
@@ -574,6 +571,30 @@ func TestHandshakeDataAgain(t *testing.T) {
 		if got := p.must(t, c).N; got != want {
 			t.Errorf("ingress with the priority %#x = %d, want %d", priority, got, want)
 		}
+	}
+}
+
+// The agent did not write the address of the pod, so only the flow leads to the pod.
+func TestAcceptWithoutAddress(t *testing.T) {
+	n, p, _, sink := taskNode(t)
+	if err := n.DeletePeer(p.v4); err != nil {
+		t.Fatal(err)
+	}
+	listener := p.deferred(t)
+	upstream := n.dial(t, n.wire(t, p), p, listener.addr(t), secret)
+	if err := upstream.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := listener.accept(t)
+	conn.mustReceive(t, "secret")
+	if canSend(t, p.process, sink) {
+		t.Error("the process that has the data can send it")
+	}
+	if err := conn.send("answer"); err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := n.flowLabel(t, upstream.cookie(t), fromProcess); !ok || l != secret {
+		t.Errorf("the label of the answer = %+v, %t, want %+v", l, ok, secret)
 	}
 }
 

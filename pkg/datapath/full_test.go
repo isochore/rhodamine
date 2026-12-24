@@ -4,6 +4,7 @@ package datapath
 
 import (
 	"errors"
+	"math"
 	"net/netip"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
 // fill adds entries to a map until it has no space.
@@ -84,21 +86,45 @@ func TestFullTaskSocks(t *testing.T) {
 	n.event(t, func(e Event) bool { return e.Kind == EventMapFull && e.Remote == to })
 }
 
-// Without space for the label of an accepted socket, the pod gets it.
+// An accepted socket without space for its entry can get a new one later, which does not
+// have the label of the data and does not lead to the proxy.
 func TestFullTaskSocksOnAccept(t *testing.T) {
-	n, p, _, _ := taskNode(t)
-	listener := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
-	listener.set(t, unix.IPPROTO_TCP, unix.TCP_DEFER_ACCEPT, 5)
-	listener.bind(t, netip.AddrPortFrom(p.v4, 0))
-	listener.listen(t, 128)
-	upstream := n.dial(t, n.wire(t, p), p, listener.addr(t), secret)
-	fill(t, n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 })
-	if err := upstream.send("secret"); err != nil {
-		t.Fatal(err)
-	}
-	listener.accept(t)
-	if got := n.Label(p.slot); got != secret {
-		t.Errorf("the label of the pod = %+v, want %+v", got, secret)
+	for _, tt := range []struct {
+		name string
+		lost bool // the label of the data, before the socket gets it
+		want lattice.Label
+	}{
+		{"with the label of the data", false, secret},
+		{"without the label of the data", true, lattice.Label{Secrecy: math.MaxUint8, Compartments: math.MaxUint64}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n, p, _, _ := taskNode(t)
+			listener := p.deferred(t)
+			upstream := n.dial(t, n.wire(t, p), p, listener.addr(t), secret)
+			if tt.lost {
+				n.deleteInHandshake(t, coreMapFlowLabels, coreFlowLabelKey{Cookie: upstream.cookie(t), Direction: uint32(toProcess)})
+			}
+			socks, key := n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 }
+			fill(t, socks, key)
+			if err := upstream.send("secret"); err != nil {
+				t.Fatal(err)
+			}
+			conn, _ := listener.accept(t)
+			n.event(t, func(e Event) bool { return e.Kind == EventMapFull && e.CgroupID == p.id })
+			if err := socks.Delete(key(0)); err != nil {
+				t.Fatal(err)
+			}
+			conn.mustReceive(t, "secret")
+			if got := n.Label(p.slot); got != tt.want {
+				t.Errorf("the label of the pod that has the data = %+v, want %+v", got, tt.want)
+			}
+			if err := conn.send("answer"); err != nil {
+				t.Fatal(err)
+			}
+			if l, ok := n.flowLabel(t, upstream.cookie(t), fromProcess); ok {
+				t.Errorf("the proxy finds the label %+v for the answer, want none", l)
+			}
+		})
 	}
 }
 

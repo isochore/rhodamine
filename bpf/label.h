@@ -20,6 +20,7 @@
 #define TIER_LINEAGE 0xffffffff00000000ULL
 
 static const struct label bottom = {.integrity = 255};
+static const struct label top = {.secrecy = 255, .compartments = ~0ULL};
 
 static __always_inline __u64 *tiers(const struct label *l)
 {

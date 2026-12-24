@@ -246,7 +246,7 @@ static __always_inline int receive_task(struct __sk_buff *skb, const struct subj
 	if (!t && p->remote.protocol == IPPROTO_TCP)
 		return fqdn ? join_pod(s, src, &p->remote, 0, 0) : 0;
 	if (!t)
-		t = task_sock_get(cookie, NULL);
+		t = task_sock_get(cookie);
 	if (!t)
 		return join_pod(s, src, &p->remote, 0, 0);
 	return assign_received(s, t, src, &p->remote);
@@ -429,9 +429,15 @@ static __always_inline int outbound(struct bpf_sock_addr *ctx, bool v6, bool con
 	}
 	if (process_label(&s.pod, &l))
 		return DROP;
-	if (connect && (s.pod.flags & POD_TASK_SCOPE) && !task_sock_get(bpf_get_socket_cookie(ctx), NULL)) {
-		report_full(&s, &l, &to);
-		return DROP;
+	if (connect && (s.pod.flags & POD_TASK_SCOPE)) {
+		struct task_sock *t = task_sock_get(bpf_get_socket_cookie(ctx));
+
+		if (!t) {
+			report_full(&s, &l, &to);
+			return DROP;
+		}
+		/* The ingress program sees all data of the connection. */
+		__sync_fetch_and_or(&t->flags, TASK_SOCK_COMPLETE);
 	}
 	pid = current_tgid();
 	peer = bpf_map_lookup_elem(&peers, &to.addr);
@@ -638,7 +644,13 @@ static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct f
 		t.initiator = INITIATOR_LOST;
 	if (!bpf_map_update_elem(&task_socks, &cookie, &t, BPF_ANY))
 		return true;
-	join_pod(&s, &t.received, &from, 0, 0);
+	/*
+	 * The socket can get a new entry later. It has no label for the data and no initiator,
+	 * so the pod gets the label, and the proxy must find none for the answer.
+	 */
+	report_full(&s, &t.received, &from);
+	delete_flow_label(flow->cookie, FLOW_FROM_PROCESS);
+	join_pod(&s, t.initiator == INITIATOR_LOST ? &top : &t.received, &from, 0, 0);
 	return false;
 }
 
@@ -653,8 +665,6 @@ static __always_inline void accept_flow(struct bpf_sock_ops *ctx, __u32 slot)
 	if (!sk)
 		return;
 	copy = bpf_sk_storage_get(&proxied, sk, 0, 0);
-	if (!copy && !slot)
-		return;
 	key.netns = bpf_get_netns_cookie(ctx);
 	key.sport = bpf_ntohl(ctx->remote_port);
 	key.dport = ctx->local_port;
