@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -50,15 +51,18 @@ func (c Config) validate() error {
 type Datapath struct {
 	pinPath string
 	caps    Capabilities
+	since   time.Time
 	core    *ebpf.Collection
 	geneve  *ebpf.Collection // nil if the kernel has no tcx
 	memory  []byte
 	labels  []podLabel // view of memory
+	settled bool       // no program can still read an element that this process released
 }
 
 // taskPrograms run only on kernels that support TaskScope.
 var taskPrograms = []string{
-	coreProgProcessExit, coreProgProcessFork, coreProgSocketGetsockopt, coreProgSocketRecvmsg, coreProgSocketSpliceRead,
+	coreProgProcessExit, coreProgProcessFork, coreProgSocketDestruct, coreProgSocketGetsockopt, coreProgSocketRecvmsg,
+	coreProgSocketSpliceRead,
 }
 
 // Load attaches the programs. If the pins of an earlier agent exist, it keeps
@@ -81,18 +85,24 @@ func Load(cfg Config, caps Capabilities) (*Datapath, error) {
 	if err == nil {
 		err = removePins(filepath.Join(cfg.PinPath, linkDir), func(name string) bool { return links[name] })
 	}
+	if err == nil {
+		d.since, err = enforcedSince(cfg.PinPath, d.core.Maps[coreMapHeartbeat])
+	}
 	if err != nil {
 		return nil, errors.Join(err, d.Close())
 	}
 	return d, nil
 }
 
+// EnforcedSince returns the time since which the programs enforce without a break.
+func (d *Datapath) EnforcedSince() time.Time { return d.since }
+
 func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	earlier, err := t.pinnedLinks()
 	if err != nil {
 		return err
 	}
-	spec, err := coreSpec(cfg, d.caps, isGeneveActive(earlier))
+	spec, err := coreSpec(cfg, d.caps, earlier)
 	if err != nil {
 		return err
 	}
@@ -111,7 +121,13 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err := d.mapLabels(); err != nil {
 		return err
 	}
+	if err := t.pinProgram(coreProgNodeClient, d.core.Programs[coreProgNodeClient]); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(d.core.Programs)) {
+		if name == coreProgNodeClient {
+			continue
+		}
 		a := attachment{name: name, program: d.core.Programs[name]}
 		at := spec.Programs[name].AttachType
 		switch a.program.Type() {
@@ -132,8 +148,17 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err := d.updateNetns(t, earlier); err != nil {
 		return err
 	}
-	if isGeneveActive(earlier) {
-		if err := d.applyGeneve(t, int(earlier[geneveProgGeneveIngress].TCX().Ifindex)); err != nil {
+	for _, name := range []string{geneveProgGeneveIngress, geneveProgGeneveEgress} {
+		info, ok := earlier[name]
+		if !ok {
+			continue
+		}
+		index := geneveDevice(info)
+		if index == 0 {
+			t.links[name] = true // The device is gone. The pin keeps the state until AttachGeneve.
+			continue
+		}
+		if err := d.applyGeneve(t, name, index); err != nil {
 			return err
 		}
 	}
@@ -149,20 +174,17 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 }
 
 // coreSpec selects the programs for the kernel and sets the sizes and constants.
-func coreSpec(cfg Config, caps Capabilities, geneveActive bool) (*ebpf.CollectionSpec, error) {
+func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*ebpf.CollectionSpec, error) {
 	spec, err := loadCore()
 	if err != nil {
 		return nil, fmt.Errorf("reading the programs: %w", err)
-	}
-	var active uint32
-	if geneveActive {
-		active = 1
 	}
 	for name, value := range map[string]any{
 		coreVarKubepodsId:        cfg.KubepodsCgroupID,
 		coreVarHostNetns:         cfg.HostNetns,
 		coreVarBlockUnregistered: cfg.BlockUnregistered,
-		coreVarGeneveActive:      active,
+		coreVarGeneveReads:       toUint32(earlier[geneveProgGeneveIngress] != nil),
+		coreVarGeneveSends:       toUint32(earlier[geneveProgGeneveEgress] != nil),
 	} {
 		if err := spec.Variables[name].Set(value); err != nil {
 			return nil, fmt.Errorf("setting %s: %w", name, err)

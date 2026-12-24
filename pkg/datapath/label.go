@@ -128,10 +128,20 @@ func (d *Datapath) MoveCompartments(moved map[uint32]uint32) error {
 	if err := d.core.Variables[coreVarMovedBits].Set(added); err != nil {
 		return fmt.Errorf("moving compartments: %w", err)
 	}
-	// The kernel accepts only a packet with an Ethernet header.
-	_, err := d.core.Programs[coreProgMoveCompartments].Run(&ebpf.RunOptions{Data: make([]byte, 14)})
-	if err != nil {
+	// A program that read the entry of a pod before the caller changed it can still
+	// add old bits.
+	if err := waitForPrograms(); err != nil {
+		return fmt.Errorf("moving compartments: %w", err)
+	}
+	if err := d.run(coreProgMoveCompartments); err != nil {
 		return fmt.Errorf("moving compartments: %w", err)
 	}
 	return nil
+}
+
+// run starts a program that changes a map for the agent.
+func (d *Datapath) run(program string) error {
+	// The kernel accepts only a packet with an Ethernet header.
+	_, err := d.core.Programs[program].Run(&ebpf.RunOptions{Data: make([]byte, 14)})
+	return err
 }

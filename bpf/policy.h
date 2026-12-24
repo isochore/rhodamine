@@ -7,20 +7,17 @@
 
 #define DNS_PORT 53
 
-/* A DNS query can carry data out of the cluster, so the external rule applies too. */
-#define MATCH_EXTERNAL RULE_MATCHES
-#define MATCHES (RULE_MATCHES + 1)
-
 _Static_assert(sizeof(struct fqdn_key) == sizeof(struct rule_key) - offsetof(struct rule_key, policy),
 	       "fqdn_key is the end of rule_key");
 
-/* 1 if the Geneve programs carry the labels between nodes. */
-volatile __u32 geneve_active;
+/* 1 if this node adds the Geneve option, and if it reads the option. */
+volatile __u32 geneve_sends, geneve_reads;
 
-struct matches {
-	const struct rule *rule[MATCHES]; /* the first RULE_MATCHES have the order of flow.rules */
-	__u32 moves;			  /* from before the lookup */
-};
+/* A pod on this node finds the label of the sender through the address. */
+static __always_inline bool gets_label(const struct peer *peer)
+{
+	return geneve_sends && (peer->slot || READ_ONCE(peer->flags) & PEER_GENEVE);
+}
 
 struct verdict {
 	__u32 rule; /* the rule of the denial, or of the audit result */
@@ -53,52 +50,39 @@ static __always_inline __u32 count_moves(void)
 	return count ? READ_ONCE(*count) : 0;
 }
 
-/* state has the FQDN rules that an open connection keeps after their TTL. */
-static __always_inline void find_rules(__u32 policy, const struct remote *to, const struct sock_state *state,
-				       struct matches *m)
+/* The key in fqdn_rules, and after prefixlen in rules. */
+static __always_inline struct rule_key make_key(__u32 policy, const struct remote *to)
 {
-	struct rule_key key = {
+	return (struct rule_key){
 		.prefixlen = RULE_KEY_BITS + 128,
 		.policy = policy,
 		.port = to->port,
 		.protocol = to->protocol,
 		.addr = to->addr,
 	};
-
-	m->moves = count_moves();
-	m->rule[0] = NULL;
-	m->rule[2] = NULL;
-	if (to->port) {
-		m->rule[0] = bpf_map_lookup_elem(&rules, &key);
-		m->rule[2] = bpf_map_lookup_elem(&fqdn_rules, &key.policy);
-	}
-	key.port = ANY_PORT;
-	key.protocol = 0;
-	m->rule[1] = bpf_map_lookup_elem(&rules, &key);
-	m->rule[3] = bpf_map_lookup_elem(&fqdn_rules, &key.policy);
-	if (state) {
-		if (!m->rule[2] && state->fqdn[0].index)
-			m->rule[2] = &state->fqdn[0];
-		if (!m->rule[3] && state->fqdn[1].index)
-			m->rule[3] = &state->fqdn[1];
-	}
-	m->rule[MATCH_EXTERNAL] = NULL;
-	if (to->port == bpf_htons(DNS_PORT)) {
-		set_mapped(&key.addr, 0);
-		m->rule[MATCH_EXTERNAL] = bpf_map_lookup_elem(&rules, &key);
-	}
 }
 
-/* Clang makes one OR of the two pointers without the barriers, and the verifier rejects it. */
-static __always_inline bool has_fqdn_rule(const struct matches *m)
+static __always_inline void match_all_ports(struct rule_key *key)
 {
-	const struct rule *exact = m->rule[2], *any = m->rule[3];
+	key->port = ANY_PORT;
+	key->protocol = 0;
+}
 
-	barrier_var(exact);
-	if (exact)
-		return true;
-	barrier_var(any);
-	return any;
+/*
+ * Returns the same as read_entry. The wire proxy replaces these rules at any time. The
+ * function is not global, because Linux 6.1 then does not accept the key.
+ */
+static __noinline int read_fqdn_rule(const struct rule_key *key, struct rule *copy)
+{
+	return read_entry(&fqdn_rules, &key->policy, (__u64 *)copy, sizeof(*copy) / 8);
+}
+
+/* A DNS query can carry data out of the cluster, so the external rule applies too. */
+static __always_inline const struct rule *find_external_rule(struct rule_key *key)
+{
+	match_all_ports(key);
+	set_mapped(&key->addr, 0);
+	return bpf_map_lookup_elem(&rules, key);
 }
 
 /*
@@ -149,6 +133,7 @@ __noinline int check_rule(const struct rule *r, const struct label *l, enum rout
 
 #define REDIRECT_OPEN 1
 #define REDIRECT_CLOSED 2
+#define HAS_FQDN 4
 
 __noinline int redirect_mode(const struct rule *r, bool always)
 {
@@ -164,26 +149,157 @@ __noinline int rule_index(const struct rule *r)
 	return r ? r->index : 0;
 }
 
-__noinline int copy_rule(struct rule *to, const struct rule *from)
+/* What the rules say about data from a remote address. */
+struct sources {
+	struct label label;
+	__u32 rule; /* the first rule that adds taint */
+	__u32 has_fqdn;
+};
+
+/*
+ * The next functions apply the rules for an address: exact port, all ports, and
+ * the same from fqdn_rules. An FQDN rule that changes in each attempt fails closed.
+ */
+
+/*
+ * An open connection keeps its FQDN rules in state after the map entries end. Returns
+ * -1 also if compartments moved after the socket got its rule, and no newer rule
+ * exists. The application must then make a new connection.
+ */
+static __always_inline int find_fqdn_rule(const struct rule_key *key, struct sock_state *state, int i, __u32 moves,
+					  struct rule *copy)
 {
-	if (!to)
+	int found = read_fqdn_rule(key, copy);
+
+	if (!state || found < 0)
+		return found;
+	if (found) {
+		if (state->policy != key->policy || state->moves != moves || state->fqdn[i].index != copy->index)
+			state->fqdn[i] = *copy;
+		return 1;
+	}
+	if (!state->fqdn[i].index)
 		return 0;
-	if (from)
-		*to = *from;
-	else
-		to->index = 0;
+	*copy = state->fqdn[i];
+	return READ_ONCE(state->moves) == moves ? 1 : -1;
+}
+
+static __always_inline void renew_state(struct sock_state *state, __u32 policy, __u32 moves)
+{
+	if (state && (state->policy != policy || state->moves != moves)) {
+		state->policy = policy;
+		WRITE_ONCE(state->moves, moves);
+	}
+}
+
+/* Returns -1 if out is not complete. */
+__noinline int merge_sources(const struct rule_key *from, struct sock_state *state, struct sources *out)
+{
+	__u32 moves = count_moves();
+	struct rule_key key;
+	struct rule copy;
+
+	if (!from || !out)
+		return -1;
+	key = *from;
+	for (int i = 0; i < 2; i++) {
+		int found = find_fqdn_rule(&key, state, i, moves, &copy);
+
+		if (found < 0)
+			return -1;
+		add_source(bpf_map_lookup_elem(&rules, &key), &out->label, &out->rule);
+		if (found) {
+			add_source(&copy, &out->label, &out->rule);
+			out->has_fqdn = true;
+		}
+		match_all_ports(&key);
+	}
+	renew_state(state, key.policy, moves);
 	return 0;
 }
 
-/* Joins the source labels of a peer. Returns the first rule that adds taint. */
-static __always_inline __u32 merge_sources(const struct matches *m, struct label *l)
+__noinline int check_rules(const struct rule_key *to, struct sock_state *state, const struct label *l,
+			   enum route route, struct verdict *v)
 {
-	__u32 first = 0;
+	__u32 moves = count_moves();
+	struct rule_key key;
+	struct rule copy;
 
-#pragma clang loop unroll(full)
-	for (int i = 0; i < RULE_MATCHES; i++)
-		add_source(m->rule[i], l, &first);
-	return first;
+	if (!to || !v)
+		return 0;
+	key = *to;
+	for (int i = 0; i < 2; i++) {
+		int found = find_fqdn_rule(&key, state, i, moves, &copy);
+
+		if (found < 0) {
+			v->denied = true;
+			return 0;
+		}
+		check_rule(bpf_map_lookup_elem(&rules, &key), l, route, v);
+		if (found)
+			check_rule(&copy, l, route, v);
+		match_all_ports(&key);
+	}
+	renew_state(state, key.policy, moves);
+	/* The proxy checks each DNS name itself. */
+	if (to->port == bpf_htons(DNS_PORT) && route != ROUTE_PROXY)
+		check_rule(find_external_rule(&key), l, route, v);
+	return 0;
+}
+
+/* Returns the bits REDIRECT_* and HAS_FQDN of all rules. */
+__noinline int find_modes(const struct rule_key *to)
+{
+	struct rule_key key;
+	struct rule copy;
+	int modes = 0;
+
+	if (!to)
+		return REDIRECT_CLOSED;
+	key = *to;
+	for (int i = 0; i < 2; i++) {
+		int found = read_fqdn_rule(&key, &copy);
+
+		if (found < 0)
+			return REDIRECT_CLOSED | HAS_FQDN;
+		if (found)
+			modes |= HAS_FQDN | redirect_mode(&copy, false);
+		modes |= redirect_mode(bpf_map_lookup_elem(&rules, &key), false);
+		match_all_ports(&key);
+	}
+	if (to->port == bpf_htons(DNS_PORT))
+		modes |= redirect_mode(find_external_rule(&key), true);
+	return modes;
+}
+
+/* Records the rules of a new flow in its socket. Returns -1 if they are not complete. */
+__noinline int record_rules(const struct rule_key *to, struct sock_state *state, bool connect)
+{
+	__u32 moves = count_moves();
+	struct rule copy = {};
+	struct rule_key key;
+
+	if (!to || !state)
+		return -1;
+	key = *to;
+	for (int i = 0; i < 2; i++) {
+		int found = read_fqdn_rule(&key, &copy);
+
+		if (found < 0)
+			return -1;
+		if (!found)
+			copy.index = 0;
+		state->flow.rules[i] = rule_index(bpf_map_lookup_elem(&rules, &key));
+		state->flow.rules[2 + i] = copy.index;
+		if (connect)
+			state->fqdn[i] = copy;
+		match_all_ports(&key);
+	}
+	if (connect) {
+		state->policy = to->policy;
+		state->moves = moves;
+	}
+	return 0;
 }
 
 /* TCP and DNS are the only traffic that the proxy accepts. */
@@ -193,17 +309,12 @@ static __always_inline bool is_proxiable(const struct remote *to)
 	       (to->protocol == IPPROTO_UDP && to->port == bpf_htons(DNS_PORT));
 }
 
-static __always_inline void check_rules(const struct matches *m, const struct label *l, const struct remote *to,
-					bool proxied, struct verdict *v)
+/* The proxy of a peer refuses a direct connection, so nothing is relaxed for it. */
+static __always_inline enum route select_route(const struct remote *to, const struct peer *peer, bool proxied)
 {
-	enum route route = proxied ? ROUTE_PROXY : is_proxiable(to) ? ROUTE_BYPASS : ROUTE_DIRECT;
-
-#pragma clang loop unroll(full)
-	for (int i = 0; i < RULE_MATCHES; i++)
-		check_rule(m->rule[i], l, route, v);
-	/* The proxy checks each DNS name itself. */
-	if (!proxied)
-		check_rule(m->rule[MATCH_EXTERNAL], l, route, v);
+	if (proxied)
+		return ROUTE_PROXY;
+	return !peer && is_proxiable(to) ? ROUTE_BYPASS : ROUTE_DIRECT;
 }
 
 static __always_inline void report_verdict(const struct subject *s, const struct label *l,

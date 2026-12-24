@@ -21,8 +21,8 @@ __u32 kubepods_level;
 
 struct subject {
 	__u64 cgroup_id;
-	struct pod pod;
-	bool registered;
+	struct pod pod; /* policy is 0 if there is no entry */
+	bool registered; /* for the network */
 };
 
 typedef __u64 (*ancestor_fn)(void *ctx, int level);
@@ -67,6 +67,7 @@ static __always_inline bool find_subject(void *ctx, ancestor_fn ancestor, struct
 	__u64 id;
 
 	s->registered = false;
+	s->pod.policy = 0;
 	if (!level)
 		return false;
 	s->cgroup_id = ancestor(ctx, level + 2);
@@ -78,7 +79,13 @@ static __always_inline bool find_subject(void *ctx, ancestor_fn ancestor, struct
 	id = ancestor(ctx, level + 1);
 	if (!id)
 		return false;
-	pod = bpf_map_lookup_elem(&pods, &id);
+	pod = find_entry(&pods, &id);
+	if (!pod && s->cgroup_id) {
+		/* The second lookup of find_entry, after its barrier. */
+		pod = bpf_map_lookup_elem(&pods, &s->cgroup_id);
+		if (pod)
+			goto found;
+	}
 	if (!s->cgroup_id || pod)
 		s->cgroup_id = id;
 	if (!pod)
@@ -86,14 +93,14 @@ static __always_inline bool find_subject(void *ctx, ancestor_fn ancestor, struct
 found:
 	/* The agent can replace the entry while the program runs. */
 	s->pod = *pod;
-	s->registered = true;
+	s->registered = !(s->pod.flags & POD_PENDING);
 	return true;
 }
 
-/* Returns true only for a process in a pod that has a policy set. */
+/* Returns true only for a process in a pod that has a policy set. The pod can be pending. */
 static __always_inline bool find_governed(struct subject *s)
 {
-	return find_subject(NULL, current_ancestor, s) && s->registered && s->pod.policy;
+	return find_subject(NULL, current_ancestor, s) && s->pod.policy;
 }
 
 static __always_inline struct pod_label *slot_label(__u32 slot)

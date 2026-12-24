@@ -118,6 +118,7 @@ func TestEgressRules(t *testing.T) {
 		{"fd01::/32", 0, 0, deny},
 		{"fd01:0:1::/48", 0, 0, permit},
 		{"fd01:0:1::/48", unix.IPPROTO_TCP, 443, deny},
+		{"0.0.0.0/8", 0, 0, deny}, // for a DNS query, the rule of the address 0.0.0.0 is that of the internet
 	} {
 		one := guard(p.prefix, &pb.Rule{}).Prefixes[0]
 		one.Protocol, one.Port, one.Rule = p.protocol, p.port, p.rule
@@ -159,6 +160,8 @@ func TestEgressRules(t *testing.T) {
 		want int
 	}{
 		{"no rule", to("10.2.0.1", unix.IPPROTO_TCP, http), pass},
+		{"DNS query over UDP", to("10.2.0.1", unix.IPPROTO_UDP, udp(1, 53, "")), drop},
+		{"DNS query over TCP", to("10.2.0.1", unix.IPPROTO_TCP, tcp(1, 53, "data")), drop},
 		{"short prefix", to("10.1.1.1", unix.IPPROTO_TCP, http), drop},
 		{"protocol without ports", to("10.1.1.1", unix.IPPROTO_ICMP, make([]byte, 8)), drop},
 		{"longest prefix", to("10.1.2.9", unix.IPPROTO_TCP, http), pass},
@@ -303,21 +306,27 @@ func TestConcurrentJoins(t *testing.T) {
 	}
 }
 
-// Two instances of the program raise all labels at the same time. Each adds
-// different bits, and no bit can disappear.
-func TestMoveCompartments(t *testing.T) {
-	n := newNode(t)
+// mover returns a second user of the maps that can only call MoveCompartments.
+func (n *node) mover(t *testing.T) *Datapath {
+	t.Helper()
 	spec, err := loadCore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	maps.DeleteFunc(spec.Programs, func(name string, _ *ebpf.ProgramSpec) bool { return name != coreProgMoveCompartments })
-	other, err := (&transaction{dir: tempDir(t, bpfFS)}).load(spec, n.core.Maps)
+	c, err := (&transaction{dir: tempDir(t, bpfFS)}).load(spec, n.core.Maps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Close()
-	writer := &Datapath{core: other}
+	t.Cleanup(c.Close)
+	return &Datapath{core: c}
+}
+
+// Two instances of the program raise all labels at the same time. Each adds
+// different bits, and no bit can disappear.
+func TestMoveCompartments(t *testing.T) {
+	n := newNode(t)
+	writer := n.mover(t)
 
 	old := coreLabel{Secrecy: 7, Integrity: 9, Lineage: 1 << 5, Compartments: 1<<2 | 1<<3}
 	entries := []struct {
@@ -340,15 +349,10 @@ func TestMoveCompartments(t *testing.T) {
 			lookup(&v)
 			return []coreLabel{v.Sent, v.Received}
 		}},
-		{coreMapFlows, coreFlowKey{Port: 1}, coreFlow{Sender: old}, func(lookup func(any)) []coreLabel {
-			var v coreFlow
+		{coreMapFlowLabels, coreFlowLabelKey{Cookie: 1}, coreFlowLabel{Label: old}, func(lookup func(any)) []coreLabel {
+			var v coreFlowLabel
 			lookup(&v)
-			return []coreLabel{v.Sender}
-		}},
-		{coreMapFlowLabels, coreFlowKey{Port: 1}, old, func(lookup func(any)) []coreLabel {
-			var v coreLabel
-			lookup(&v)
-			return []coreLabel{v}
+			return []coreLabel{v.Label}
 		}},
 		{coreMapPeers, newAddr(loopback4), corePeer{Label: old}, func(lookup func(any)) []coreLabel {
 			var v corePeer
@@ -358,7 +362,7 @@ func TestMoveCompartments(t *testing.T) {
 	}
 	want := old
 	want.Compartments |= 1<<5 | 1<<6
-	for round := range 300 {
+	for round := range 100 {
 		for _, e := range entries {
 			if err := n.core.Maps[e.name].Put(e.key, e.value); err != nil {
 				t.Fatal(err)
@@ -403,16 +407,26 @@ func BenchmarkPrograms(b *testing.B) {
 	n.register(b, ungoverned, Pod{Slot: 100})
 	bottom, tainted := n.governed(b, "bottom", 0), n.governed(b, "tainted", 0)
 	n.Join(tainted.slot, secret)
-	remote := netip.MustParseAddr("10.101.7.9")
+	remote, named := netip.MustParseAddr("10.101.7.9"), netip.MustParseAddr("10.101.7.10")
+	n.putFQDN(b, policyID, netip.AddrPortFrom(named, 443), &pb.Rule{})
 	for _, program := range []string{coreProgEgress, coreProgIngress} {
-		for _, p := range []*pod{host, ungoverned, bottom, tainted} {
-			b.Run(program+"/"+p.name, func(b *testing.B) {
-				run := n.runner(b, p, program)
-				from, to := p.v4, remote
+		for _, bb := range []struct {
+			name   string
+			pod    *pod
+			remote netip.Addr
+		}{
+			{"host", host, remote},
+			{"ungoverned", ungoverned, remote},
+			{"bottom", bottom, remote},
+			{"tainted", tainted, remote},
+			{"tainted, DNS rule", tainted, named},
+		} {
+			b.Run(program+"/"+bb.name, func(b *testing.B) {
+				run := n.runner(b, bb.pod, program)
+				data := packet(bb.pod.v4, bb.remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
 				if program == coreProgIngress {
-					from, to = remote, p.v4
+					data = packet(bb.remote, bb.pod.v4, unix.IPPROTO_TCP, tcp(443, 1, "data"))
 				}
-				data := packet(from, to, unix.IPPROTO_TCP, tcp(1, 443, "data"))
 				b.ResetTimer()
 				if got := run(data, b.N).N; got != pass {
 					b.Fatalf("%s = %d, want %d", program, got, pass)

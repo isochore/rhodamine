@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	wirePort    = 15443
-	wireDNSPort = 15053
+	wirePort    = 15480
+	wireDNSPort = 15481
 )
 
 var (
@@ -34,6 +34,30 @@ func (n *node) wire(t *testing.T, p *pod) *process {
 	return startProcess(t, processConfig{name: "wire", cgroup: n.cfg.CgroupRoot, netns: p.netns})
 }
 
+func (n *node) mark(t *testing.T, s *sock, f coreFlow) {
+	t.Helper()
+	s.p.must(t, Call{Op: "mark", FD: s.fd, Path: filepath.Join(n.cfg.PinPath, coreMapProxied), Flow: f})
+}
+
+// proxy opens a listener as the wire proxy does.
+func (n *node) proxy(t *testing.T, w *process, typ int, addr netip.Addr, port uint16) *sock {
+	t.Helper()
+	s := w.socket(t, familyOf(addr), typ, 0)
+	n.mark(t, s, coreFlow{})
+	s.bind(t, netip.AddrPortFrom(addr, port))
+	if typ == unix.SOCK_STREAM {
+		s.listen(t, 128)
+	}
+	return s
+}
+
+// accepted returns the flow of a connection that the wire proxy accepted. The
+// cookie is 0 if it has none.
+func (n *node) accepted(t *testing.T, s *sock) coreFlow {
+	t.Helper()
+	return s.p.must(t, Call{Op: "flow", FD: s.fd, Path: filepath.Join(n.cfg.PinPath, coreMapProxied)}).Flow
+}
+
 func (n *node) beat(t *testing.T) {
 	t.Helper()
 	now, err := bootTime()
@@ -45,26 +69,35 @@ func (n *node) beat(t *testing.T) {
 	}
 }
 
-func (n *node) flow(t *testing.T, p *process, port uint16, family uint16, protocol uint8) (coreFlow, error) {
+func flowKey(t *testing.T, p *process, from netip.AddrPort, dport uint16, protocol uint8) coreFlowKey {
 	t.Helper()
-	var cookie uint64
-	if err := inNetns(p.netns, func() error { cookie = netnsCookie(t); return nil }); err != nil {
+	return coreFlowKey{
+		Netns: netnsCookie(t, p.netns), Saddr: newAddr(from.Addr()), Sport: from.Port(), Dport: dport, Protocol: protocol,
+	}
+}
+
+// flow returns the entry of a client, and false if it does not exist.
+func (n *node) flow(t *testing.T, p *process, from netip.AddrPort, dport uint16, protocol uint8) (coreFlow, bool) {
+	t.Helper()
+	var f coreFlow
+	err := n.core.Maps[coreMapFlows].Lookup(flowKey(t, p, from, dport, protocol), &f)
+	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
 		t.Fatal(err)
 	}
-	var f coreFlow
-	err := n.core.Maps[coreMapFlows].Lookup(coreFlowKey{Netns: cookie, Port: port, Family: family, Protocol: protocol}, &f)
-	return f, err
+	return f, err == nil
 }
 
 func TestRedirect(t *testing.T) {
 	n := newNode(t)
 	server := n.external(t, "server")
-	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{Redirect: true}), guard(everyIPv6, &pb.Rule{Redirect: true}))
+	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{Redirect: true}), guard(everyIPv6, &pb.Rule{Redirect: true}), guard("192.0.2.0/24", &pb.Rule{}))
+	named := netip.MustParseAddr("192.0.2.7")
+	n.putFQDN(t, policyID, netip.AddrPortFrom(named, 8080), &pb.Rule{Index: 4, Redirect: true})
 	p := n.governed(t, "client", 0)
 	w := n.wire(t, p)
 	listeners := map[bool]*sock{
-		true:  w.listen(t, unix.SOCK_STREAM, loopback4, wirePort),
-		false: w.listen(t, unix.SOCK_STREAM, loopback6, wirePort),
+		true:  n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort),
+		false: n.proxy(t, w, unix.SOCK_STREAM, loopback6, wirePort),
 	}
 	tests := []struct {
 		name     string
@@ -77,23 +110,26 @@ func TestRedirect(t *testing.T) {
 		{"IPv6", unix.AF_INET6, unix.IPPROTO_TCP, server.v6, [4]uint32{0, 2}},
 		{"mapped", unix.AF_INET6, unix.IPPROTO_TCP, mapped(server.v4), [4]uint32{0, 1}},
 		{"MPTCP", unix.AF_INET, unix.IPPROTO_MPTCP, server.v4, [4]uint32{0, 1}},
+		{"rule by name", unix.AF_INET, unix.IPPROTO_TCP, named, [4]uint32{0, 3, 4}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			err := p.do(Call{Op: "socket", Family: tt.family, Type: unix.SOCK_STREAM, Protocol: tt.protocol}).err()
+			if tt.protocol == unix.IPPROTO_MPTCP && errors.Is(err, unix.EPROTONOSUPPORT) {
+				t.Skip("the kernel has no MPTCP")
+			}
 			client := p.socket(t, tt.family, unix.SOCK_STREAM, tt.protocol)
 			to := netip.AddrPortFrom(tt.to, 8080)
 			if err := client.connect(to); err != nil {
 				t.Fatalf("connect() = %v", err)
 			}
-			v4 := tt.to.Unmap().Is4()
-			_, from := listeners[v4].accept(t)
-			family := uint16(unix.AF_INET6)
-			if v4 {
-				family = unix.AF_INET
+			conn, from := listeners[tt.to.Unmap().Is4()].accept(t)
+			f := n.accepted(t, conn)
+			if entry, ok := n.flow(t, w, from, wirePort, unix.IPPROTO_TCP); !ok || entry.Cookie != f.Cookie || f.Cookie == 0 {
+				t.Errorf("the entry in flows = %+v, %t, want that of the accepted socket: %+v", entry, ok, f)
 			}
-			f, err := n.flow(t, w, from.Port(), family, unix.IPPROTO_TCP)
-			if err != nil {
-				t.Fatalf("reading the flow of port %d: %v", from.Port(), err)
+			if tt.protocol == unix.IPPROTO_TCP && f.Cookie != client.cookie(t) {
+				t.Errorf("the cookie of the flow = %d, want %d", f.Cookie, client.cookie(t))
 			}
 			if f.Daddr.netip() != tt.to.Unmap() || swapPort(f.Dport) != 8080 || f.Rules != tt.rules || f.CgroupId != p.id || f.Policy != policyID {
 				t.Errorf("the flow = %+v, want %s with the rules %v", f, to, tt.rules)
@@ -101,23 +137,15 @@ func TestRedirect(t *testing.T) {
 			if got := client.peer(t); got != to {
 				t.Errorf("getpeername() = %s, want %s", got, to)
 			}
+			if err := client.send("request"); err != nil {
+				t.Fatal(err)
+			}
+			conn.mustReceive(t, "request")
+			if err := conn.send("reply"); err != nil {
+				t.Fatal(err)
+			}
+			client.mustReceive(t, "reply")
 		})
-	}
-}
-
-// The entry of a connection that the proxy does not accept must not stay.
-func TestRedirectWithoutProxy(t *testing.T) {
-	n := newNode(t)
-	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{Redirect: true}))
-	p := n.governed(t, "client", 0)
-	client := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
-	if err := client.connect(netip.MustParseAddrPort("10.0.9.9:80")); !errors.Is(err, unix.ECONNREFUSED) {
-		t.Fatalf("connect() = %v, want ECONNREFUSED", err)
-	}
-	var k coreFlowKey
-	var f coreFlow
-	if n.core.Maps[coreMapFlows].Iterate().Next(&k, &f) {
-		t.Errorf("the entry %+v stays", k)
 	}
 }
 
@@ -144,11 +172,23 @@ func TestFailOpen(t *testing.T) {
 
 	// Direct packets are opaque when the proxy is alive.
 	n.beat(t)
-	if err := client.send("data"); !errors.Is(err, unix.EPERM) {
+	if err := client.send("data"); n.caps.Hooks != HooksNone && !errors.Is(err, unix.EPERM) {
 		t.Errorf("send() with a live proxy = %v, want EPERM", err)
 	}
 	if err := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).connect(to); !errors.Is(err, unix.ECONNREFUSED) {
 		t.Errorf("connect() with a live proxy = %v, want ECONNREFUSED from the loopback address", err)
+	}
+}
+
+// The proxy of a governed peer refuses a direct connection, and the label of the
+// flow would be lost.
+func TestNoFailOpenToPeer(t *testing.T) {
+	n := newNode(t)
+	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{Redirect: true, FailOpen: true}))
+	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
+	to := server.listen(t, unix.SOCK_STREAM, server.v4, 0).addr(t)
+	if err := client.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).connect(to); !errors.Is(err, unix.ECONNREFUSED) {
+		t.Errorf("connect() to a peer without the proxy = %v, want ECONNREFUSED from the loopback address", err)
 	}
 }
 
@@ -157,7 +197,7 @@ func TestDNSRedirect(t *testing.T) {
 	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
 	p := n.governed(t, "client", 0)
 	w := n.wire(t, p)
-	resolver := w.listen(t, unix.SOCK_DGRAM, loopback4, wireDNSPort)
+	resolver := n.proxy(t, w, unix.SOCK_DGRAM, loopback4, wireDNSPort)
 	to := netip.MustParseAddrPort("10.0.0.10:53")
 	for _, connected := range []bool{false, true} {
 		client := p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
@@ -173,9 +213,9 @@ func TestDNSRedirect(t *testing.T) {
 			t.Fatalf("connected = %t: sending a query: %v", connected, err)
 		}
 		from := resolver.mustReceive(t, "query")
-		f, err := n.flow(t, w, from.Port(), unix.AF_INET, unix.IPPROTO_UDP)
-		if err != nil {
-			t.Fatalf("connected = %t: reading the flow: %v", connected, err)
+		f, ok := n.flow(t, w, from, wireDNSPort, unix.IPPROTO_UDP)
+		if !ok || f.Cookie != client.cookie(t) {
+			t.Fatalf("connected = %t: the flow = %+v, %t", connected, f, ok)
 		}
 		if got := netip.AddrPortFrom(f.Daddr.netip(), swapPort(f.Dport)); got != to {
 			t.Errorf("connected = %t: the flow goes to %s, want %s", connected, got, to)
@@ -187,8 +227,8 @@ func TestDNSRedirect(t *testing.T) {
 			t.Errorf("connected = %t: the answer comes from %s, want %s", connected, got, to)
 		}
 		client.close(t)
-		if _, err := n.flow(t, w, from.Port(), unix.AF_INET, unix.IPPROTO_UDP); !errors.Is(err, ebpf.ErrKeyNotExist) {
-			t.Errorf("connected = %t: the flow after close(): %v", connected, err)
+		if f, ok := n.flow(t, w, from, wireDNSPort, unix.IPPROTO_UDP); ok {
+			t.Errorf("connected = %t: the flow after close(): %+v", connected, f)
 		}
 	}
 }
@@ -198,7 +238,7 @@ func TestSteering(t *testing.T) {
 	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
 	p := n.governed(t, "server", 0)
 	peer, other := n.external(t, "peer"), n.external(t, "other")
-	if err := n.SetPeer(peer.v4); err != nil {
+	if err := n.SetPeer(peer.v4, false); err != nil {
 		t.Fatal(err)
 	}
 	application := p.listen(t, unix.SOCK_STREAM, netip.IPv4Unspecified(), 8080)
@@ -251,7 +291,7 @@ func TestSteering(t *testing.T) {
 }
 
 // putFQDN writes a rule that comes from a DNS answer, as the wire proxy does.
-func (n *node) putFQDN(t *testing.T, policy uint32, to netip.AddrPort, r *pb.Rule) (remove func()) {
+func (n *node) putFQDN(t testing.TB, policy uint32, to netip.AddrPort, r *pb.Rule) (remove func()) {
 	t.Helper()
 	compiled, err := compileRule(r)
 	if err != nil {
@@ -306,6 +346,36 @@ func TestFQDNRuleOfOpenConnection(t *testing.T) {
 	}
 }
 
+// An accepted connection keeps the FQDN rule that it had for its first data.
+func TestFQDNRuleOfAcceptedConnection(t *testing.T) {
+	n := newNode(t)
+	client := n.external(t, "client")
+	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
+	p := n.governed(t, "server", 0)
+	listener := p.listen(t, unix.SOCK_STREAM, p.v4, 0)
+	s := client.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err := s.connect(listener.addr(t)); err != nil {
+		t.Fatal(err)
+	}
+	conn, from := listener.accept(t)
+	source := lattice.Label{Integrity: 64}
+	receive := func(when string) {
+		t.Helper()
+		n.Reset(p.slot)
+		if err := s.send("data"); err != nil {
+			t.Fatal(err)
+		}
+		conn.mustReceive(t, "data")
+		if got := n.Label(p.slot); got != source {
+			t.Errorf("%s: the label = %+v, want %+v", when, got, source)
+		}
+	}
+	remove := n.putFQDN(t, policyID, from, &pb.Rule{Index: 1, Source: source.Proto()})
+	receive("with the rule")
+	remove()
+	receive("after the end of the rule")
+}
+
 // The FQDN rule of a socket has the compartment bits of the time when the socket
 // got it.
 func TestFQDNRuleAfterMove(t *testing.T) {
@@ -316,7 +386,8 @@ func TestFQDNRuleAfterMove(t *testing.T) {
 	p := n.governed(t, "client", 0)
 	listener := server.listen(t, unix.SOCK_STREAM, server.v4, 0)
 	to := listener.addr(t)
-	n.Join(p.slot, lattice.Label{Secrecy: 1, Integrity: 255}) // The bottom label needs no rule.
+	start := lattice.Label{Secrecy: 1, Integrity: 255} // The bottom label needs no rule.
+	n.Join(p.slot, start)
 	remove := n.putFQDN(t, policyID, to, &pb.Rule{Index: 1})
 	open := func() (client, conn *sock) {
 		client = p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
@@ -350,15 +421,21 @@ func TestFQDNRuleAfterMove(t *testing.T) {
 	passes("new policy", outbound, outboundConn)
 	passes("new policy", inboundConn, inbound)
 
-	remove = n.putFQDN(t, policyID+1, to, &pb.Rule{Index: 1})
+	source := lattice.Label{Secrecy: 1, Integrity: 64}
+	remove = n.putFQDN(t, policyID+1, to, &pb.Rule{Index: 1, Source: source.Proto()})
 	if err := n.MoveCompartments(nil); err != nil {
 		t.Fatal(err)
 	}
 	passes("new rule after a move", outbound, outboundConn)
 	passes("new rule after a move", inboundConn, inbound)
 	remove()
+	n.Reset(p.slot)
+	n.Join(p.slot, start)
 	passes("after the end of the new rule", outbound, outboundConn)
 	passes("after the end of the new rule", inboundConn, inbound)
+	if got := n.Label(p.slot); got != source {
+		t.Errorf("the label after the end of the new rule = %+v, want %+v", got, source)
+	}
 
 	if err := n.MoveCompartments(nil); err != nil {
 		t.Fatal(err)
@@ -420,7 +497,7 @@ func TestGovernedPeer(t *testing.T) {
 	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
 	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
 	w := n.wire(t, client)
-	proxy := w.listen(t, unix.SOCK_STREAM, loopback4, wirePort)
+	proxy := n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort)
 	if err := client.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).connect(netip.AddrPortFrom(server.v4, 80)); err != nil {
 		t.Fatal(err)
 	}

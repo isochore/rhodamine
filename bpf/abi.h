@@ -8,8 +8,8 @@
 #define ANY_PORT 0
 #define RULE_KEY_BITS 64 /* policy, port, protocol, and padding before the address */
 
-#define WIRE_PORT 15443
-#define WIRE_DNS_PORT 15053
+#define WIRE_PORT 15480
+#define WIRE_DNS_PORT 15481
 #define HEARTBEAT_TIMEOUT_NS 3000000000ULL /* the value in heartbeat is CLOCK_BOOTTIME */
 
 /*
@@ -38,6 +38,11 @@ enum pod_flag {
 	POD_LEASE_SCOPE = 1 << 1,
 	/* The pod left TaskScope. Each label that a process or a socket gets also joins the pod. */
 	POD_TASK_JOIN = 1 << 2,
+	/*
+	 * A container can be older than the entry, and the agent did not add its labels yet.
+	 * The network treats the pod as unregistered, and its processes get labels.
+	 */
+	POD_PENDING = 1 << 3,
 };
 
 /* A lookup reads (exact port, all ports) in rules and in fqdn_rules. */
@@ -101,30 +106,62 @@ struct pod {
 	__u32 slot;
 	__u32 policy; /* 0 = ungoverned */
 	__u32 flags;
-	__u32 pad;
+	__u32 node_netns; /* 1 + the ID of the network namespace of the node in that of the pod; 0 = not known */
 };
 
+/*
+ * A connection or a DNS query that goes through the wire proxy. The entry in flows
+ * exists while the socket of the initiator has its address and port. Only the
+ * programs write it.
+ */
 struct flow_key {
-	__u64 netns;	/* network namespace cookie */
-	__u16 port;	/* source port of the initiator, host byte order */
-	__u16 family;	/* of the packet: AF_INET for an IPv4-mapped destination */
-	__u8 protocol;	/* IPPROTO_TCP or IPPROTO_UDP */
-	/*
-	 * 1 if the wire proxy opened the connection to the application. The
-	 * application and the proxy can use one source port at the same time.
-	 */
-	__u8 inbound;
-	__u8 pad[2];
+	__u64 netns;	   /* network namespace cookie */
+	struct addr saddr; /* source address of the initiator, as in the packet */
+	__u16 sport;	   /* source port of the initiator, host byte order */
+	__u16 dport;	   /* host byte order: a port of wire, or of the application if wire is the initiator */
+	__u8 protocol;	   /* IPPROTO_TCP or IPPROTO_UDP */
+	__u8 pad[3];
 };
 
 struct flow {
 	struct addr daddr;
 	__be16 dport;
-	__u16 pad;
+	__u8 accepted; /* a program copied the flow to the accepted socket */
+	__u8 pad;
 	__u32 policy;
 	__u64 cgroup_id;
+	__u64 cookie;		   /* socket cookie of the initiator; 0 = no flow */
 	__u32 rules[RULE_MATCHES]; /* rule indexes; 0 = no match */
-	struct label sender;	   /* TaskScope: written only by eBPF. The map flow_labels has the other direction. */
+};
+
+enum flow_direction {
+	FLOW_FROM_PROCESS, /* the programs join into the label, and wire reads and deletes it */
+	FLOW_TO_PROCESS,   /* wire joins into the label, and the programs read and delete it */
+};
+
+struct flow_label_key {
+	__u64 cookie; /* of the initiator */
+	__u32 direction;
+	__u32 pad;
+};
+
+/* TaskScope: the label of the data in one direction of a flow. */
+struct flow_label {
+	struct label label;
+	__u64 cgroup_id; /* of the pod */
+};
+
+/*
+ * The ends of a packet. The wire proxy gives those of a TCP packet to a client to
+ * the program node_client, after 14 bytes for the Ethernet header. The program returns 1 if
+ * the client is a process of the node. It searches the network namespace of the
+ * thread that calls BPF_PROG_TEST_RUN.
+ */
+struct tcp_ends {
+	struct addr saddr;
+	struct addr daddr;
+	__be16 sport;
+	__be16 dport;
 };
 
 struct volume_key {

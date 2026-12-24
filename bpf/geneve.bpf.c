@@ -4,9 +4,8 @@
 #include <linux/pkt_cls.h>
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
-#include "event.h"
-#include "label.h"
 #include "packet.h"
+#include "peer.h"
 #include "siphash.h"
 
 #define OPTION_CLASS 0xff4c
@@ -55,7 +54,7 @@ _Static_assert(sizeof(struct tagged) == 56, "the tag input has no padding");
 
 struct geneve_key {
 	__u64 key[2];
-	__u64 not_after_ns; /* CLOCK_BOOTTIME; 0 = no key */
+	__u64 not_after_ns; /* CLOCK_BOOTTIME */
 	__u32 epoch;
 	__u32 pad;
 };
@@ -79,9 +78,9 @@ struct {
 	__type(value, struct options);
 } option_buffer SEC(".maps");
 
-static __always_inline struct geneve_key *find_key(__u32 index)
+static __noinline struct geneve_key *find_key(__u32 index)
 {
-	return bpf_map_lookup_elem(&geneve_keys, &index);
+	return find_entry(&geneve_keys, &index);
 }
 
 /* Each node keeps the older key as long as possible, because other nodes can get the next key later. */
@@ -111,7 +110,11 @@ static __always_inline __u64 option_tag(const struct geneve_key *key, const stru
 	return siphash24(key->key, (const __u64 *)&t, sizeof(t) / 8);
 }
 
-/* Returns 1 for an IP packet, 0 for other traffic, and -1 for a packet that is not complete. */
+/*
+ * Reads the addresses of a packet that needs an option. Returns 0 for other
+ * traffic, and -1 for a packet that is not complete. With TCP, only the proxy
+ * carries a label, inside its tunnel.
+ */
 static __always_inline int read_inner(struct __sk_buff *skb, struct addr *src, struct addr *dst)
 {
 	if (skb->protocol == bpf_htons(ETH_P_IP)) {
@@ -121,7 +124,7 @@ static __always_inline int read_inner(struct __sk_buff *skb, struct addr *src, s
 			return -1;
 		set_mapped(src, ip.saddr);
 		set_mapped(dst, ip.daddr);
-		return 1;
+		return ip.protocol != IPPROTO_TCP;
 	}
 	if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
 		struct ipv6hdr ip;
@@ -130,7 +133,7 @@ static __always_inline int read_inner(struct __sk_buff *skb, struct addr *src, s
 			return -1;
 		__builtin_memcpy(src, &ip.saddr, sizeof(*src));
 		__builtin_memcpy(dst, &ip.daddr, sizeof(*dst));
-		return 1;
+		return ip.nexthdr != IPPROTO_TCP;
 	}
 	return 0;
 }
@@ -145,20 +148,23 @@ static __always_inline int read_tunnel(struct __sk_buff *skb, struct bpf_tunnel_
 	return -1;
 }
 
-/* Returns the offset of the label option, or -1. */
-static __always_inline int find_option(const struct options *buffer, long size, struct option *o)
+#define NO_OPTION -1
+#define BAD_OPTION -2
+
+/* Returns the offset of the label option, or one of the values above. */
+static __always_inline long find_option(const struct options *buffer, long size, struct option *o)
 {
-	__u32 offset = 0;
+	__u64 offset = 0; /* Linux 6.12 loses the range of a 32-bit value here. */
 
 	for (int i = 0; i < MAX_OPTION_COUNT; i++) {
 		if (offset > MAX_OPTIONS - sizeof(*o) || (long)(offset + sizeof(*o)) > size)
-			return -1;
+			return NO_OPTION;
 		__builtin_memcpy(o, &buffer->bytes[offset], sizeof(*o));
 		if (o->class == bpf_htons(OPTION_CLASS) && o->type == OPTION_TYPE)
-			return (o->words & 0x1f) == OPTION_WORDS ? (int)offset : -1;
+			return (o->words & 0x1f) == OPTION_WORDS ? (long)offset : BAD_OPTION;
 		offset += 4 + (o->words & 0x1f) * 4;
 	}
-	return -1;
+	return NO_OPTION;
 }
 
 static __always_inline void read_label(const struct wire_label *from, struct label *to)
@@ -176,7 +182,8 @@ int geneve_egress(struct __sk_buff *skb)
 	struct bpf_tunnel_key tunnel = {};
 	struct geneve_key *key;
 	struct options *buffer;
-	struct addr src = {}, dst = {};
+	struct addr src = {};
+	struct remote to = {};
 	struct option o = {}, earlier;
 	struct peer *peer;
 	struct pod_label *l;
@@ -184,10 +191,10 @@ int geneve_egress(struct __sk_buff *skb)
 	__u32 remote[4];
 	__u64 flags;
 	__u32 zero = 0;
-	int family, ip, offset;
-	long size;
+	int family, ip;
+	long offset, size;
 
-	ip = read_inner(skb, &src, &dst);
+	ip = read_inner(skb, &src, &to.addr);
 	if (ip <= 0)
 		return ip ? TCX_DROP : TCX_NEXT;
 	peer = bpf_map_lookup_elem(&peers, &src);
@@ -217,7 +224,15 @@ int geneve_egress(struct __sk_buff *skb)
 		offset = size;
 		size += sizeof(o);
 	}
-	if (offset < 0 || offset > MAX_OPTIONS - (int)sizeof(o) || size < (long)sizeof(o) || size > MAX_OPTIONS)
+	/* The CNI can select an endpoint of a Service before the agent knows it. */
+	peer = bpf_map_lookup_elem(&peers, &to.addr);
+	if (peer && !peer->slot && !(READ_ONCE(peer->flags) & PEER_GENEVE) && !is_bottom(&now)) {
+		struct report r = {.label = &now, .remote = &to, .kind = EVENT_VIOLATION, .blocked = true};
+
+		emit(&r);
+		return TCX_DROP;
+	}
+	if (offset < 0 || offset > MAX_OPTIONS - (long)sizeof(o) || size < (long)sizeof(o) || size > MAX_OPTIONS)
 		return TCX_DROP;
 
 	o.class = bpf_htons(OPTION_CLASS);
@@ -229,7 +244,7 @@ int geneve_egress(struct __sk_buff *skb)
 	o.label.flags = bpf_htons(now.flags);
 	o.label.lineage = bpf_htonl(now.lineage);
 	o.label.compartments = bpf_cpu_to_be64(now.compartments);
-	o.tag = bpf_cpu_to_be64(option_tag(key, &o, tunnel.tunnel_id, &src, &dst));
+	o.tag = bpf_cpu_to_be64(option_tag(key, &o, tunnel.tunnel_id, &src, &to.addr));
 	__builtin_memcpy(&buffer->bytes[offset], &o, sizeof(o));
 
 	/* The kernel accepts options only for metadata that an eBPF program made. */
@@ -249,8 +264,8 @@ int geneve_egress(struct __sk_buff *skb)
 	return TCX_NEXT;
 }
 
-/* Returns false if the packet has no valid option. */
-static __always_inline bool read_option(struct __sk_buff *skb, const struct addr *src, const struct addr *dst,
+/* Returns 0, or one of the values above. */
+static __always_inline int read_option(struct __sk_buff *skb, const struct addr *src, const struct addr *dst,
 					struct label *l)
 {
 	struct bpf_tunnel_key tunnel = {};
@@ -258,21 +273,22 @@ static __always_inline bool read_option(struct __sk_buff *skb, const struct addr
 	struct geneve_key *key;
 	struct option o;
 	__u32 zero = 0;
-	long size;
+	long offset, size;
 
 	buffer = bpf_map_lookup_elem(&option_buffer, &zero);
 	if (!buffer || read_tunnel(skb, &tunnel, 0) < 0)
-		return false;
+		return BAD_OPTION;
 	size = bpf_skb_get_tunnel_opt(skb, buffer->bytes, MAX_OPTIONS);
-	if (find_option(buffer, size, &o) < 0)
-		return false;
+	offset = find_option(buffer, size, &o);
+	if (offset < 0)
+		return offset;
 	key = find_key(bpf_ntohl(o.epoch) & 1);
 	if (!key || key->epoch != bpf_ntohl(o.epoch) || bpf_ktime_get_boot_ns() > key->not_after_ns)
-		return false;
+		return BAD_OPTION;
 	if (o.tag != bpf_cpu_to_be64(option_tag(key, &o, tunnel.tunnel_id, src, dst)))
-		return false;
+		return BAD_OPTION;
 	read_label(&o.label, l);
-	return true;
+	return 0;
 }
 
 SEC("tcx/ingress")
@@ -287,20 +303,23 @@ int geneve_ingress(struct __sk_buff *skb)
 		.blocked = true,
 	};
 	struct addr dst = {};
-	struct peer *peer;
-	int ip;
+	struct peer *peer, *to;
+	int ip, option;
 
 	ip = read_inner(skb, &from.addr, &dst);
 	if (ip <= 0)
 		return ip ? TCX_DROP : TCX_NEXT;
+	/* This node can get the address of a new pod after the first packet. */
 	peer = bpf_map_lookup_elem(&peers, &from.addr);
-	if (!peer)
+	option = read_option(skb, &from.addr, &dst, &l);
+	/* A node that does not add the option permits only the bottom label. */
+	if (option == NO_OPTION && (!peer || (!peer->slot && !(READ_ONCE(peer->flags) & PEER_GENEVE))))
 		return TCX_NEXT;
-	if (!read_option(skb, &from.addr, &dst, &l) || join(&peer->label, &l) < 0) {
+	to = bpf_map_lookup_elem(&peers, &dst);
+	/* The ingress hook of the pod reads the labels and the times before delivery. */
+	if (option || (peer && join_peer(peer, &l)) || (to && to->slot && join_peer(to, &l))) {
 		emit(&r);
 		return TCX_DROP;
 	}
-	/* The ingress hook of the pod joins this label before delivery. */
-	WRITE_ONCE(peer->known, 1);
 	return TCX_NEXT;
 }

@@ -4,6 +4,7 @@ package datapath
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
@@ -66,18 +68,18 @@ func newNode(t testing.TB, options ...nodeOption) *node {
 	}
 	n := &node{caps: caps, host: map[*process]netlink.Link{}}
 	root := makeCgroup(t, cgroupFS, "datapath-*")
+	space := startProcess(t, processConfig{name: "bridge", cgroup: root})
+	n.netns, n.bridge = space.netns, handleAt(t, space.netns)
 	n.cfg = Config{
 		PinPath: tempDir(t, bpfFS), CgroupRoot: root,
 		KubepodsCgroupID: inode(t, mkdir(t, root, "kubepods")), BlockUnregistered: true,
-		HostNetns: netnsCookie(t), MaxPods: 256,
+		HostNetns: netnsCookie(t, n.netns), MaxPods: 256,
 	}
 	for _, o := range options {
 		o(&n.cfg, &n.caps)
 	}
 	n.load(t)
 
-	space := startProcess(t, processConfig{name: "bridge", cgroup: root})
-	n.netns, n.bridge = space.netns, handleAt(t, space.netns)
 	br := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: "br0"}}
 	if err := n.bridge.LinkAdd(br); err != nil {
 		t.Fatal(err)
@@ -93,6 +95,9 @@ func newNode(t testing.TB, options ...nodeOption) *node {
 func (n *node) load(t testing.TB) {
 	t.Helper()
 	d, err := Load(n.cfg, n.caps)
+	if v := new(ebpf.VerifierError); errors.As(err, &v) {
+		t.Logf("the end of the verifier log: %-60v", v)
+	}
 	if err != nil {
 		t.Fatalf("Load() = %v", err)
 	}
@@ -161,7 +166,11 @@ func (n *node) pod(t testing.TB, name, class string) *pod {
 func (n *node) governed(t testing.TB, name string, flags uint32) *pod {
 	t.Helper()
 	p := n.pod(t, name, "burstable")
-	n.register(t, p, Pod{Slot: uint32(n.next), Policy: policyID, Flags: flags})
+	id, err := NodeNetns(p.netns, n.netns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.register(t, p, Pod{Slot: uint32(n.next), Policy: policyID, Flags: flags, NodeNetns: id})
 	for _, addr := range []netip.Addr{p.v4, p.v6} {
 		if err := n.SetLocalPeer(addr, p.slot); err != nil {
 			t.Fatal(err)
@@ -277,7 +286,7 @@ func handleAt(t testing.TB, path string) *netlink.Handle {
 		t.Fatal(err)
 	}
 	defer func() { _ = space.Close() }()
-	h, err := netlink.NewHandleAt(space)
+	h, err := netlink.NewHandleAt(space, unix.NETLINK_ROUTE)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,15 +298,17 @@ func ipNet(p netip.Prefix) *net.IPNet {
 	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
 }
 
-func netnsCookie(t testing.TB) uint64 {
+func netnsCookie(t testing.TB, path string) (cookie uint64) {
 	t.Helper()
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = unix.Close(fd) }()
-	cookie, err := unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
-	if err != nil {
+	if err := inNetns(path, func() error {
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = unix.Close(fd) }()
+		cookie, err = unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return cookie
@@ -366,9 +377,10 @@ func removeCgroup(dir string) error {
 	return os.Remove(dir)
 }
 
+// eventually waits longer than a system call, so a test can report the error of the call.
 func eventually(t testing.TB, what string, done func() bool) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); !done(); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(ioTimeout + 5*time.Second); !done(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("timeout before %s", what)
 		}

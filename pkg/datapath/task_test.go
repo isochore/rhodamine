@@ -163,11 +163,37 @@ func TestTaskScopeOpenSocket(t *testing.T) {
 	remote.mustNotReceive(t, "secret on an open socket")
 }
 
-// Data that comes through the proxy has its label in flow_labels, and the proxy
-// finds the label of the sender in flows.
-func TestTaskScopeProxied(t *testing.T) {
-	n, p, source, sink := taskNode(t)
-	redirected := netip.MustParseAddr("192.0.2.1")
+// flowLabel returns the label of the data in one direction, and false if it does
+// not exist.
+func (n *node) flowLabel(t *testing.T, cookie uint64, direction coreFlowDirection) (lattice.Label, bool) {
+	t.Helper()
+	var l coreFlowLabel
+	err := n.core.Maps[coreMapFlowLabels].Lookup(coreFlowLabelKey{Cookie: cookie, Direction: uint32(direction)}, &l)
+	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		t.Fatal(err)
+	}
+	return l.Label.lattice(), err == nil
+}
+
+// setFlowLabel writes the label of the data to a process, as the wire proxy does.
+func (n *node) setFlowLabel(t *testing.T, cookie uint64, p *pod, l lattice.Label, flags ebpf.MapUpdateFlags) {
+	t.Helper()
+	key := coreFlowLabelKey{Cookie: cookie, Direction: uint32(toProcess)}
+	if err := n.core.Maps[coreMapFlowLabels].Update(key, coreFlowLabel{Label: newLabel(l), CgroupId: p.id}, flags); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	fromProcess = coreFlowDirectionFLOW_FROM_PROCESS
+	toProcess   = coreFlowDirectionFLOW_TO_PROCESS
+)
+
+// proxiedNode returns a node for TaskScope whose policy redirects 192.0.2.1 and all
+// DNS queries.
+func proxiedNode(t *testing.T) (n *node, p *pod, source, sink *process) {
+	t.Helper()
+	n, p, source, sink = taskNode(t)
 	n.policy(t, policyID+1,
 		guard("192.0.2.1/32", &pb.Rule{Redirect: true}),
 		guard(netip.PrefixFrom(source.v4, 32).String(), &pb.Rule{Source: secret.Proto()}),
@@ -175,46 +201,186 @@ func TestTaskScopeProxied(t *testing.T) {
 	if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: policyID + 1, Flags: TaskScope}); err != nil {
 		t.Fatal(err)
 	}
-	w := n.wire(t, p)
-	proxy := w.listen(t, unix.SOCK_STREAM, loopback4, wirePort)
-	worker := p.spawn(t)
-	client := worker.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
-	if err := client.connect(netip.AddrPortFrom(redirected, 80)); err != nil {
-		t.Fatal(err)
-	}
-	conn, from := proxy.accept(t)
-	f, err := n.flow(t, w, from.Port(), unix.AF_INET, unix.IPPROTO_TCP)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Sender.lattice() != lattice.Bottom {
-		t.Errorf("the sender at connect() = %+v", f.Sender)
-	}
+	return n, p, source, sink
+}
 
-	var cookie uint64
-	if err := inNetns(w.netns, func() error { cookie = netnsCookie(t); return nil }); err != nil {
-		t.Fatal(err)
-	}
-	key := coreFlowKey{Netns: cookie, Port: from.Port(), Family: unix.AF_INET, Protocol: unix.IPPROTO_TCP}
-	if err := n.core.Maps[coreMapFlowLabels].Put(key, newLabel(secret)); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.send("secret"); err != nil {
-		t.Fatal(err)
-	}
-	client.mustReceive(t, "secret")
-	if canSend(t, worker, sink) {
-		t.Error("the process that has the data can send it")
-	}
-	if err := client.send("reply"); err != nil {
-		t.Fatal(err)
-	}
-	conn.mustReceive(t, "reply")
-	if f, err = n.flow(t, w, from.Port(), unix.AF_INET, unix.IPPROTO_TCP); err != nil || f.Sender.lattice() != secret {
-		t.Errorf("the sender after send() = %+v, %v, want %+v", f.Sender, err, secret)
+var redirected = netip.MustParseAddr("192.0.2.1")
+
+// Data that comes through the proxy has its label in flow_labels, and the proxy
+// finds the label of the data from the process there.
+func TestTaskScopeProxied(t *testing.T) {
+	n, p, _, sink := proxiedNode(t)
+	w := n.wire(t, p)
+	for _, tt := range []struct {
+		typ         int
+		port, proxy uint16
+	}{{unix.SOCK_STREAM, 80, wirePort}, {unix.SOCK_STREAM, 53, wireDNSPort}, {unix.SOCK_DGRAM, 53, wireDNSPort}} {
+		proxy := n.proxy(t, w, tt.typ, loopback4, tt.proxy)
+		worker := p.spawn(t)
+		client := worker.socket(t, unix.AF_INET, tt.typ, 0)
+		cookie := client.cookie(t)
+		if err := client.connect(netip.AddrPortFrom(redirected, tt.port)); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.send("request"); err != nil {
+			t.Fatal(err)
+		}
+		conn := proxy
+		if tt.typ == unix.SOCK_STREAM {
+			conn, _ = proxy.accept(t)
+			if got := n.accepted(t, conn).Cookie; got != cookie {
+				t.Errorf("%+v: the cookie of the flow = %d, want %d", tt, got, cookie)
+			}
+		}
+		from := conn.mustReceive(t, "request")
+		if l, ok := n.flowLabel(t, cookie, fromProcess); !ok || l != lattice.Bottom {
+			t.Errorf("%+v: the label of the request = %+v, %t", tt, l, ok)
+		}
+
+		n.setFlowLabel(t, cookie, p, secret, ebpf.UpdateExist)
+		if !canSend(t, worker, sink) {
+			t.Errorf("%+v: the process cannot send before the data arrives", tt)
+		}
+		if err := conn.sendTo("secret", from); err != nil {
+			t.Fatal(err)
+		}
+		client.mustReceive(t, "secret")
+		if canSend(t, worker, sink) {
+			t.Errorf("%+v: the process that has the data can send it", tt)
+		}
+		if err := client.send("reply"); err != nil {
+			t.Fatal(err)
+		}
+		conn.mustReceive(t, "reply")
+		if l, ok := n.flowLabel(t, cookie, fromProcess); !ok || l != secret {
+			t.Errorf("%+v: the label of the reply = %+v, %t, want %+v", tt, l, ok, secret)
+		}
+		second := worker.socket(t, unix.AF_INET, tt.typ, 0)
+		if err := errors.Join(second.connect(netip.AddrPortFrom(redirected, tt.port)), second.send("secret")); err != nil {
+			t.Fatal(err)
+		}
+		if l, ok := n.flowLabel(t, second.cookie(t), fromProcess); !ok || l != secret {
+			t.Errorf("%+v: the label of the first data = %+v, %t, want %+v", tt, l, ok, secret)
+		}
+
+		client.close(t)
+		eventually(t, "the end of the flow", func() bool {
+			_, ok := n.flowLabel(t, cookie, toProcess)
+			return !ok
+		})
+		// The proxy reads the label after the end of a connection. It finds the flow
+		// of a query only while the socket is open.
+		if _, ok := n.flowLabel(t, cookie, fromProcess); ok != (tt.typ == unix.SOCK_STREAM) {
+			t.Errorf("%+v: the label of the data from the process after the end = %t", tt, ok)
+		}
 	}
 	if got := n.Label(p.slot); got != lattice.Bottom {
 		t.Errorf("the label of the pod = %+v, want the bottom label", got)
+	}
+}
+
+// The kernel has no labels for the flows that are open when a pod enters TaskScope.
+// It gives none of their data to a process, and the proxy finds no label. A new
+// connection and the next query of a socket have labels.
+func TestEnterTaskScope(t *testing.T) {
+	n, _, _, sink := proxiedNode(t)
+	p := n.governed(t, "sandbox", 0)
+	w := n.wire(t, p)
+	setScope := func(flags uint32) {
+		t.Helper()
+		if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: policyID + 1, Flags: flags}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setScope(0)
+	web, dns := netip.AddrPortFrom(redirected, 80), netip.AddrPortFrom(redirected, 53)
+	proxy, resolver := n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort), n.proxy(t, w, unix.SOCK_DGRAM, loopback4, wireDNSPort)
+	connect := func() (client, conn *sock) {
+		t.Helper()
+		client = p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+		if err := client.connect(web); err != nil {
+			t.Fatal(err)
+		}
+		conn, _ = proxy.accept(t)
+		return client, conn
+	}
+	query := func(client *sock) (from netip.AddrPort) {
+		t.Helper()
+		if err := client.sendTo("query", dns); err != nil {
+			t.Fatal(err)
+		}
+		return resolver.mustReceive(t, "query")
+	}
+	client, conn := connect()
+	querier := p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+	from := query(querier)
+
+	setScope(TaskScope)
+	if err := errors.Join(conn.send("secret"), resolver.sendTo("secret", from)); err != nil {
+		t.Fatal(err)
+	}
+	client.mustNotReceive(t, "open connection")
+	querier.mustNotReceive(t, "answer to an earlier query")
+	if err := client.send("request"); err != nil {
+		t.Fatal(err)
+	}
+	conn.mustReceive(t, "request")
+	if l, ok := n.flowLabel(t, client.cookie(t), fromProcess); ok {
+		t.Errorf("the open connection has the label %+v, want none", l)
+	}
+
+	client, conn = connect()
+	query(querier)
+	for s, answer := range map[*sock]func() error{
+		client:  func() error { return conn.send("secret") },
+		querier: func() error { return resolver.sendTo("secret", from) },
+	} {
+		n.setFlowLabel(t, s.cookie(t), p, secret, ebpf.UpdateExist)
+		if err := answer(); err != nil {
+			t.Fatal(err)
+		}
+		s.mustReceive(t, "secret")
+	}
+	if canSend(t, p.process, sink) {
+		t.Error("the process that has the data can send it")
+	}
+}
+
+// A socket and a process keep the labels from the time before the registration.
+func TestPendingTaskScope(t *testing.T) {
+	n := newNode(t, func(c *Config, _ *Capabilities) { c.BlockUnregistered = false })
+	if !n.caps.TaskScope {
+		t.Skip("the kernel does not support TaskScope")
+	}
+	source, sink := n.external(t, "source"), n.external(t, "sink")
+	n.policy(t, policyID,
+		guard(netip.PrefixFrom(source.v4, 32).String(), &pb.Rule{Source: secret.Proto()}),
+		guard(netip.PrefixFrom(sink.v4, 32).String(), denySecret()))
+	p := n.governed(t, "pending", TaskScope|Pending)
+	worker := p.spawn(t)
+	client, remote := open(t, worker, source, unix.SOCK_DGRAM)
+	if err := remote.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	client.mustReceive(t, "secret")
+	client, remote = open(t, worker, sink, unix.SOCK_DGRAM)
+	if err := client.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	remote.mustReceive(t, "secret")
+
+	if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: policyID, Flags: TaskScope}); err != nil {
+		t.Fatal(err)
+	}
+	if canSend(t, worker, sink) {
+		t.Error("the process that has the data can send it")
+	}
+	if !canSend(t, p.process, sink) {
+		t.Error("a different process cannot send")
+	}
+	shared := &sock{p.process, p.must(t, Call{Op: "inherit", FD: client.fd, Value: worker.pid}).N, unix.AF_INET}
+	if err := shared.send("later"); !errors.Is(err, unix.EPERM) {
+		t.Errorf("send() on the socket of the process that has the data = %v, want EPERM", err)
 	}
 }
 
@@ -304,7 +470,8 @@ func TestLeaveTaskScopeWithData(t *testing.T) {
 			}
 		},
 		"sent to the wire proxy": func(t *testing.T, p *pod) func() {
-			err := n.core.Maps[coreMapFlows].Put(coreFlowKey{Port: 1}, coreFlow{CgroupId: p.id, Sender: newLabel(secret)})
+			key := coreFlowLabelKey{Cookie: 1, Direction: uint32(fromProcess)}
+			err := n.core.Maps[coreMapFlowLabels].Put(key, coreFlowLabel{Label: newLabel(secret), CgroupId: p.id})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -343,17 +510,30 @@ func TestTaskScopeCleanup(t *testing.T) {
 	if err := unix.Kill(worker.pid, unix.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the end of the entries", func() bool {
-		err := n.core.Maps[coreMapTasks].Lookup(uint32(worker.pid), &coreTask{})
+	hasSockets := func() bool {
 		var cookie uint64
 		var state coreTaskSock
-		return errors.Is(err, ebpf.ErrKeyNotExist) && !n.core.Maps[coreMapTaskSocks].Iterate().Next(&cookie, &state)
+		return n.core.Maps[coreMapTaskSocks].Iterate().Next(&cookie, &state)
+	}
+	eventually(t, "the end of the entries", func() bool {
+		err := n.core.Maps[coreMapTasks].Lookup(uint32(worker.pid), &coreTask{})
+		return errors.Is(err, ebpf.ErrKeyNotExist) && !hasSockets()
 	})
+
+	// The application never accepts the connection.
+	listener := p.listen(t, unix.SOCK_STREAM, p.v4, 0)
+	n.dial(t, n.wire(t, p), p, listener.addr(t), lattice.Bottom)
+	eventually(t, "the entry of the socket", hasSockets)
+	listener.close(t)
+	eventually(t, "the end of the entry", func() bool { return !hasSockets() })
 }
 
 func TestVolume(t *testing.T) {
 	for _, flags := range []uint32{0, TaskScope} {
 		n := newNode(t)
+		if n.caps.Hooks == HooksNone {
+			t.Skip(noHooks)
+		}
 		if flags != 0 && !n.caps.TaskScope {
 			continue
 		}

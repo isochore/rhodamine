@@ -5,11 +5,28 @@
 #include <linux/bpf.h>
 #include <bpf/bpf_helpers.h>
 #include "abi.h"
+#include "label.h"
+
+enum peer_flag {
+	PEER_GENEVE = 1 << 0,  /* the node of the pod, or of each endpoint, adds the option and reads it */
+	PEER_SERVICE = 1 << 1, /* the address of a Service */
+};
+
+enum client {
+	CLIENT_UNKNOWN,
+	CLIENT_NODE, /* a process of the node that is not in a pod */
+	CLIENT_OTHER,
+};
 
 struct peer {
-	struct label label; /* of a pod on a different node, from its Geneve options */
-	__u32 slot;	    /* label slot of a pod on this node; 0 = a different node */
-	__u32 known;	    /* 1 after the first valid Geneve option */
+	/*
+	 * The label of a pod on a different node, from its Geneve options. For a
+	 * pod on this node: the join of the labels of the packets to its address.
+	 */
+	struct label label;
+	__u32 slot;	    /* label slot of a pod on this node; 0 = no pod on this node */
+	__u32 flags;	    /* enum peer_flag */
+	__u64 seen_ns;	    /* the time of the last join into label, within SEEN_STEP_NS; 0 = never */
 };
 
 /* State of one socket, from the hook that had its original destination. */
@@ -18,9 +35,9 @@ struct sock_state {
 	struct rule fqdn[2];	/* exact port, all ports; index 0 = no rule */
 	__u32 policy;		/* policy set of the rules in fqdn */
 	__u32 moves;		/* the value of moves for the rules in fqdn */
-	__u16 recorded_port;	/* source port of the UDP entry in flows */
+	struct flow_key key;	/* of the entry in flows; protocol 0 = no entry */
 	__u8 redirected;
-	__u8 pad[5];
+	__u8 pad[7];
 };
 
 /* TaskScope state of one process. */
@@ -35,6 +52,7 @@ struct task_sock {
 	struct label received; /* join of the labels of the data */
 	__u32 reader;	       /* process that reads the socket */
 	__u32 shared;	       /* more than one process reads the socket */
+	__u64 initiator;       /* cookie of the socket that started the flow with wire; 0 = no flow */
 };
 
 struct throttle_key {
@@ -92,6 +110,18 @@ struct {
 	__type(value, struct sock_state);
 } socks SEC(".maps");
 
+/*
+ * The sockets of the wire proxy. The proxy makes an empty entry for each listener
+ * that gets redirected flows, and an accepted socket inherits it. For a connection
+ * to an application, the proxy writes the flow before it connects.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_CLONE);
+	__type(key, int);
+	__type(value, struct flow);
+} proxied SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -104,8 +134,8 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1 << 18);
-	__type(key, struct flow_key);
-	__type(value, struct label);
+	__type(key, struct flow_label_key);
+	__type(value, struct flow_label);
 } flow_labels SEC(".maps");
 
 struct {
@@ -136,6 +166,14 @@ struct {
 	__uint(max_entries, 1 << 20);
 } events SEC(".maps");
 
+/* The number of events that found no space. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} lost_events SEC(".maps");
+
 /* The processes that received data. The key is the TGID. */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -164,6 +202,18 @@ struct {
 	__type(value, __u32);
 } moves SEC(".maps");
 
+/*
+ * The TCP connections that governed pods accepted, by socket cookie. The programs
+ * for system calls cannot read socket storage. If an entry is gone, the guards
+ * apply to the connection again.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1 << 14);
+	__type(key, __u64);
+	__type(value, __u64); /* enum client */
+} clients SEC(".maps");
+
 /* An eviction here only repeats an event. No label is in this map. */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -171,3 +221,61 @@ struct {
 	__type(key, struct throttle_key);
 	__type(value, __u64);
 } throttle SEC(".maps");
+
+/*
+ * Finds an entry of a hash map that user space can replace. The kernel adds the new
+ * element in front of its bucket and then removes the old one, so a lookup that is
+ * between the two finds none. A second lookup finds the new element.
+ */
+static __always_inline void *find_entry(void *map, const void *key)
+{
+	void *value = bpf_map_lookup_elem(map, key);
+	__u32 barrier = 0;
+
+	if (value)
+		return value;
+	/* A lookup is no barrier on arm64. An atomic operation with a result is one. */
+	__sync_lock_test_and_set(&barrier, 1);
+	return bpf_map_lookup_elem(map, key);
+}
+
+#define READ_ATTEMPTS 3
+
+/*
+ * Copies the value of an entry that a different CPU can replace or delete. Returns 1,
+ * 0 if there is no entry, or -1 if it changed in each attempt. The kernel gives a
+ * released element to the next new entry immediately, also while a program reads it.
+ * A wrong copy is possible only if the CPU stops at three positions in one attempt: the
+ * element must get a different value, then its key again, and then the same different value.
+ *
+ * This is not necessary for an entry that lives longer than the program, for a trie,
+ * and for the maps that only the agent writes. The kernel keeps the released nodes of
+ * a trie, and the agent waits, until the programs end.
+ */
+static __always_inline int read_entry(void *map, const void *key, __u64 *copy, int words)
+{
+	for (int i = 0; i < READ_ATTEMPTS; i++) {
+		__u64 *value = find_entry(map, key), *again, changed;
+		__u32 barrier = 0;
+
+		if (!value)
+			return 0;
+#pragma clang loop unroll(full)
+		for (int j = 0; j < words; j++)
+			copy[j] = READ_ONCE(value[j]);
+		__sync_lock_test_and_set(&barrier, 1);
+		again = bpf_map_lookup_elem(map, key);
+		if (!again)
+			continue;
+		/* Not a comparison: clang could then read the value through the first pointer. */
+		changed = (void *)again - (void *)value;
+#pragma clang loop unroll(full)
+		for (int j = 0; j < words; j++) {
+			changed |= copy[j] ^ READ_ONCE(again[j]);
+			barrier_var(changed); /* without it, clang keeps all words on the stack */
+		}
+		if (!changed)
+			return 1;
+	}
+	return -1;
+}

@@ -36,6 +36,10 @@ struct sock {
 	__u16 sk_protocol;
 };
 
+struct tcp_sock {
+	__u8 bpf_sock_ops_cb_flags;
+};
+
 struct socket {
 	struct sock *sk;
 };
@@ -46,6 +50,11 @@ struct msghdr {
 
 struct sk_buff {
 	struct sock *sk;
+	__u32 priority;
+};
+
+struct bpf_sock_ops_kern {
+	struct sk_buff *skb;
 };
 
 struct super_block {

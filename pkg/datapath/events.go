@@ -77,6 +77,17 @@ func (d *Datapath) Events(ctx context.Context, f func(Event)) error {
 	}
 }
 
+// LostEvents returns the number of events that the programs could not report,
+// because Events did not read the earlier ones. The count includes the time of
+// earlier agents.
+func (d *Datapath) LostEvents() (uint64, error) {
+	var lost uint64
+	if err := d.core.Maps[coreMapLostEvents].Lookup(uint32(0), &lost); err != nil {
+		return 0, fmt.Errorf("reading the number of lost events: %w", err)
+	}
+	return lost, nil
+}
+
 // bootTime returns the clock of the programs.
 func bootTime() (time.Duration, error) {
 	var now unix.Timespec

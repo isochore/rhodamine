@@ -18,6 +18,8 @@ import (
 const (
 	everyIPv4 = "0.0.0.0/0"
 	everyIPv6 = "::/0"
+
+	noHooks = "the kernel does not support eBPF programs for system calls"
 )
 
 func mapped(a netip.Addr) netip.Addr { return netip.AddrFrom16(a.As16()) }
@@ -98,7 +100,7 @@ func TestGuardOnOpenSocket(t *testing.T) {
 
 				n.Join(p.slot, secret)
 				err := client.send("secret")
-				if hooks && !errors.Is(err, unix.EPERM) {
+				if n.caps.Hooks != HooksNone && !errors.Is(err, unix.EPERM) {
 					t.Errorf("send() on socket type %d = %v, want EPERM", typ, err)
 				}
 				receiver.mustNotReceive(t, fmt.Sprintf("socket type %d", typ))
@@ -126,6 +128,9 @@ func TestGuardOnRawSocket(t *testing.T) {
 
 func TestInvisibleFamilies(t *testing.T) {
 	n := newNode(t)
+	if n.caps.Hooks == HooksNone {
+		t.Skip(noHooks)
+	}
 	n.policy(t, policyID, guard(everyIPv4, denySecret()))
 	governed := n.governed(t, "governed", 0)
 	ungoverned := n.pod(t, "ungoverned", "besteffort")
@@ -221,21 +226,79 @@ func TestUnregistered(t *testing.T) {
 	}
 }
 
+// A pending pod has the network of an unregistered pod, but it gets the labels of its
+// volumes.
+func TestPending(t *testing.T) {
+	for _, block := range []bool{true, false} {
+		for _, flags := range []uint32{0, TaskScope} {
+			n := newNode(t, func(c *Config, _ *Capabilities) { c.BlockUnregistered = block })
+			if n.caps.Hooks == HooksNone {
+				t.Skip(noHooks)
+			}
+			if flags != 0 && !n.caps.TaskScope {
+				continue
+			}
+			server := n.external(t, "server")
+			n.policy(t, policyID, guard(everyIPv4, denySecret()))
+			p := n.governed(t, "pending", flags|Pending)
+			volume := makeVolume(t)
+			if err := n.SetVolume(p.id, device(t, volume), secret); err != nil {
+				t.Fatal(err)
+			}
+			listener := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
+			reader := p.spawn(t)
+			client := reader.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+			connectAndSend := func(when string) {
+				t.Helper()
+				if err := client.connect(listener.addr(t)); err != nil {
+					t.Fatalf("block %t, flags %d, %s: connect() = %v", block, flags, when, err)
+				}
+				if err := client.send(when); block != errors.Is(err, unix.EPERM) {
+					t.Errorf("block %t, flags %d, %s: send() = %v", block, flags, when, err)
+				}
+				if !block {
+					listener.mustReceive(t, when)
+				}
+			}
+			var packets *sock
+			if !block {
+				packets = reader.socket(t, unix.AF_PACKET, unix.SOCK_DGRAM, 0)
+				if err := packets.send("packet"); !errors.Is(err, unix.ENXIO) { // It has no interface.
+					t.Errorf("flags %d: send() on a packet socket = %v, want ENXIO", flags, err)
+				}
+			}
+			connectAndSend("before the open")
+			reader.must(t, Call{Op: "open", Path: filepath.Join(volume, "file")})
+			connectAndSend("after the open")
+			n.event(t, func(e Event) bool { return e.Kind == EventUnregistered && e.Blocked == block && e.CgroupID == p.id })
+
+			if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: policyID, Flags: flags}); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.send("secret"); !errors.Is(err, unix.EPERM) {
+				t.Errorf("block %t, flags %d: send() of the registered pod = %v, want EPERM", block, flags, err)
+			}
+			if packets != nil {
+				if err := packets.send("packet"); !errors.Is(err, unix.EPERM) {
+					t.Errorf("flags %d: send() on the packet socket of the registered pod = %v, want EPERM", flags, err)
+				}
+			}
+			if canSend(t, reader, server) {
+				t.Errorf("block %t, flags %d: the process that read the volume can send", block, flags)
+			}
+			if got := canSend(t, p.process, server); got != (flags == TaskScope) {
+				t.Errorf("block %t, flags %d: a different process can send = %t", block, flags, got)
+			}
+		}
+	}
+}
+
 // A pod in the network namespace of the host is never blocked.
 func TestUnregisteredHostNetwork(t *testing.T) {
 	n := newNode(t)
 	server := n.external(t, "server")
-	var cookie uint64
-	if err := inNetns(server.netns, func() error { cookie = netnsCookie(t); return nil }); err != nil {
-		t.Fatal(err)
-	}
-	n.cfg.HostNetns = cookie
-	n.load(t)
-	cgroup := mkdir(t, n.cfg.CgroupRoot, "kubepods", "pod-host")
-	p := startProcess(t, processConfig{name: "host pod", cgroup: cgroup, netns: server.netns})
-	other := n.external(t, "other")
-	listener := other.listen(t, unix.SOCK_DGRAM, other.v4, 0)
-	if err := p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0).sendTo("static pod", listener.addr(t)); err != nil {
+	listener := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
+	if err := n.hostPod(t).socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0).sendTo("static pod", listener.addr(t)); err != nil {
 		t.Errorf("send() = %v", err)
 	}
 	listener.mustReceive(t, "static pod")

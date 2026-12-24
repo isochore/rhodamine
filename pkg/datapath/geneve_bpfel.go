@@ -22,21 +22,35 @@ type geneveFlow struct {
 	_        structs.HostLayout
 	Daddr    geneveAddr
 	Dport    uint16
-	Pad      uint16
+	Accepted uint8
+	Pad      uint8
 	Policy   uint32
 	CgroupId uint64
+	Cookie   uint64
 	Rules    [4]uint32
-	Sender   geneveLabel
 }
 
 type geneveFlowKey struct {
 	_        structs.HostLayout
 	Netns    uint64
-	Port     uint16
-	Family   uint16
+	Saddr    geneveAddr
+	Sport    uint16
+	Dport    uint16
 	Protocol uint8
-	Inbound  uint8
-	Pad      [2]uint8
+	Pad      [3]uint8
+}
+
+type geneveFlowLabel struct {
+	_        structs.HostLayout
+	Label    geneveLabel
+	CgroupId uint64
+}
+
+type geneveFlowLabelKey struct {
+	_         structs.HostLayout
+	Cookie    uint64
+	Direction uint32
+	Pad       uint32
 }
 
 type geneveFqdnKey struct {
@@ -77,18 +91,19 @@ type geneveOptions struct {
 }
 
 type genevePeer struct {
-	_     structs.HostLayout
-	Label geneveLabel
-	Slot  uint32
-	Known uint32
+	_      structs.HostLayout
+	Label  geneveLabel
+	Slot   uint32
+	Flags  uint32
+	SeenNs uint64
 }
 
 type genevePod struct {
-	_      structs.HostLayout
-	Slot   uint32
-	Policy uint32
-	Flags  uint32
-	Pad    uint32
+	_         structs.HostLayout
+	Slot      uint32
+	Policy    uint32
+	Flags     uint32
+	NodeNetns uint32
 }
 
 type genevePodLabel struct {
@@ -122,14 +137,14 @@ type geneveRuleKey struct {
 }
 
 type geneveSockState struct {
-	_            structs.HostLayout
-	Flow         geneveFlow
-	Fqdn         [2]geneveRule
-	Policy       uint32
-	Moves        uint32
-	RecordedPort uint16
-	Redirected   uint8
-	Pad          [5]uint8
+	_          structs.HostLayout
+	Flow       geneveFlow
+	Fqdn       [2]geneveRule
+	Policy     uint32
+	Moves      uint32
+	Key        geneveFlowKey
+	Redirected uint8
+	Pad        [7]uint8
 }
 
 type geneveTask struct {
@@ -139,11 +154,12 @@ type geneveTask struct {
 }
 
 type geneveTaskSock struct {
-	_        structs.HostLayout
-	Sent     geneveLabel
-	Received geneveLabel
-	Reader   uint32
-	Shared   uint32
+	_         structs.HostLayout
+	Sent      geneveLabel
+	Received  geneveLabel
+	Reader    uint32
+	Shared    uint32
+	Initiator uint64
 }
 
 type geneveThrottleKey struct {
@@ -167,31 +183,36 @@ type geneveVolumeKey struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	geneveMapEvents          = "events"
-	geneveMapFlowLabels      = "flow_labels"
-	geneveMapFlows           = "flows"
-	geneveMapFqdnRules       = "fqdn_rules"
-	geneveMapGeneveKeys      = "geneve_keys"
-	geneveMapHeartbeat       = "heartbeat"
-	geneveMapLabels          = "labels"
-	geneveMapListeners       = "listeners"
-	geneveMapMoves           = "moves"
-	geneveMapOptionBuffer    = "option_buffer"
-	geneveMapPeers           = "peers"
-	geneveMapPods            = "pods"
-	geneveMapRules           = "rules"
-	geneveMapSocks           = "socks"
-	geneveMapTaskSocks       = "task_socks"
-	geneveMapTasks           = "tasks"
-	geneveMapThrottle        = "throttle"
-	geneveMapVolumes         = "volumes"
-	geneveProgGeneveEgress   = "geneve_egress"
-	geneveProgGeneveIngress  = "geneve_ingress"
-	geneveVarUnusedEvent     = "unused_event"
-	geneveVarUnusedEventKind = "unused_event_kind"
-	geneveVarUnusedGuardKind = "unused_guard_kind"
-	geneveVarUnusedPodFlag   = "unused_pod_flag"
-	geneveVarUnusedRuleFlag  = "unused_rule_flag"
+	geneveMapClients             = "clients"
+	geneveMapEvents              = "events"
+	geneveMapFlowLabels          = "flow_labels"
+	geneveMapFlows               = "flows"
+	geneveMapFqdnRules           = "fqdn_rules"
+	geneveMapGeneveKeys          = "geneve_keys"
+	geneveMapHeartbeat           = "heartbeat"
+	geneveMapLabels              = "labels"
+	geneveMapListeners           = "listeners"
+	geneveMapLostEvents          = "lost_events"
+	geneveMapMoves               = "moves"
+	geneveMapOptionBuffer        = "option_buffer"
+	geneveMapPeers               = "peers"
+	geneveMapPods                = "pods"
+	geneveMapProxied             = "proxied"
+	geneveMapRules               = "rules"
+	geneveMapSocks               = "socks"
+	geneveMapTaskSocks           = "task_socks"
+	geneveMapTasks               = "tasks"
+	geneveMapThrottle            = "throttle"
+	geneveMapVolumes             = "volumes"
+	geneveProgGeneveEgress       = "geneve_egress"
+	geneveProgGeneveIngress      = "geneve_ingress"
+	geneveVarUnusedEvent         = "unused_event"
+	geneveVarUnusedEventKind     = "unused_event_kind"
+	geneveVarUnusedFlowDirection = "unused_flow_direction"
+	geneveVarUnusedGuardKind     = "unused_guard_kind"
+	geneveVarUnusedPeerFlag      = "unused_peer_flag"
+	geneveVarUnusedPodFlag       = "unused_pod_flag"
+	geneveVarUnusedRuleFlag      = "unused_rule_flag"
 )
 
 // loadGeneve returns the embedded CollectionSpec for geneve.
@@ -244,6 +265,7 @@ type geneveProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type geneveMapSpecs struct {
+	Clients      *ebpf.MapSpec `ebpf:"clients"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
 	FlowLabels   *ebpf.MapSpec `ebpf:"flow_labels"`
 	Flows        *ebpf.MapSpec `ebpf:"flows"`
@@ -252,10 +274,12 @@ type geneveMapSpecs struct {
 	Heartbeat    *ebpf.MapSpec `ebpf:"heartbeat"`
 	Labels       *ebpf.MapSpec `ebpf:"labels"`
 	Listeners    *ebpf.MapSpec `ebpf:"listeners"`
+	LostEvents   *ebpf.MapSpec `ebpf:"lost_events"`
 	Moves        *ebpf.MapSpec `ebpf:"moves"`
 	OptionBuffer *ebpf.MapSpec `ebpf:"option_buffer"`
 	Peers        *ebpf.MapSpec `ebpf:"peers"`
 	Pods         *ebpf.MapSpec `ebpf:"pods"`
+	Proxied      *ebpf.MapSpec `ebpf:"proxied"`
 	Rules        *ebpf.MapSpec `ebpf:"rules"`
 	Socks        *ebpf.MapSpec `ebpf:"socks"`
 	TaskSocks    *ebpf.MapSpec `ebpf:"task_socks"`
@@ -268,11 +292,13 @@ type geneveMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type geneveVariableSpecs struct {
-	UnusedEvent     *ebpf.VariableSpec `ebpf:"unused_event"`
-	UnusedEventKind *ebpf.VariableSpec `ebpf:"unused_event_kind"`
-	UnusedGuardKind *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
-	UnusedPodFlag   *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
-	UnusedRuleFlag  *ebpf.VariableSpec `ebpf:"unused_rule_flag"`
+	UnusedEvent         *ebpf.VariableSpec `ebpf:"unused_event"`
+	UnusedEventKind     *ebpf.VariableSpec `ebpf:"unused_event_kind"`
+	UnusedFlowDirection *ebpf.VariableSpec `ebpf:"unused_flow_direction"`
+	UnusedGuardKind     *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
+	UnusedPeerFlag      *ebpf.VariableSpec `ebpf:"unused_peer_flag"`
+	UnusedPodFlag       *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
+	UnusedRuleFlag      *ebpf.VariableSpec `ebpf:"unused_rule_flag"`
 }
 
 // geneveObjects contains all objects after they have been loaded into the kernel.
@@ -295,6 +321,7 @@ func (o *geneveObjects) Close() error {
 //
 // It can be passed to loadGeneveObjects or ebpf.CollectionSpec.LoadAndAssign.
 type geneveMaps struct {
+	Clients      *ebpf.Map `ebpf:"clients"`
 	Events       *ebpf.Map `ebpf:"events"`
 	FlowLabels   *ebpf.Map `ebpf:"flow_labels"`
 	Flows        *ebpf.Map `ebpf:"flows"`
@@ -303,10 +330,12 @@ type geneveMaps struct {
 	Heartbeat    *ebpf.Map `ebpf:"heartbeat"`
 	Labels       *ebpf.Map `ebpf:"labels"`
 	Listeners    *ebpf.Map `ebpf:"listeners"`
+	LostEvents   *ebpf.Map `ebpf:"lost_events"`
 	Moves        *ebpf.Map `ebpf:"moves"`
 	OptionBuffer *ebpf.Map `ebpf:"option_buffer"`
 	Peers        *ebpf.Map `ebpf:"peers"`
 	Pods         *ebpf.Map `ebpf:"pods"`
+	Proxied      *ebpf.Map `ebpf:"proxied"`
 	Rules        *ebpf.Map `ebpf:"rules"`
 	Socks        *ebpf.Map `ebpf:"socks"`
 	TaskSocks    *ebpf.Map `ebpf:"task_socks"`
@@ -317,6 +346,7 @@ type geneveMaps struct {
 
 func (m *geneveMaps) Close() error {
 	return _GeneveClose(
+		m.Clients,
 		m.Events,
 		m.FlowLabels,
 		m.Flows,
@@ -325,10 +355,12 @@ func (m *geneveMaps) Close() error {
 		m.Heartbeat,
 		m.Labels,
 		m.Listeners,
+		m.LostEvents,
 		m.Moves,
 		m.OptionBuffer,
 		m.Peers,
 		m.Pods,
+		m.Proxied,
 		m.Rules,
 		m.Socks,
 		m.TaskSocks,
@@ -342,11 +374,13 @@ func (m *geneveMaps) Close() error {
 //
 // It can be passed to loadGeneveObjects or ebpf.CollectionSpec.LoadAndAssign.
 type geneveVariables struct {
-	UnusedEvent     *ebpf.Variable `ebpf:"unused_event"`
-	UnusedEventKind *ebpf.Variable `ebpf:"unused_event_kind"`
-	UnusedGuardKind *ebpf.Variable `ebpf:"unused_guard_kind"`
-	UnusedPodFlag   *ebpf.Variable `ebpf:"unused_pod_flag"`
-	UnusedRuleFlag  *ebpf.Variable `ebpf:"unused_rule_flag"`
+	UnusedEvent         *ebpf.Variable `ebpf:"unused_event"`
+	UnusedEventKind     *ebpf.Variable `ebpf:"unused_event_kind"`
+	UnusedFlowDirection *ebpf.Variable `ebpf:"unused_flow_direction"`
+	UnusedGuardKind     *ebpf.Variable `ebpf:"unused_guard_kind"`
+	UnusedPeerFlag      *ebpf.Variable `ebpf:"unused_peer_flag"`
+	UnusedPodFlag       *ebpf.Variable `ebpf:"unused_pod_flag"`
+	UnusedRuleFlag      *ebpf.Variable `ebpf:"unused_rule_flag"`
 }
 
 // genevePrograms contains all programs after they have been loaded into the kernel.

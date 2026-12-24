@@ -56,6 +56,10 @@ func TestRestart(t *testing.T) {
 	}
 	receiver := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
 	stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), receiver.addr(t))
+	want, err := n.Pods()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 5 {
 		n.load(t)
 	}
@@ -64,12 +68,45 @@ func TestRestart(t *testing.T) {
 	if got := n.Label(p.slot); got != secret {
 		t.Errorf("the label after the restart = %+v, want %+v", got, secret)
 	}
-	pods, err := n.Pods()
-	if want := (Pod{Slot: p.slot, Policy: policyID}); err != nil || len(pods) != 1 || pods[p.id] != want {
-		t.Errorf("Pods() = %+v, %v, want %+v", pods, err, want)
+	if got, err := n.Pods(); err != nil || len(got) != 1 || !maps.Equal(got, want) {
+		t.Errorf("Pods() = %+v, %v, want %+v", got, err, want)
 	}
 	if policies, err := n.Policies(); err != nil || !slices.Equal(policies, []uint32{policyID}) {
 		t.Errorf("Policies() = %v, %v, want %d", policies, err, policyID)
+	}
+}
+
+// The start of the enforcement stays as long as the pins, also if a load replaces
+// other maps.
+func TestEnforcedSince(t *testing.T) {
+	start := time.Now()
+	n := newNode(t)
+	first := n.EnforcedSince()
+	if first.Before(start.Truncate(10*time.Millisecond)) || first.After(time.Now()) {
+		t.Errorf("EnforcedSince() = %v, want a time after %v", first, start)
+	}
+	links, err := os.ReadDir(filepath.Join(n.cfg.PinPath, linkDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range links {
+		if info, err := l.Info(); err != nil || first.Before(info.ModTime()) {
+			t.Errorf("EnforcedSince() = %v, before the attachment of %s: %v, %v", first, l.Name(), info, err)
+		}
+	}
+	for _, size := range []int{n.cfg.MaxPods, 2 * n.cfg.MaxPods} {
+		n.cfg.MaxPods = size
+		n.load(t)
+		if got := n.EnforcedSince(); !got.Equal(first) {
+			t.Errorf("EnforcedSince() after a restart with %d pods = %v, want %v", size, got, first)
+		}
+	}
+	if err := Cleanup(n.cfg.PinPath); err != nil {
+		t.Fatal(err)
+	}
+	n.load(t)
+	if got := n.EnforcedSince(); !got.After(first) {
+		t.Errorf("EnforcedSince() after Cleanup = %v, want a time after %v", got, first)
 	}
 }
 
@@ -127,13 +164,13 @@ func TestMigration(t *testing.T) {
 		}
 		done <- nil
 	}()
-	joins := startWireJoins(t, n)
 	for _, size := range []int{2 * wireSlots, 3 * wireSlots, 32} {
+		joins := startWireJoins(t, n)
 		n.cfg.MaxPods = size
 		n.load(t)
 		t.Logf("%d labels: %d of %d rounds, %d joins of the wire proxy", size, rounds.Load(), len(senders), joins.count.Load())
+		joins.check(t, n)
 	}
-	joins.check(t, n)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +235,7 @@ func (w *wireJoins) run(pin string) error {
 		default:
 			return errors.New("no more changes: the migration is too slow for this test")
 		}
-		for time.Since(start) < time.Duration(step)*time.Microsecond {
+		for time.Since(start) < time.Duration(step)*4*time.Microsecond {
 			// The number of changes is limited, so they must not end before the migration.
 			continue
 		}
@@ -252,43 +289,92 @@ func (w *wireJoins) check(t *testing.T, n *node) {
 	}
 }
 
-// The wire proxy needs one mark for all of its maps.
+// A map of the wire proxy other than the labels has a new layout. The proxy needs
+// one mark for all of its maps. The state of its flows is in four maps, which are
+// valid only together.
 func TestMigrationOfOtherMap(t *testing.T) {
-	n := newNode(t)
-	n.Reset(5)
-	n.Join(5, secret)
-	labels, unmap, err := mapPinnedLabels(filepath.Join(n.cfg.PinPath, coreMapLabels))
+	rule, value := coreFqdnKey{Policy: 9}, coreFqdnRule{ExpiresNs: 3}
+	for _, tt := range []struct {
+		name, layout string // of the pinned map
+		keepsFlows   bool
+	}{
+		{coreMapFqdnRules, coreMapFqdnRules, true},
+		{coreMapProxied, coreMapSocks, false},
+		{coreMapFlowLabels, coreMapFlowLabels, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t)
+			n.Reset(5)
+			n.Join(5, secret)
+			labels, unmap, err := mapPinnedLabels(filepath.Join(n.cfg.PinPath, coreMapLabels))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unmap()
+			spec, err := loadCore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			layout := spec.Maps[tt.layout]
+			layout.MaxEntries /= 2
+			old, err := ebpf.NewMap(layout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = old.Close() }()
+			pin := filepath.Join(n.cfg.PinPath, tt.name)
+			if err := errors.Join(os.Remove(pin), old.Pin(pin)); err != nil {
+				t.Fatal(err)
+			}
+			if tt.keepsFlows {
+				if err := old.Put(rule, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flow, label := coreFlowKey{Netns: 1}, coreFlowLabelKey{Cookie: 1}
+			if err := errors.Join(n.core.Maps[coreMapFlows].Put(flow, coreFlow{Cookie: 1}), n.core.Maps[coreMapFlowLabels].Put(label, coreFlowLabel{})); err != nil {
+				t.Fatal(err)
+			}
+			before := map[string]*ebpf.Map{}
+			for _, name := range flowMaps {
+				before[name] = n.core.Maps[name]
+			}
+			n.load(t)
+			if labels[retiredSlot].all.tiers.Load() == 0 {
+				t.Error("the old labels are not retired")
+			}
+			if got := n.labels[retiredSlot].all.tiers.Load(); got != 0 {
+				t.Errorf("the mark of the new labels = %d, want 0", got)
+			}
+			if got := n.Label(5); got != secret {
+				t.Errorf("the label after the migration = %+v, want %+v", got, secret)
+			}
+			if tt.keepsFlows {
+				var got coreFqdnRule
+				if err := n.core.Maps[tt.name].Lookup(rule, &got); err != nil || got != value {
+					t.Errorf("the entry after the migration = %+v, %v, want %+v", got, err, value)
+				}
+			}
+			for name, m := range before {
+				if got := mapID(t, m) == mapID(t, n.core.Maps[name]); got != tt.keepsFlows {
+					t.Errorf("%s is the same map = %t, want %t", name, got, tt.keepsFlows)
+				}
+			}
+			if err := n.core.Maps[coreMapFlows].Lookup(flow, &coreFlow{}); (err == nil) != tt.keepsFlows {
+				t.Errorf("the flow after the migration: %v", err)
+			}
+		})
+	}
+}
+
+func mapID(t *testing.T, m *ebpf.Map) ebpf.MapID {
+	t.Helper()
+	info, err := m.Info()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unmap()
-	small, err := ebpf.NewMap(&ebpf.MapSpec{
-		Type: ebpf.Hash, KeySize: n.core.Maps[coreMapFlows].KeySize(), ValueSize: n.core.Maps[coreMapFlows].ValueSize(),
-		MaxEntries: 8, Flags: unix.BPF_F_NO_PREALLOC,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = small.Close() }()
-	key, flow := coreFlowKey{Netns: 1, Port: 2}, coreFlow{CgroupId: 3}
-	pin := filepath.Join(n.cfg.PinPath, coreMapFlows)
-	if err := errors.Join(small.Put(key, flow), os.Remove(pin), small.Pin(pin)); err != nil {
-		t.Fatal(err)
-	}
-	n.load(t)
-	if labels[retiredSlot].all.tiers.Load() == 0 {
-		t.Error("the old labels are not retired")
-	}
-	if got := n.labels[retiredSlot].all.tiers.Load(); got != 0 {
-		t.Errorf("the mark of the new labels = %d, want 0", got)
-	}
-	if got := n.Label(5); got != secret {
-		t.Errorf("the label after the migration = %+v, want %+v", got, secret)
-	}
-	var got coreFlow
-	if err := n.core.Maps[coreMapFlows].Lookup(key, &got); err != nil || got != flow {
-		t.Errorf("the flow after the migration = %+v, %v, want %+v", got, err, flow)
-	}
+	id, _ := info.ID()
+	return id
 }
 
 // An agent stops in the middle of a migration, and the next one starts.
@@ -398,7 +484,7 @@ func TestPeerMove(t *testing.T) {
 	n.Join(p.slot, secret)
 	stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), netip.AddrPortFrom(moving.v4, 9))
 	for range 100 {
-		if err := n.SetPeer(moving.v4); err != nil {
+		if err := n.SetPeer(moving.v4, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := n.DeletePod(moving.id); err != nil {
@@ -422,11 +508,10 @@ func TestDeletePod(t *testing.T) {
 		if err := n.SetVolume(id, unix.Mkdev(8, 1), secret); err != nil {
 			t.Fatal(err)
 		}
-		key := coreFlowKey{Netns: id, Protocol: unix.IPPROTO_TCP}
-		if err := n.core.Maps[coreMapFlows].Put(key, coreFlow{CgroupId: id}); err != nil {
+		if err := n.core.Maps[coreMapFlows].Put(coreFlowKey{Netns: id}, coreFlow{CgroupId: id}); err != nil {
 			t.Fatal(err)
 		}
-		if err := n.core.Maps[coreMapFlowLabels].Put(key, coreLabel{}); err != nil {
+		if err := n.core.Maps[coreMapFlowLabels].Put(coreFlowLabelKey{Cookie: id}, coreFlowLabel{CgroupId: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -437,7 +522,7 @@ func TestDeletePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	peers, err := n.Peers()
-	if want := map[netip.Addr]uint32{other.v4: other.slot, other.v6: other.slot}; err != nil || !maps.Equal(peers, want) {
+	if want := map[netip.Addr]Peer{other.v4: {Slot: other.slot}, other.v6: {Slot: other.slot}}; err != nil || !maps.Equal(peers, want) {
 		t.Errorf("Peers() = %v, %v, want %v", peers, err, want)
 	}
 	for name, count := range map[string]int{coreMapPods: 1, coreMapVolumes: 1, coreMapFlows: 1, coreMapFlowLabels: 1} {

@@ -17,11 +17,15 @@ import (
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	cniProgFromPod      = "from_pod"
+	cniProgFromService  = "from_service"
 	cniProgFromTunnel   = "from_tunnel"
 	cniProgTamper       = "tamper"
+	cniProgToService    = "to_service"
+	cniVarEndpoint      = "endpoint"
 	cniVarOptionsSize   = "options_size"
 	cniVarOwnOptions    = "own_options"
 	cniVarRemoteAddress = "remote_address"
+	cniVarService       = "service"
 	cniVarTunnelIndex   = "tunnel_index"
 )
 
@@ -67,9 +71,11 @@ type cniSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type cniProgramSpecs struct {
-	FromPod    *ebpf.ProgramSpec `ebpf:"from_pod"`
-	FromTunnel *ebpf.ProgramSpec `ebpf:"from_tunnel"`
-	Tamper     *ebpf.ProgramSpec `ebpf:"tamper"`
+	FromPod     *ebpf.ProgramSpec `ebpf:"from_pod"`
+	FromService *ebpf.ProgramSpec `ebpf:"from_service"`
+	FromTunnel  *ebpf.ProgramSpec `ebpf:"from_tunnel"`
+	Tamper      *ebpf.ProgramSpec `ebpf:"tamper"`
+	ToService   *ebpf.ProgramSpec `ebpf:"to_service"`
 }
 
 // cniMapSpecs contains maps before they are loaded into the kernel.
@@ -82,9 +88,11 @@ type cniMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type cniVariableSpecs struct {
+	Endpoint      *ebpf.VariableSpec `ebpf:"endpoint"`
 	OptionsSize   *ebpf.VariableSpec `ebpf:"options_size"`
 	OwnOptions    *ebpf.VariableSpec `ebpf:"own_options"`
 	RemoteAddress *ebpf.VariableSpec `ebpf:"remote_address"`
+	Service       *ebpf.VariableSpec `ebpf:"service"`
 	TunnelIndex   *ebpf.VariableSpec `ebpf:"tunnel_index"`
 }
 
@@ -118,9 +126,11 @@ func (m *cniMaps) Close() error {
 //
 // It can be passed to loadCniObjects or ebpf.CollectionSpec.LoadAndAssign.
 type cniVariables struct {
+	Endpoint      *ebpf.Variable `ebpf:"endpoint"`
 	OptionsSize   *ebpf.Variable `ebpf:"options_size"`
 	OwnOptions    *ebpf.Variable `ebpf:"own_options"`
 	RemoteAddress *ebpf.Variable `ebpf:"remote_address"`
+	Service       *ebpf.Variable `ebpf:"service"`
 	TunnelIndex   *ebpf.Variable `ebpf:"tunnel_index"`
 }
 
@@ -128,16 +138,20 @@ type cniVariables struct {
 //
 // It can be passed to loadCniObjects or ebpf.CollectionSpec.LoadAndAssign.
 type cniPrograms struct {
-	FromPod    *ebpf.Program `ebpf:"from_pod"`
-	FromTunnel *ebpf.Program `ebpf:"from_tunnel"`
-	Tamper     *ebpf.Program `ebpf:"tamper"`
+	FromPod     *ebpf.Program `ebpf:"from_pod"`
+	FromService *ebpf.Program `ebpf:"from_service"`
+	FromTunnel  *ebpf.Program `ebpf:"from_tunnel"`
+	Tamper      *ebpf.Program `ebpf:"tamper"`
+	ToService   *ebpf.Program `ebpf:"to_service"`
 }
 
 func (p *cniPrograms) Close() error {
 	return _CniClose(
 		p.FromPod,
+		p.FromService,
 		p.FromTunnel,
 		p.Tamper,
+		p.ToService,
 	)
 }
 

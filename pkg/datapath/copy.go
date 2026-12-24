@@ -5,6 +5,7 @@ package datapath
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -13,17 +14,20 @@ import (
 // labelOffsets are the positions of the labels in the values of a map. The
 // programs raise these labels at any time.
 var labelOffsets = map[string][]uintptr{
-	coreMapLabels:     {unsafe.Offsetof(corePodLabel{}.All), unsafe.Offsetof(corePodLabel{}.Direct)},
-	coreMapTasks:      {unsafe.Offsetof(coreTask{}.Label)},
-	coreMapPeers:      {unsafe.Offsetof(corePeer{}.Label)},
-	coreMapFlowLabels: {0},
-	coreMapTaskSocks:  {unsafe.Offsetof(coreTaskSock{}.Sent), unsafe.Offsetof(coreTaskSock{}.Received)},
-	coreMapFlows:      {unsafe.Offsetof(coreFlow{}.Sender)},
+	coreMapLabels:    {unsafe.Offsetof(corePodLabel{}.All), unsafe.Offsetof(corePodLabel{}.Direct)},
+	coreMapTasks:     {unsafe.Offsetof(coreTask{}.Label)},
+	coreMapPeers:     {unsafe.Offsetof(corePeer{}.Label)},
+	coreMapTaskSocks: {unsafe.Offsetof(coreTaskSock{}.Sent), unsafe.Offsetof(coreTaskSock{}.Received)},
 }
+
+// flowMaps have the state of the flows through the wire proxy. A part of it is in
+// socket storage, which cannot move to a new map. If one of these maps is new, all
+// are new and empty, and the wire proxy ends its connections.
+var flowMaps = []string{coreMapFlows, coreMapFlowLabels, coreMapProxied, coreMapSocks}
 
 // wireMaps are the other maps that the wire proxy opens.
 var wireMaps = []string{
-	coreMapFlows, coreMapFlowLabels, coreMapRules, coreMapFqdnRules, coreMapListeners, coreMapHeartbeat,
+	coreMapFlows, coreMapFlowLabels, coreMapProxied, coreMapRules, coreMapFqdnRules, coreMapListeners, coreMapHeartbeat,
 }
 
 // retiredSlot is the slot of the labels that has the mark LABELS_RETIRED of abi.h.
@@ -36,8 +40,11 @@ type mapCopy struct {
 	old, new *ebpf.Map
 }
 
-// newMapCopy returns nil for the types that keep no taint and cannot be copied.
+// newMapCopy returns nil for the maps that keep no taint of a subject.
 func newMapCopy(name string, old, m *ebpf.Map) (*mapCopy, error) {
+	if slices.Contains(flowMaps, name) {
+		return nil, nil
+	}
 	switch m.Type() {
 	case ebpf.Hash, ebpf.Array, ebpf.LPMTrie:
 	default:
@@ -104,6 +111,11 @@ func (c mapCopy) each(f func(key, from, to []byte) error) error {
 	key, from, to := make([]byte, c.old.KeySize()), make([]byte, c.old.ValueSize()), make([]byte, c.new.ValueSize())
 	entries := c.old.Iterate()
 	for entries.Next(&key, &from) {
+		if exists, err := readAgain(c.old, key, from); err != nil {
+			return err
+		} else if !exists {
+			continue
+		}
 		if err := f(key, from, to); err != nil {
 			return err
 		}

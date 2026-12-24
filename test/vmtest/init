@@ -1,0 +1,19 @@
+#!/bin/sh
+# The first process of the virtual machine. The argument is the regexp of the tests.
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs tmpfs /tmp
+mount -t securityfs securityfs /sys/kernel/security
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mount -t bpf bpf /sys/fs/bpf
+for module in /modules/*; do
+	insmod "$module"
+done
+ip link set lo up
+cd /pkg/datapath || exit
+./datapath.test -test.v -test.timeout=50m "-test.run=$1"
+echo "exit status $?"
+stty -echo # waits until the console has all output
+poweroff -f

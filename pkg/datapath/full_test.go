@@ -33,7 +33,7 @@ func TestFullFlows(t *testing.T) {
 	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{Redirect: true}))
 	p := n.governed(t, "client", 0)
 	w := n.wire(t, p)
-	proxy, resolver := w.listen(t, unix.SOCK_STREAM, loopback4, wirePort), w.listen(t, unix.SOCK_DGRAM, loopback4, wireDNSPort)
+	proxy, resolver := n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort), n.proxy(t, w, unix.SOCK_DGRAM, loopback4, wireDNSPort)
 	fill(t, n.core.Maps[coreMapFlows], func(i uint32) coreFlowKey { return coreFlowKey{Netns: uint64(i) + 1<<32} })
 	full := func(to netip.AddrPort) func(Event) bool {
 		return func(e Event) bool { return e.Kind == EventMapFull && e.Blocked && e.Remote == to }
@@ -46,16 +46,32 @@ func TestFullFlows(t *testing.T) {
 	resolver.mustNotReceive(t, "query without space for its flow")
 	n.event(t, full(query))
 
-	// The proxy finds no entry for the connection, and resets it.
 	web := netip.MustParseAddrPort("10.0.9.9:80")
-	if err := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).connect(web); err != nil {
-		t.Fatal(err)
-	}
-	_, from := proxy.accept(t)
-	if f, err := n.flow(t, w, from.Port(), unix.AF_INET, unix.IPPROTO_TCP); !errors.Is(err, ebpf.ErrKeyNotExist) {
-		t.Errorf("the flow = %+v, %v, want no entry", f, err)
-	}
+	p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).mustNotConnect(t, web, "without space for the flow")
+	proxy.mustNotAccept(t, "without space for the flow")
 	n.event(t, full(web))
+}
+
+// Data from the wire proxy that has no known label must not reach the application.
+func TestFullFlowsInbound(t *testing.T) {
+	n, p, _, _ := taskNode(t)
+	w := n.wire(t, p)
+	listener := p.listen(t, unix.SOCK_STREAM, p.v4, 0)
+	fill(t, n.core.Maps[coreMapFlows], func(i uint32) coreFlowKey { return coreFlowKey{Netns: uint64(i) + 1<<32} })
+	send := func() {
+		t.Helper()
+		if err := n.dial(t, w, p, listener.addr(t), secret).send("secret"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send()
+	conn, _ := listener.accept(t)
+	conn.mustNotReceive(t, "data without a flow")
+
+	// The data ends the handshake, and the kernel has no socket for it before that.
+	listener.set(t, unix.IPPROTO_TCP, unix.TCP_DEFER_ACCEPT, 5)
+	send()
+	listener.mustNotAccept(t, "data without a flow")
 }
 
 func TestFullTaskSocks(t *testing.T) {
@@ -66,6 +82,24 @@ func TestFullTaskSocks(t *testing.T) {
 		t.Errorf("connect() = %v, want EPERM", err)
 	}
 	n.event(t, func(e Event) bool { return e.Kind == EventMapFull && e.Remote == to })
+}
+
+// Without space for the label of an accepted socket, the pod gets it.
+func TestFullTaskSocksOnAccept(t *testing.T) {
+	n, p, _, _ := taskNode(t)
+	listener := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+	listener.set(t, unix.IPPROTO_TCP, unix.TCP_DEFER_ACCEPT, 5)
+	listener.bind(t, netip.AddrPortFrom(p.v4, 0))
+	listener.listen(t, 128)
+	upstream := n.dial(t, n.wire(t, p), p, listener.addr(t), secret)
+	fill(t, n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 })
+	if err := upstream.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	listener.accept(t)
+	if got := n.Label(p.slot); got != secret {
+		t.Errorf("the label of the pod = %+v, want %+v", got, secret)
+	}
 }
 
 // Without space for the label of a process, the pod gets it.
@@ -79,5 +113,42 @@ func TestFullTasks(t *testing.T) {
 	client.mustReceive(t, "secret")
 	if got := n.Label(p.slot); got != secret {
 		t.Errorf("the label of the pod = %+v, want %+v", got, secret)
+	}
+}
+
+func TestFullEvents(t *testing.T) {
+	n := newNode(t)
+	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{}))
+	p := n.governed(t, "client", 0)
+	n.Join(p.slot, secret)
+	run := n.runner(t, p, coreProgEgress)
+	const packets = 1 << 14 // with an event for each, because the ports differ
+	func() {
+		n.mu.Lock() // stops the reader
+		defer n.mu.Unlock()
+		for port := range uint16(packets) {
+			if got := run(packet(p.v4, netip.MustParseAddr("10.0.0.1"), unix.IPPROTO_TCP, tcp(1, port, "")), 1).N; got != drop {
+				t.Fatalf("egress for port %d = %d, want %d", port, got, drop)
+			}
+		}
+	}()
+	lost, err := n.LostEvents()
+	if err != nil || lost == 0 {
+		t.Fatalf("LostEvents() = %d, %v, want more than 0", lost, err)
+	}
+	eventually(t, "each event is read or counted", func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		read := uint64(0)
+		for _, e := range n.received {
+			if e.Kind == EventViolation {
+				read++
+			}
+		}
+		return read+lost == packets
+	})
+	n.load(t)
+	if got, err := n.LostEvents(); err != nil || got != lost {
+		t.Errorf("LostEvents() after a restart = %d, %v, want %d", got, err, lost)
 	}
 }

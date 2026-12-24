@@ -18,20 +18,24 @@ import (
 
 var errNoTcx = errors.New("the kernel does not support tcx")
 
-// isGeneveActive reports whether both programs are on a device that exists.
-func isGeneveActive(links map[string]*link.Info) bool {
-	for _, name := range []string{geneveProgGeneveIngress, geneveProgGeneveEgress} {
-		i := links[name]
-		if i == nil || i.TCX() == nil || i.TCX().Ifindex == 0 {
-			return false
-		}
+// geneveDevice returns the index of the device of a link, or 0 if the device does
+// not exist.
+func geneveDevice(i *link.Info) int {
+	if i.TCX() == nil {
+		return 0
 	}
-	return true
+	return int(i.TCX().Ifindex)
 }
 
-// AttachGeneve adds the label option to the traffic of a Geneve device. All
-// nodes need it, because the programs drop packets of governed pods that have no
-// valid option. Call SetGeneveKey before.
+func toUint32(b bool) uint32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// AttachGeneve adds the label option to the traffic of a Geneve device, and reads
+// it. SetPeer tells which other nodes do the same. Call SetGeneveKeys before.
 func (d *Datapath) AttachGeneve(ifindex int) error {
 	if d.geneve == nil {
 		return errNoTcx
@@ -43,56 +47,59 @@ func (d *Datapath) AttachGeneve(ifindex int) error {
 	if g, ok := device.(*netlink.Geneve); !ok || !g.FlowBased {
 		return fmt.Errorf("the device %s is not a Geneve device with external metadata", device.Attrs().Name)
 	}
-	if err := transact(d.pinPath, func(t *transaction) error { return d.applyGeneve(t, ifindex) }); err != nil {
+	if err := transact(d.pinPath, func(t *transaction) error {
+		return errors.Join(d.applyGeneve(t, geneveProgGeneveIngress, ifindex), d.applyGeneve(t, geneveProgGeneveEgress, ifindex))
+	}); err != nil {
 		return fmt.Errorf("device %s: %w", device.Attrs().Name, err)
 	}
-	return d.setGeneveActive(1)
+	return errors.Join(d.setGeneve(coreVarGeneveReads, true), d.setGeneve(coreVarGeneveSends, true))
 }
 
-func (d *Datapath) applyGeneve(t *transaction, ifindex int) error {
-	for name, at := range map[string]ebpf.AttachType{
-		geneveProgGeneveIngress: ebpf.AttachTCXIngress,
-		geneveProgGeneveEgress:  ebpf.AttachTCXEgress,
-	} {
-		p := d.geneve.Programs[name]
-		err := t.apply(attachment{
-			name: name, program: p,
-			attach: func() (link.Link, error) {
-				return link.AttachTCX(link.TCXOptions{Interface: ifindex, Program: p, Attach: at, Anchor: link.Head()})
-			},
-			inPlace: func(i *link.Info) bool { return i.TCX() != nil && int(i.TCX().Ifindex) == ifindex },
-		})
-		if err != nil {
-			return err
-		}
+func (d *Datapath) applyGeneve(t *transaction, name string, ifindex int) error {
+	p, at := d.geneve.Programs[name], ebpf.AttachTCXIngress
+	if name == geneveProgGeneveEgress {
+		at = ebpf.AttachTCXEgress
 	}
-	return nil
+	return t.apply(attachment{
+		name: name, program: p,
+		attach: func() (link.Link, error) {
+			return link.AttachTCX(link.TCXOptions{Interface: ifindex, Program: p, Attach: at, Anchor: link.Head()})
+		},
+		inPlace: func(i *link.Info) bool { return geneveDevice(i) == ifindex },
+	})
 }
 
-// DetachGeneve removes the programs from the Geneve device. Direct traffic
-// between governed pods then needs the bottom label.
+// DetachGeneve stops the program that adds the label option. Direct traffic to
+// governed pods then needs the bottom label. The program that reads the option
+// stays, because other nodes can continue to send labels for some time.
 func (d *Datapath) DetachGeneve() error {
-	if err := d.setGeneveActive(0); err != nil {
+	if err := d.setGeneve(coreVarGeneveSends, false); err != nil {
 		return err
 	}
-	for _, name := range []string{geneveProgGeneveIngress, geneveProgGeneveEgress} {
-		if err := os.Remove(filepath.Join(d.pinPath, linkDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("detaching %s: %w", name, err)
-		}
+	err := os.Remove(filepath.Join(d.pinPath, linkDir, geneveProgGeneveEgress))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("detaching from the Geneve device: %w", err)
 	}
 	return nil
 }
 
-func (d *Datapath) setGeneveActive(active uint32) error {
-	if err := d.core.Variables[coreVarGeneveActive].Set(active); err != nil {
-		return fmt.Errorf("setting the Geneve state: %w", err)
+func (d *Datapath) setGeneve(variable string, on bool) error {
+	if err := d.core.Variables[variable].Set(toUint32(on)); err != nil {
+		return fmt.Errorf("setting %s: %w", variable, err)
 	}
 	return nil
 }
 
-// SetGeneveKey adds the key of an epoch. The kernel keeps the keys of two
-// consecutive epochs, so an older key than those has no effect.
-func (d *Datapath) SetGeneveKey(epoch uint32, key [16]byte, notAfter time.Time) error {
+// GeneveKey authenticates the label option in one epoch.
+type GeneveKey struct {
+	Epoch    uint32
+	Key      [16]byte
+	NotAfter time.Time
+}
+
+// SetGeneveKeys replaces all keys. The kernel has space for one key with an even
+// epoch and one key with an odd epoch.
+func (d *Datapath) SetGeneveKeys(keys []GeneveKey) error {
 	if d.geneve == nil {
 		return errNoTcx
 	}
@@ -100,25 +107,32 @@ func (d *Datapath) SetGeneveKey(epoch uint32, key [16]byte, notAfter time.Time) 
 	if err != nil {
 		return err
 	}
-	end := now + time.Until(notAfter)
-	if end <= now {
-		return fmt.Errorf("the Geneve key %d ended at %s", epoch, notAfter)
+	values := map[uint32]geneveGeneveKey{}
+	for _, k := range keys {
+		index := k.Epoch & 1
+		if other, ok := values[index]; ok {
+			return fmt.Errorf("the Geneve keys %d and %d need the same space", other.Epoch, k.Epoch)
+		}
+		values[index] = geneveGeneveKey{
+			Key:        [2]uint64{binary.LittleEndian.Uint64(k.Key[:]), binary.LittleEndian.Uint64(k.Key[8:])},
+			NotAfterNs: uint64(max(0, now+time.Until(k.NotAfter))), Epoch: k.Epoch,
+		}
 	}
+	// Until the new key is there, the old one signs.
 	m := d.geneve.Maps[geneveMapGeneveKeys]
-	var old geneveGeneveKey
-	err = m.Lookup(epoch&1, &old)
-	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-		return fmt.Errorf("reading the Geneve keys: %w", err)
+	for index, v := range values {
+		if err := d.put(m, index, v); err != nil {
+			return fmt.Errorf("writing the Geneve key %d: %w", v.Epoch, err)
+		}
 	}
-	if err == nil && int32(old.Epoch-epoch) > 0 {
-		return nil
-	}
-	value := geneveGeneveKey{
-		Key:        [2]uint64{binary.LittleEndian.Uint64(key[:]), binary.LittleEndian.Uint64(key[8:])},
-		NotAfterNs: uint64(end), Epoch: epoch,
-	}
-	if err := m.Put(epoch&1, value); err != nil {
-		return fmt.Errorf("writing the Geneve key %d: %w", epoch, err)
+	for index := range uint32(2) {
+		if _, ok := values[index]; ok {
+			continue
+		}
+		d.settled = false
+		if err := deleteKeys(m, []uint32{index}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

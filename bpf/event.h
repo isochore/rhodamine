@@ -12,6 +12,8 @@ const enum event_kind *unused_event_kind __attribute__((unused));
 const enum guard_kind *unused_guard_kind __attribute__((unused));
 const enum rule_flag *unused_rule_flag __attribute__((unused));
 const enum pod_flag *unused_pod_flag __attribute__((unused));
+const enum peer_flag *unused_peer_flag __attribute__((unused));
+const enum flow_direction *unused_flow_direction __attribute__((unused));
 
 /* The remote end of a flow. */
 struct remote {
@@ -52,14 +54,19 @@ static __always_inline bool is_throttled(const struct report *r, __u64 now)
 
 static __noinline void emit(const struct report *r)
 {
-	__u64 now = bpf_ktime_get_boot_ns();
+	__u64 now = bpf_ktime_get_boot_ns(), *lost;
 	struct event *e;
+	__u32 zero = 0;
 
 	if (r->kind != EVENT_LABEL_CHANGE && r->kind != EVENT_FAIL_OPEN && is_throttled(r, now))
 		return;
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-	if (!e)
+	if (!e) {
+		lost = bpf_map_lookup_elem(&lost_events, &zero);
+		if (lost)
+			__sync_fetch_and_add(lost, 1);
 		return;
+	}
 	*e = (struct event){
 		.time_ns = now,
 		.cgroup_id = r->cgroup_id,

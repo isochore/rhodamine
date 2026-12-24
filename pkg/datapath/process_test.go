@@ -39,7 +39,10 @@ type Call struct {
 	Data                   []byte
 	Path                   string
 	Program, Interface     uint32
+	Priority               uint32 // of the packet
 	Value                  int
+	Timeout                time.Duration
+	Flow                   coreFlow
 }
 
 // Result is the outcome of a Call.
@@ -47,6 +50,7 @@ type Result struct {
 	N     int
 	Data  []byte
 	Addr  netip.AddrPort
+	Flow  coreFlow
 	Errno unix.Errno
 	Error string
 }
@@ -67,10 +71,29 @@ type Remote struct{}
 
 // Do runs one system call.
 func (Remote) Do(c Call, r *Result) error {
-	if err := execute(c, r); err != nil && !errors.As(err, &r.Errno) {
-		r.Error = err.Error()
+	err := unix.EINTR
+	for err == unix.EINTR { // from a signal of the Go runtime
+		r.Errno, r.Error = 0, ""
+		if failed := executeFor(c, r); failed != nil && !errors.As(failed, &r.Errno) {
+			r.Error = failed.Error()
+		}
+		err = r.Errno
 	}
 	return nil
+}
+
+// executeFor limits the time of the call if it has a timeout.
+func executeFor(c Call, r *Result) error {
+	if c.Timeout == 0 {
+		return execute(c, r)
+	}
+	for _, option := range []int{unix.SO_RCVTIMEO, unix.SO_SNDTIMEO} {
+		if err := setTimeout(c.FD, option, c.Timeout); err != nil {
+			return err
+		}
+		defer func() { _ = setTimeout(c.FD, option, ioTimeout) }()
+	}
+	return execute(c, r)
 }
 
 func execute(c Call, r *Result) (err error) {
@@ -85,7 +108,7 @@ func execute(c Call, r *Result) (err error) {
 	case "bind":
 		return unix.Bind(c.FD, sockaddr(c.Family, c.Addr))
 	case "listen":
-		return unix.Listen(c.FD, 128)
+		return unix.Listen(c.FD, c.Value)
 	case "accept":
 		var from unix.Sockaddr
 		if r.N, from, err = unix.Accept(c.FD); err == nil {
@@ -102,14 +125,27 @@ func execute(c Call, r *Result) (err error) {
 		return err
 	case "recvmsg", "read", "splice":
 		return receive(c, r)
-	case "silence":
-		if err := setTimeout(c.FD, unix.SO_RCVTIMEO, silence); err != nil {
-			return err
-		}
-		c.Op = "recvmsg"
-		return errors.Join(receive(c, r), setTimeout(c.FD, unix.SO_RCVTIMEO, ioTimeout))
 	case "close":
 		return unix.Close(c.FD)
+	case "abort":
+		if err := unix.SetsockoptLinger(c.FD, unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1}); err != nil {
+			return err
+		}
+		return unix.Close(c.FD)
+	case "cookie":
+		cookie, err := unix.GetsockoptUint64(c.FD, unix.SOL_SOCKET, unix.SO_COOKIE)
+		r.N = int(cookie)
+		return err
+	case "sequence": // of the next byte in the queue Value
+		if err := unix.SetsockoptInt(c.FD, unix.IPPROTO_TCP, unix.TCP_REPAIR, 1); err != nil {
+			return err
+		}
+		if err := unix.SetsockoptInt(c.FD, unix.IPPROTO_TCP, unix.TCP_REPAIR_QUEUE, c.Value); err != nil {
+			return err
+		}
+		r.N, err = unix.GetsockoptInt(c.FD, unix.IPPROTO_TCP, unix.TCP_QUEUE_SEQ)
+		const offWithoutProbe = -1
+		return errors.Join(err, unix.SetsockoptInt(c.FD, unix.IPPROTO_TCP, unix.TCP_REPAIR, offWithoutProbe))
 	case "getpeername":
 		peer, err := unix.Getpeername(c.FD)
 		if err == nil {
@@ -134,6 +170,16 @@ func execute(c Call, r *Result) (err error) {
 		}
 		defer func() { _ = m.Close() }()
 		return m.Put(newAddr(c.Addr.Addr()), uint32(c.FD))
+	case "mark", "flow":
+		m, err := ebpf.LoadPinnedMap(c.Path, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = m.Close() }()
+		if c.Op == "flow" {
+			return m.Lookup(uint32(c.FD), &r.Flow)
+		}
+		return m.Put(uint32(c.FD), c.Flow)
 	case "inherit": // the socket FD of the process Value
 		other, err := unix.PidfdOpen(c.Value, 0)
 		if err != nil {
@@ -152,6 +198,8 @@ func execute(c Call, r *Result) (err error) {
 		go func() { _ = cmd.Wait() }()
 	case "run":
 		return runProgram(c, r)
+	case "node_client":
+		return runNodeClient(c, r)
 	default:
 		return fmt.Errorf("unknown operation %q", c.Op)
 	}
@@ -164,7 +212,7 @@ func setTimeout(fd, option int, d time.Duration) error {
 }
 
 func receive(c Call, r *Result) (err error) {
-	buf := make([]byte, 2048)
+	buf := make([]byte, 8192)
 	switch c.Op {
 	case "recvmsg":
 		var from unix.Sockaddr
@@ -205,9 +253,30 @@ func runProgram(c Call, r *Result) error {
 	}
 	defer func() { _ = p.Close() }()
 	context := make([]byte, 192) // struct __sk_buff
+	binary.NativeEndian.PutUint32(context[32:], c.Priority)
 	binary.NativeEndian.PutUint32(context[40:], c.Interface)
 	verdict, err := p.Run(&ebpf.RunOptions{Data: c.Data, Context: context, Repeat: uint32(c.Value)})
 	r.N = int(verdict)
+	return err
+}
+
+// runNodeClient has only the capability of the wire proxy.
+func runNodeClient(c Call, r *Result) error {
+	runtime.LockOSThread() // The thread ends with this goroutine.
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData
+	sets[0].Effective = 1 << unix.CAP_SYS_ADMIN
+	sets[0].Permitted = sets[0].Effective
+	if err := unix.Capset(&header, &sets[0]); err != nil {
+		return err
+	}
+	p, err := ebpf.LoadPinnedProgram(c.Path, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = p.Close() }()
+	found, err := p.Run(&ebpf.RunOptions{Data: c.Data})
+	r.N = int(found)
 	return err
 }
 
@@ -385,11 +454,31 @@ func (p *process) socket(t testing.TB, family, typ, protocol int) *sock {
 func (p *process) listen(t testing.TB, typ int, addr netip.Addr, port uint16) *sock {
 	t.Helper()
 	s := p.socket(t, familyOf(addr), typ, 0)
-	p.must(t, Call{Op: "bind", FD: s.fd, Family: s.family, Addr: netip.AddrPortFrom(addr, port)})
+	s.bind(t, netip.AddrPortFrom(addr, port))
 	if typ == unix.SOCK_STREAM {
-		p.must(t, Call{Op: "listen", FD: s.fd})
+		s.listen(t, 128)
 	}
 	return s
+}
+
+func (s *sock) bind(t testing.TB, addr netip.AddrPort) {
+	t.Helper()
+	s.p.must(t, Call{Op: "bind", FD: s.fd, Family: s.family, Addr: addr})
+}
+
+func (s *sock) listen(t testing.TB, backlog int) {
+	t.Helper()
+	s.p.must(t, Call{Op: "listen", FD: s.fd, Value: backlog})
+}
+
+func (s *sock) set(t testing.TB, level, option, value int) {
+	t.Helper()
+	s.p.must(t, Call{Op: "setsockopt", FD: s.fd, Family: level, Type: option, Value: value})
+}
+
+func (s *sock) cookie(t testing.TB) uint64 {
+	t.Helper()
+	return uint64(s.p.must(t, Call{Op: "cookie", FD: s.fd}).N)
 }
 
 func (s *sock) connect(to netip.AddrPort) error {
@@ -421,9 +510,27 @@ func (s *sock) mustReceive(t testing.TB, want string) netip.AddrPort {
 // mustNotReceive checks that no data arrives.
 func (s *sock) mustNotReceive(t testing.TB, when string) {
 	t.Helper()
-	r := s.p.do(Call{Op: "silence", FD: s.fd})
+	r := s.p.do(Call{Op: "recvmsg", FD: s.fd, Timeout: silence})
 	if err := r.err(); !errors.Is(err, unix.EAGAIN) {
 		t.Errorf("%s: %s received %q, %v, want EAGAIN", when, s.p.name, r.Data, err)
+	}
+}
+
+// mustNotAccept checks that no connection arrives.
+func (s *sock) mustNotAccept(t testing.TB, when string) {
+	t.Helper()
+	r := s.p.do(Call{Op: "accept", FD: s.fd, Timeout: silence})
+	if err := r.err(); !errors.Is(err, unix.EAGAIN) {
+		t.Errorf("%s: %s accepted a connection from %s, %v, want EAGAIN", when, s.p.name, r.Addr, err)
+	}
+}
+
+// mustNotConnect checks that no answer arrives.
+func (s *sock) mustNotConnect(t testing.TB, to netip.AddrPort, when string) {
+	t.Helper()
+	r := s.p.do(Call{Op: "connect", FD: s.fd, Family: s.family, Addr: to, Timeout: silence})
+	if err := r.err(); !errors.Is(err, unix.EINPROGRESS) {
+		t.Errorf("%s: %s: connect(%s) = %v, want EINPROGRESS", when, s.p.name, to, err)
 	}
 }
 
@@ -441,6 +548,12 @@ func (s *sock) addr(t testing.TB) netip.AddrPort {
 func (s *sock) peer(t testing.TB) netip.AddrPort {
 	t.Helper()
 	return s.p.must(t, Call{Op: "getpeername", FD: s.fd}).Addr
+}
+
+// abort resets the connection.
+func (s *sock) abort(t testing.TB) {
+	t.Helper()
+	s.p.must(t, Call{Op: "abort", FD: s.fd})
 }
 
 func (s *sock) close(t testing.TB) {

@@ -46,21 +46,42 @@ type coreFlow struct {
 	_        structs.HostLayout
 	Daddr    coreAddr
 	Dport    uint16
-	Pad      uint16
+	Accepted uint8
+	Pad      uint8
 	Policy   uint32
 	CgroupId uint64
+	Cookie   uint64
 	Rules    [4]uint32
-	Sender   coreLabel
 }
+
+type coreFlowDirection uint32
+
+const (
+	coreFlowDirectionFLOW_FROM_PROCESS coreFlowDirection = 0
+	coreFlowDirectionFLOW_TO_PROCESS   coreFlowDirection = 1
+)
 
 type coreFlowKey struct {
 	_        structs.HostLayout
 	Netns    uint64
-	Port     uint16
-	Family   uint16
+	Saddr    coreAddr
+	Sport    uint16
+	Dport    uint16
 	Protocol uint8
-	Inbound  uint8
-	Pad      [2]uint8
+	Pad      [3]uint8
+}
+
+type coreFlowLabel struct {
+	_        structs.HostLayout
+	Label    coreLabel
+	CgroupId uint64
+}
+
+type coreFlowLabelKey struct {
+	_         structs.HostLayout
+	Cookie    uint64
+	Direction uint32
+	Pad       uint32
 }
 
 type coreFqdnKey struct {
@@ -98,18 +119,26 @@ type coreLabel struct {
 }
 
 type corePeer struct {
-	_     structs.HostLayout
-	Label coreLabel
-	Slot  uint32
-	Known uint32
+	_      structs.HostLayout
+	Label  coreLabel
+	Slot   uint32
+	Flags  uint32
+	SeenNs uint64
 }
 
+type corePeerFlag uint32
+
+const (
+	corePeerFlagPEER_GENEVE  corePeerFlag = 1
+	corePeerFlagPEER_SERVICE corePeerFlag = 2
+)
+
 type corePod struct {
-	_      structs.HostLayout
-	Slot   uint32
-	Policy uint32
-	Flags  uint32
-	Pad    uint32
+	_         structs.HostLayout
+	Slot      uint32
+	Policy    uint32
+	Flags     uint32
+	NodeNetns uint32
 }
 
 type corePodFlag uint32
@@ -118,6 +147,7 @@ const (
 	corePodFlagPOD_TASK_SCOPE  corePodFlag = 1
 	corePodFlagPOD_LEASE_SCOPE corePodFlag = 2
 	corePodFlagPOD_TASK_JOIN   corePodFlag = 4
+	corePodFlagPOD_PENDING     corePodFlag = 8
 )
 
 type corePodLabel struct {
@@ -158,14 +188,14 @@ type coreRuleKey struct {
 }
 
 type coreSockState struct {
-	_            structs.HostLayout
-	Flow         coreFlow
-	Fqdn         [2]coreRule
-	Policy       uint32
-	Moves        uint32
-	RecordedPort uint16
-	Redirected   uint8
-	Pad          [5]uint8
+	_          structs.HostLayout
+	Flow       coreFlow
+	Fqdn       [2]coreRule
+	Policy     uint32
+	Moves      uint32
+	Key        coreFlowKey
+	Redirected uint8
+	Pad        [7]uint8
 }
 
 type coreTask struct {
@@ -175,11 +205,12 @@ type coreTask struct {
 }
 
 type coreTaskSock struct {
-	_        structs.HostLayout
-	Sent     coreLabel
-	Received coreLabel
-	Reader   uint32
-	Shared   uint32
+	_         structs.HostLayout
+	Sent      coreLabel
+	Received  coreLabel
+	Reader    uint32
+	Shared    uint32
+	Initiator uint64
 }
 
 type coreThrottleKey struct {
@@ -203,56 +234,67 @@ type coreVolumeKey struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	coreMapEvents            = "events"
-	coreMapFlowLabels        = "flow_labels"
-	coreMapFlows             = "flows"
-	coreMapFqdnRules         = "fqdn_rules"
-	coreMapHeartbeat         = "heartbeat"
-	coreMapLabels            = "labels"
-	coreMapListeners         = "listeners"
-	coreMapMoves             = "moves"
-	coreMapPeers             = "peers"
-	coreMapPods              = "pods"
-	coreMapRules             = "rules"
-	coreMapSocks             = "socks"
-	coreMapTaskSocks         = "task_socks"
-	coreMapTasks             = "tasks"
-	coreMapThrottle          = "throttle"
-	coreMapVolumes           = "volumes"
-	coreProgConnect4         = "connect4"
-	coreProgConnect6         = "connect6"
-	coreProgEgress           = "egress"
-	coreProgFileOpen         = "file_open"
-	coreProgGetpeername4     = "getpeername4"
-	coreProgGetpeername6     = "getpeername6"
-	coreProgIngress          = "ingress"
-	coreProgMoveCompartments = "move_compartments"
-	coreProgProcessExit      = "process_exit"
-	coreProgProcessFork      = "process_fork"
-	coreProgRecvmsg4         = "recvmsg4"
-	coreProgRecvmsg6         = "recvmsg6"
-	coreProgSendmsg4         = "sendmsg4"
-	coreProgSendmsg6         = "sendmsg6"
-	coreProgSockOps          = "sock_ops"
-	coreProgSockRelease      = "sock_release"
-	coreProgSocketCreate     = "socket_create"
-	coreProgSocketGetsockopt = "socket_getsockopt"
-	coreProgSocketRecvmsg    = "socket_recvmsg"
-	coreProgSocketSendmsg    = "socket_sendmsg"
-	coreProgSocketSpliceRead = "socket_splice_read"
-	coreProgSteerAll         = "steer_all"
-	coreProgSteerPeers       = "steer_peers"
-	coreVarBlockUnregistered = "block_unregistered"
-	coreVarGeneveActive      = "geneve_active"
-	coreVarHostNetns         = "host_netns"
-	coreVarKubepodsId        = "kubepods_id"
-	coreVarKubepodsLevel     = "kubepods_level"
-	coreVarMovedBits         = "moved_bits"
-	coreVarUnusedEvent       = "unused_event"
-	coreVarUnusedEventKind   = "unused_event_kind"
-	coreVarUnusedGuardKind   = "unused_guard_kind"
-	coreVarUnusedPodFlag     = "unused_pod_flag"
-	coreVarUnusedRuleFlag    = "unused_rule_flag"
+	coreMapClients             = "clients"
+	coreMapEvents              = "events"
+	coreMapFlowLabels          = "flow_labels"
+	coreMapFlows               = "flows"
+	coreMapFqdnRules           = "fqdn_rules"
+	coreMapHeartbeat           = "heartbeat"
+	coreMapLabels              = "labels"
+	coreMapListeners           = "listeners"
+	coreMapLostEvents          = "lost_events"
+	coreMapMoves               = "moves"
+	coreMapPeers               = "peers"
+	coreMapPods                = "pods"
+	coreMapProxied             = "proxied"
+	coreMapRules               = "rules"
+	coreMapSocks               = "socks"
+	coreMapTaskSocks           = "task_socks"
+	coreMapTasks               = "tasks"
+	coreMapThrottle            = "throttle"
+	coreMapVolumes             = "volumes"
+	coreProgChangePeer         = "change_peer"
+	coreProgConnect4           = "connect4"
+	coreProgConnect6           = "connect6"
+	coreProgEgress             = "egress"
+	coreProgFileOpen           = "file_open"
+	coreProgGetpeername4       = "getpeername4"
+	coreProgGetpeername6       = "getpeername6"
+	coreProgIngress            = "ingress"
+	coreProgMoveCompartments   = "move_compartments"
+	coreProgNodeClient         = "node_client"
+	coreProgProcessExit        = "process_exit"
+	coreProgProcessFork        = "process_fork"
+	coreProgRecvmsg4           = "recvmsg4"
+	coreProgRecvmsg6           = "recvmsg6"
+	coreProgSendmsg4           = "sendmsg4"
+	coreProgSendmsg6           = "sendmsg6"
+	coreProgSockOps            = "sock_ops"
+	coreProgSockRelease        = "sock_release"
+	coreProgSocketCreate       = "socket_create"
+	coreProgSocketDestruct     = "socket_destruct"
+	coreProgSocketGetsockopt   = "socket_getsockopt"
+	coreProgSocketRecvmsg      = "socket_recvmsg"
+	coreProgSocketSendmsg      = "socket_sendmsg"
+	coreProgSocketSpliceRead   = "socket_splice_read"
+	coreProgSteerAll           = "steer_all"
+	coreProgSteerPeers         = "steer_peers"
+	coreVarBlockUnregistered   = "block_unregistered"
+	coreVarChangedFlags        = "changed_flags"
+	coreVarChangedPeer         = "changed_peer"
+	coreVarGeneveReads         = "geneve_reads"
+	coreVarGeneveSends         = "geneve_sends"
+	coreVarHostNetns           = "host_netns"
+	coreVarKubepodsId          = "kubepods_id"
+	coreVarKubepodsLevel       = "kubepods_level"
+	coreVarMovedBits           = "moved_bits"
+	coreVarUnusedEvent         = "unused_event"
+	coreVarUnusedEventKind     = "unused_event_kind"
+	coreVarUnusedFlowDirection = "unused_flow_direction"
+	coreVarUnusedGuardKind     = "unused_guard_kind"
+	coreVarUnusedPeerFlag      = "unused_peer_flag"
+	coreVarUnusedPodFlag       = "unused_pod_flag"
+	coreVarUnusedRuleFlag      = "unused_rule_flag"
 )
 
 // loadCore returns the embedded CollectionSpec for core.
@@ -297,6 +339,7 @@ type coreSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type coreProgramSpecs struct {
+	ChangePeer       *ebpf.ProgramSpec `ebpf:"change_peer"`
 	Connect4         *ebpf.ProgramSpec `ebpf:"connect4"`
 	Connect6         *ebpf.ProgramSpec `ebpf:"connect6"`
 	Egress           *ebpf.ProgramSpec `ebpf:"egress"`
@@ -305,6 +348,7 @@ type coreProgramSpecs struct {
 	Getpeername6     *ebpf.ProgramSpec `ebpf:"getpeername6"`
 	Ingress          *ebpf.ProgramSpec `ebpf:"ingress"`
 	MoveCompartments *ebpf.ProgramSpec `ebpf:"move_compartments"`
+	NodeClient       *ebpf.ProgramSpec `ebpf:"node_client"`
 	ProcessExit      *ebpf.ProgramSpec `ebpf:"process_exit"`
 	ProcessFork      *ebpf.ProgramSpec `ebpf:"process_fork"`
 	Recvmsg4         *ebpf.ProgramSpec `ebpf:"recvmsg4"`
@@ -314,6 +358,7 @@ type coreProgramSpecs struct {
 	SockOps          *ebpf.ProgramSpec `ebpf:"sock_ops"`
 	SockRelease      *ebpf.ProgramSpec `ebpf:"sock_release"`
 	SocketCreate     *ebpf.ProgramSpec `ebpf:"socket_create"`
+	SocketDestruct   *ebpf.ProgramSpec `ebpf:"socket_destruct"`
 	SocketGetsockopt *ebpf.ProgramSpec `ebpf:"socket_getsockopt"`
 	SocketRecvmsg    *ebpf.ProgramSpec `ebpf:"socket_recvmsg"`
 	SocketSendmsg    *ebpf.ProgramSpec `ebpf:"socket_sendmsg"`
@@ -326,6 +371,7 @@ type coreProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type coreMapSpecs struct {
+	Clients    *ebpf.MapSpec `ebpf:"clients"`
 	Events     *ebpf.MapSpec `ebpf:"events"`
 	FlowLabels *ebpf.MapSpec `ebpf:"flow_labels"`
 	Flows      *ebpf.MapSpec `ebpf:"flows"`
@@ -333,9 +379,11 @@ type coreMapSpecs struct {
 	Heartbeat  *ebpf.MapSpec `ebpf:"heartbeat"`
 	Labels     *ebpf.MapSpec `ebpf:"labels"`
 	Listeners  *ebpf.MapSpec `ebpf:"listeners"`
+	LostEvents *ebpf.MapSpec `ebpf:"lost_events"`
 	Moves      *ebpf.MapSpec `ebpf:"moves"`
 	Peers      *ebpf.MapSpec `ebpf:"peers"`
 	Pods       *ebpf.MapSpec `ebpf:"pods"`
+	Proxied    *ebpf.MapSpec `ebpf:"proxied"`
 	Rules      *ebpf.MapSpec `ebpf:"rules"`
 	Socks      *ebpf.MapSpec `ebpf:"socks"`
 	TaskSocks  *ebpf.MapSpec `ebpf:"task_socks"`
@@ -348,17 +396,22 @@ type coreMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type coreVariableSpecs struct {
-	BlockUnregistered *ebpf.VariableSpec `ebpf:"block_unregistered"`
-	GeneveActive      *ebpf.VariableSpec `ebpf:"geneve_active"`
-	HostNetns         *ebpf.VariableSpec `ebpf:"host_netns"`
-	KubepodsId        *ebpf.VariableSpec `ebpf:"kubepods_id"`
-	KubepodsLevel     *ebpf.VariableSpec `ebpf:"kubepods_level"`
-	MovedBits         *ebpf.VariableSpec `ebpf:"moved_bits"`
-	UnusedEvent       *ebpf.VariableSpec `ebpf:"unused_event"`
-	UnusedEventKind   *ebpf.VariableSpec `ebpf:"unused_event_kind"`
-	UnusedGuardKind   *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
-	UnusedPodFlag     *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
-	UnusedRuleFlag    *ebpf.VariableSpec `ebpf:"unused_rule_flag"`
+	BlockUnregistered   *ebpf.VariableSpec `ebpf:"block_unregistered"`
+	ChangedFlags        *ebpf.VariableSpec `ebpf:"changed_flags"`
+	ChangedPeer         *ebpf.VariableSpec `ebpf:"changed_peer"`
+	GeneveReads         *ebpf.VariableSpec `ebpf:"geneve_reads"`
+	GeneveSends         *ebpf.VariableSpec `ebpf:"geneve_sends"`
+	HostNetns           *ebpf.VariableSpec `ebpf:"host_netns"`
+	KubepodsId          *ebpf.VariableSpec `ebpf:"kubepods_id"`
+	KubepodsLevel       *ebpf.VariableSpec `ebpf:"kubepods_level"`
+	MovedBits           *ebpf.VariableSpec `ebpf:"moved_bits"`
+	UnusedEvent         *ebpf.VariableSpec `ebpf:"unused_event"`
+	UnusedEventKind     *ebpf.VariableSpec `ebpf:"unused_event_kind"`
+	UnusedFlowDirection *ebpf.VariableSpec `ebpf:"unused_flow_direction"`
+	UnusedGuardKind     *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
+	UnusedPeerFlag      *ebpf.VariableSpec `ebpf:"unused_peer_flag"`
+	UnusedPodFlag       *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
+	UnusedRuleFlag      *ebpf.VariableSpec `ebpf:"unused_rule_flag"`
 }
 
 // coreObjects contains all objects after they have been loaded into the kernel.
@@ -381,6 +434,7 @@ func (o *coreObjects) Close() error {
 //
 // It can be passed to loadCoreObjects or ebpf.CollectionSpec.LoadAndAssign.
 type coreMaps struct {
+	Clients    *ebpf.Map `ebpf:"clients"`
 	Events     *ebpf.Map `ebpf:"events"`
 	FlowLabels *ebpf.Map `ebpf:"flow_labels"`
 	Flows      *ebpf.Map `ebpf:"flows"`
@@ -388,9 +442,11 @@ type coreMaps struct {
 	Heartbeat  *ebpf.Map `ebpf:"heartbeat"`
 	Labels     *ebpf.Map `ebpf:"labels"`
 	Listeners  *ebpf.Map `ebpf:"listeners"`
+	LostEvents *ebpf.Map `ebpf:"lost_events"`
 	Moves      *ebpf.Map `ebpf:"moves"`
 	Peers      *ebpf.Map `ebpf:"peers"`
 	Pods       *ebpf.Map `ebpf:"pods"`
+	Proxied    *ebpf.Map `ebpf:"proxied"`
 	Rules      *ebpf.Map `ebpf:"rules"`
 	Socks      *ebpf.Map `ebpf:"socks"`
 	TaskSocks  *ebpf.Map `ebpf:"task_socks"`
@@ -401,6 +457,7 @@ type coreMaps struct {
 
 func (m *coreMaps) Close() error {
 	return _CoreClose(
+		m.Clients,
 		m.Events,
 		m.FlowLabels,
 		m.Flows,
@@ -408,9 +465,11 @@ func (m *coreMaps) Close() error {
 		m.Heartbeat,
 		m.Labels,
 		m.Listeners,
+		m.LostEvents,
 		m.Moves,
 		m.Peers,
 		m.Pods,
+		m.Proxied,
 		m.Rules,
 		m.Socks,
 		m.TaskSocks,
@@ -424,23 +483,29 @@ func (m *coreMaps) Close() error {
 //
 // It can be passed to loadCoreObjects or ebpf.CollectionSpec.LoadAndAssign.
 type coreVariables struct {
-	BlockUnregistered *ebpf.Variable `ebpf:"block_unregistered"`
-	GeneveActive      *ebpf.Variable `ebpf:"geneve_active"`
-	HostNetns         *ebpf.Variable `ebpf:"host_netns"`
-	KubepodsId        *ebpf.Variable `ebpf:"kubepods_id"`
-	KubepodsLevel     *ebpf.Variable `ebpf:"kubepods_level"`
-	MovedBits         *ebpf.Variable `ebpf:"moved_bits"`
-	UnusedEvent       *ebpf.Variable `ebpf:"unused_event"`
-	UnusedEventKind   *ebpf.Variable `ebpf:"unused_event_kind"`
-	UnusedGuardKind   *ebpf.Variable `ebpf:"unused_guard_kind"`
-	UnusedPodFlag     *ebpf.Variable `ebpf:"unused_pod_flag"`
-	UnusedRuleFlag    *ebpf.Variable `ebpf:"unused_rule_flag"`
+	BlockUnregistered   *ebpf.Variable `ebpf:"block_unregistered"`
+	ChangedFlags        *ebpf.Variable `ebpf:"changed_flags"`
+	ChangedPeer         *ebpf.Variable `ebpf:"changed_peer"`
+	GeneveReads         *ebpf.Variable `ebpf:"geneve_reads"`
+	GeneveSends         *ebpf.Variable `ebpf:"geneve_sends"`
+	HostNetns           *ebpf.Variable `ebpf:"host_netns"`
+	KubepodsId          *ebpf.Variable `ebpf:"kubepods_id"`
+	KubepodsLevel       *ebpf.Variable `ebpf:"kubepods_level"`
+	MovedBits           *ebpf.Variable `ebpf:"moved_bits"`
+	UnusedEvent         *ebpf.Variable `ebpf:"unused_event"`
+	UnusedEventKind     *ebpf.Variable `ebpf:"unused_event_kind"`
+	UnusedFlowDirection *ebpf.Variable `ebpf:"unused_flow_direction"`
+	UnusedGuardKind     *ebpf.Variable `ebpf:"unused_guard_kind"`
+	UnusedPeerFlag      *ebpf.Variable `ebpf:"unused_peer_flag"`
+	UnusedPodFlag       *ebpf.Variable `ebpf:"unused_pod_flag"`
+	UnusedRuleFlag      *ebpf.Variable `ebpf:"unused_rule_flag"`
 }
 
 // corePrograms contains all programs after they have been loaded into the kernel.
 //
 // It can be passed to loadCoreObjects or ebpf.CollectionSpec.LoadAndAssign.
 type corePrograms struct {
+	ChangePeer       *ebpf.Program `ebpf:"change_peer"`
 	Connect4         *ebpf.Program `ebpf:"connect4"`
 	Connect6         *ebpf.Program `ebpf:"connect6"`
 	Egress           *ebpf.Program `ebpf:"egress"`
@@ -449,6 +514,7 @@ type corePrograms struct {
 	Getpeername6     *ebpf.Program `ebpf:"getpeername6"`
 	Ingress          *ebpf.Program `ebpf:"ingress"`
 	MoveCompartments *ebpf.Program `ebpf:"move_compartments"`
+	NodeClient       *ebpf.Program `ebpf:"node_client"`
 	ProcessExit      *ebpf.Program `ebpf:"process_exit"`
 	ProcessFork      *ebpf.Program `ebpf:"process_fork"`
 	Recvmsg4         *ebpf.Program `ebpf:"recvmsg4"`
@@ -458,6 +524,7 @@ type corePrograms struct {
 	SockOps          *ebpf.Program `ebpf:"sock_ops"`
 	SockRelease      *ebpf.Program `ebpf:"sock_release"`
 	SocketCreate     *ebpf.Program `ebpf:"socket_create"`
+	SocketDestruct   *ebpf.Program `ebpf:"socket_destruct"`
 	SocketGetsockopt *ebpf.Program `ebpf:"socket_getsockopt"`
 	SocketRecvmsg    *ebpf.Program `ebpf:"socket_recvmsg"`
 	SocketSendmsg    *ebpf.Program `ebpf:"socket_sendmsg"`
@@ -468,6 +535,7 @@ type corePrograms struct {
 
 func (p *corePrograms) Close() error {
 	return _CoreClose(
+		p.ChangePeer,
 		p.Connect4,
 		p.Connect6,
 		p.Egress,
@@ -476,6 +544,7 @@ func (p *corePrograms) Close() error {
 		p.Getpeername6,
 		p.Ingress,
 		p.MoveCompartments,
+		p.NodeClient,
 		p.ProcessExit,
 		p.ProcessFork,
 		p.Recvmsg4,
@@ -485,6 +554,7 @@ func (p *corePrograms) Close() error {
 		p.SockOps,
 		p.SockRelease,
 		p.SocketCreate,
+		p.SocketDestruct,
 		p.SocketGetsockopt,
 		p.SocketRecvmsg,
 		p.SocketSendmsg,

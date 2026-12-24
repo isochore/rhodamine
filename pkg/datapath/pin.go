@@ -11,13 +11,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 )
 
 const (
-	linkDir = "links"
+	linkDir    = "links"
+	programDir = "programs" // programs that the wire proxy runs
+	// enforcedPin exists after the first complete Load.
+	enforcedPin = "enforced"
 	// nextSuffix marks a pin that replaces an older one at commit.
 	nextSuffix = "_next"
 )
@@ -43,8 +47,10 @@ type transaction struct {
 }
 
 func newTransaction(dir string) (*transaction, error) {
-	if err := os.MkdirAll(filepath.Join(dir, linkDir), 0o700); err != nil {
-		return nil, err
+	for _, sub := range []string{linkDir, programDir} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			return nil, err
+		}
 	}
 	if err := recoverPins(dir); err != nil {
 		return nil, fmt.Errorf("recovering from an interrupted change: %w", err)
@@ -72,7 +78,7 @@ func recoverPins(dir string) error {
 		}
 	}
 	complete := func(name string) bool { return !strings.HasSuffix(name, nextSuffix) }
-	return errors.Join(removePins(links, complete), removePins(dir, complete))
+	return errors.Join(removePins(links, complete), removePins(filepath.Join(dir, programDir), complete), removePins(dir, complete))
 }
 
 // load creates the programs and maps of spec. It uses the maps in shared and the
@@ -102,10 +108,20 @@ func (t *transaction) load(spec *ebpf.CollectionSpec, shared map[string]*ebpf.Ma
 			stale[name] = pinned
 		}
 	}
+	retire := func(name string) {
+		if m := reuse[name]; m != nil {
+			delete(reuse, name)
+			stale[name] = m
+		}
+	}
+	if slices.ContainsFunc(flowMaps, func(name string) bool { return reuse[name] == nil }) {
+		for _, name := range flowMaps {
+			retire(name)
+		}
+	}
 	// One mark in the labels tells the wire proxy that one of its maps is gone.
-	if m := reuse[coreMapLabels]; m != nil && slices.ContainsFunc(wireMaps, func(name string) bool { return stale[name] != nil }) {
-		delete(reuse, coreMapLabels)
-		stale[coreMapLabels] = m
+	if slices.ContainsFunc(wireMaps, func(name string) bool { return stale[name] != nil }) {
+		retire(coreMapLabels)
 	}
 	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{MapReplacements: reuse})
 	if err != nil {
@@ -148,6 +164,18 @@ func (t *transaction) pinMap(name string, m, old *ebpf.Map) error {
 		return err
 	}
 	t.undo = append(t.undo, func() error { return os.Remove(pin) })
+	return nil
+}
+
+// pinProgram pins a program that has no link.
+func (t *transaction) pinProgram(name string, p *ebpf.Program) error {
+	path := filepath.Join(t.dir, programDir, name)
+	pin := path + nextSuffix
+	if err := p.Pin(pin); err != nil {
+		return fmt.Errorf("pinning the program %s: %w", name, err)
+	}
+	t.undo = append(t.undo, func() error { return os.Remove(pin) })
+	t.done = append(t.done, func() error { return os.Rename(pin, path) })
 	return nil
 }
 
@@ -258,8 +286,35 @@ func removePins(dir string, keep func(name string) bool) error {
 	return errors.Join(errs...)
 }
 
-// Cleanup removes all pins. Enforcement stops when no process has a reference to
-// the programs.
+// enforcedSince returns the end of the first complete Load, which is the time of a pin
+// that only this function makes. The other pins are older than the last attachment, or
+// new after an update. m can be any map.
+func enforcedSince(pinPath string, m *ebpf.Map) (time.Time, error) {
+	path := filepath.Join(pinPath, enforcedPin)
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := pinCopy(m, path); err != nil {
+			return time.Time{}, fmt.Errorf("recording the start of the enforcement: %w", err)
+		}
+		info, err = os.Stat(path)
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the start of the enforcement: %w", err)
+	}
+	return info.ModTime(), nil
+}
+
+// pinCopy adds a pin. Pin moves the pin that a map has already.
+func pinCopy(m *ebpf.Map, path string) error {
+	c, err := m.Clone()
+	if err != nil {
+		return err
+	}
+	return errors.Join(c.Pin(path), c.Close())
+}
+
+// Cleanup removes all pins. The kernel then detaches the programs, also if a
+// process has an open Datapath.
 func Cleanup(pinPath string) error {
 	if err := os.RemoveAll(pinPath); err != nil {
 		return fmt.Errorf("removing pins: %w", err)

@@ -43,6 +43,9 @@ type Capabilities struct {
 	Kernel    string
 }
 
+// ErrAtomics is the error for a kernel that cannot run the programs.
+var ErrAtomics = errors.New("the BPF JIT compiler of the kernel is not active, or it has no atomic operations that return a value; on arm64, they need Linux 5.18 or a later version")
+
 const loopbackIndex = 1
 
 // Probe finds the capabilities of the running kernel.
@@ -62,6 +65,9 @@ func Probe() (Capabilities, error) {
 			break
 		}
 	}
+	if err := probeAtomics(); err != nil {
+		return Capabilities{}, err
+	}
 	if caps.Hooks != HooksNone {
 		var err error
 		if caps.TaskScope, err = hasTaskScope(); err != nil {
@@ -76,6 +82,35 @@ func Probe() (Capabilities, error) {
 		return Capabilities{}, fmt.Errorf("probing tcx: %w", err)
 	}
 	return caps, nil
+}
+
+// probeAtomics returns ErrAtomics if the JIT compiler does not compile an atomic
+// operation that returns a value. Some kernels then use the interpreter, which
+// cannot run all programs.
+func probeAtomics() error {
+	or := asm.FetchOr.Mem(asm.RFP, asm.R0, asm.DWord, -8)
+	or.Constant = int64(asm.FetchOr >> 8) // The library writes 0, which is a different operation.
+	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
+		Type: ebpf.SocketFilter, License: "GPL",
+		Instructions: asm.Instructions{
+			asm.Mov.Imm(asm.R0, 0),
+			asm.StoreMem(asm.RFP, -8, asm.R0, asm.DWord),
+			or,
+			asm.Return(),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrAtomics, err)
+	}
+	defer func() { _ = prog.Close() }()
+	info, err := prog.Info()
+	if err != nil {
+		return fmt.Errorf("reading the size of a program: %w", err)
+	}
+	if _, err := info.JitedSize(); err != nil {
+		return ErrAtomics
+	}
+	return nil
 }
 
 // hookRuns attaches a program to socket_create and opens a socket. A successful

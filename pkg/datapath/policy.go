@@ -171,19 +171,23 @@ func (d *Datapath) Policies() ([]uint32, error) {
 func (d *Datapath) CopyFQDN(from, to uint32, bits map[uint32]uint32) error {
 	m := d.core.Maps[coreMapFqdnRules]
 	copies := map[coreFqdnKey]coreFqdnRule{}
-	if _, err := matches(m, func(k *coreFqdnKey, r *coreFqdnRule) bool {
-		if k.Policy == from {
-			key := *k
-			key.Policy = to
-			rule := *r
-			if bits != nil {
-				translate(&rule.Rule, bits)
+	// The proxy can replace a rule at the same time. The kernel then moves the rule to
+	// the start of its bucket, and one pass can miss it.
+	for range 2 {
+		if _, err := matches(m, func(k *coreFqdnKey, r *coreFqdnRule) bool {
+			if k.Policy == from {
+				key := *k
+				key.Policy = to
+				rule := *r
+				if bits != nil {
+					translate(&rule.Rule, bits)
+				}
+				copies[key] = rule
 			}
-			copies[key] = rule
+			return false
+		}); err != nil {
+			return err
 		}
-		return false
-	}); err != nil {
-		return err
 	}
 	for key, rule := range copies {
 		if err := m.Update(key, rule, ebpf.UpdateNoExist); err != nil && !errors.Is(err, ebpf.ErrKeyExist) {

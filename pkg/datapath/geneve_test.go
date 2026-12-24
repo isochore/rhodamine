@@ -3,10 +3,14 @@
 package datapath
 
 import (
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,9 +32,17 @@ type geneveNode struct {
 	device   int
 	underlay int
 	cni      *ebpf.Collection
+	own      *pod
 }
 
-// geneveNodes returns two nodes in one kernel. Each has its own datapath.
+var firstKey = GeneveKey{Epoch: 1, Key: [16]byte{1, 2, 3}, NotAfter: time.Now().Add(time.Hour)}
+
+// maxLabelAge is more than the time in which a label that arrived is valid for
+// other packets.
+const maxLabelAge = 1100 * time.Millisecond
+
+// geneveNodes returns two nodes in one kernel. Each has its own datapath and one
+// governed pod.
 func geneveNodes(t *testing.T) (a, b *geneveNode) {
 	t.Helper()
 	a, b = &geneveNode{node: newNode(t)}, &geneveNode{node: newNode(t)}
@@ -60,42 +72,54 @@ func geneveNodes(t *testing.T) (a, b *geneveNode) {
 		if err := n.bridge.AddrAdd(under, &netlink.Addr{IPNet: ipNet(netip.PrefixFrom(addresses[i], 24))}); err != nil {
 			t.Fatal(err)
 		}
-		tunnel := &netlink.Geneve{LinkAttrs: netlink.LinkAttrs{Name: "geneve0", MasterIndex: n.index}, Dport: 6081, FlowBased: true}
-		if err := n.bridge.LinkAdd(tunnel); err != nil {
+		if err := n.bridge.LinkSetUp(under); err != nil {
 			t.Fatal(err)
 		}
-		if err := errors.Join(n.bridge.LinkSetMaster(tunnel, &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: n.index}}),
-			n.bridge.LinkSetUp(under), n.bridge.LinkSetUp(tunnel)); err != nil {
-			t.Fatal(err)
-		}
-		n.device, n.underlay = tunnel.Index, under.Attrs().Index
+		n.underlay = under.Attrs().Index
 
 		spec, err := loadCni()
 		if err != nil {
 			t.Fatal(err)
 		}
 		other := net.IP(addresses[1-i].AsSlice()).To4()
-		if err := errors.Join(
-			spec.Variables[cniVarTunnelIndex].Set(uint32(n.device)),
-			spec.Variables[cniVarRemoteAddress].Set(uint32(other[0])<<24|uint32(other[1])<<16|uint32(other[2])<<8|uint32(other[3])),
-		); err != nil {
+		if err := spec.Variables[cniVarRemoteAddress].Set(binary.BigEndian.Uint32(other)); err != nil {
 			t.Fatal(err)
 		}
 		if n.cni, err = ebpf.NewCollection(spec); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(n.cni.Close)
-		n.attach(t, cniProgFromTunnel, n.device)
+		n.addDevice(t)
+
+		n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
+		n.keys(t, firstKey)
+		n.own = n.governed(t, "pod", 0)
+		n.connect(t, n.own.process)
 	}
 	return a, b
 }
 
+// addDevice makes the Geneve device of the CNI.
+func (n *geneveNode) addDevice(t *testing.T) {
+	t.Helper()
+	tunnel := &netlink.Geneve{LinkAttrs: netlink.LinkAttrs{Name: "geneve0", MasterIndex: n.index}, Dport: 6081, FlowBased: true}
+	if err := n.bridge.LinkAdd(tunnel); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(n.bridge.LinkSetMaster(tunnel, &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Index: n.index}}),
+		n.bridge.LinkSetUp(tunnel), n.cni.Variables[cniVarTunnelIndex].Set(uint32(tunnel.Index))); err != nil {
+		t.Fatal(err)
+	}
+	n.device = tunnel.Index
+	n.attach(t, cniProgFromTunnel, n.device, ebpf.AttachTCXIngress)
+}
+
 // attach attaches a program of the CNI to a device of the node.
-func (n *geneveNode) attach(t *testing.T, program string, device int) link.Link {
+func (n *geneveNode) attach(t *testing.T, program string, device int, at ebpf.AttachType) link.Link {
 	t.Helper()
 	var l link.Link
 	if err := inNetns(n.netns, func() (err error) {
-		l, err = link.AttachTCX(link.TCXOptions{Interface: device, Program: n.cni.Programs[program], Attach: ebpf.AttachTCXIngress})
+		l, err = link.AttachTCX(link.TCXOptions{Interface: device, Program: n.cni.Programs[program], Attach: at, Anchor: link.Head()})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -107,12 +131,19 @@ func (n *geneveNode) attach(t *testing.T, program string, device int) link.Link 
 // connect sends the traffic of a pod to the tunnel.
 func (n *geneveNode) connect(t *testing.T, p *process) {
 	t.Helper()
-	n.attach(t, cniProgFromPod, n.host[p].Attrs().Index)
+	n.attach(t, cniProgFromPod, n.host[p].Attrs().Index, ebpf.AttachTCXIngress)
 }
 
 func (n *geneveNode) enable(t *testing.T) {
 	t.Helper()
 	if err := inNetns(n.netns, func() error { return n.AttachGeneve(n.device) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (n *geneveNode) keys(t *testing.T, keys ...GeneveKey) {
+	t.Helper()
+	if err := n.SetGeneveKeys(keys); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,28 +182,14 @@ func (n *geneveNode) attachOther(t *testing.T, slot uint32, l lattice.Label, anc
 
 func TestGeneve(t *testing.T) {
 	a, b := geneveNodes(t)
-	key := [16]byte{1, 2, 3}
-	hour := time.Now().Add(time.Hour)
-	setKey := func(n *geneveNode, epoch uint32, key [16]byte, notAfter time.Time) {
-		t.Helper()
-		if err := n.SetGeneveKey(epoch, key, notAfter); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, n := range []*geneveNode{a, b} {
-		n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
-		setKey(n, 1, key, hour)
-	}
-	client, server := a.governed(t, "client", 0), b.governed(t, "server", 0)
+	client, server := a.own, b.own
 	unknown := a.pod(t, "unknown", "burstable")
 	a.register(t, unknown, Pod{Slot: 50})
 	ungoverned := a.pod(t, "ungoverned", "burstable")
 	a.register(t, ungoverned, Pod{Slot: 51})
-	for _, p := range []*process{client.process, unknown.process, ungoverned.process} {
-		a.connect(t, p)
-	}
-	b.connect(t, server.process)
-	if err := errors.Join(a.SetPeer(server.v4), a.SetPeer(server.v6), b.SetPeer(client.v4), b.SetPeer(client.v6), b.SetPeer(unknown.v4)); err != nil {
+	a.connect(t, unknown.process)
+	a.connect(t, ungoverned.process)
+	if err := errors.Join(a.SetPeer(server.v4, true), a.SetPeer(server.v6, true), b.SetPeer(client.v4, true), b.SetPeer(client.v6, true), b.SetPeer(unknown.v4, true)); err != nil {
 		t.Fatal(err)
 	}
 	a.Join(client.slot, secret)
@@ -222,7 +239,7 @@ func TestGeneve(t *testing.T) {
 	b.event(t, func(e Event) bool { return e.Kind == EventViolation && e.Blocked && e.Remote.Addr() == unknown.v4 })
 
 	b.Reset(server.slot)
-	l := b.attach(t, cniProgTamper, b.underlay)
+	l := b.attach(t, cniProgTamper, b.underlay, ebpf.AttachTCXIngress)
 	lose("changed label", client)
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
@@ -252,16 +269,35 @@ func TestGeneve(t *testing.T) {
 	}
 
 	// The sender uses the older key until it is near its end.
-	setKey(a, 2, [16]byte{9}, hour.Add(time.Hour))
+	second := GeneveKey{Epoch: 2, Key: [16]byte{9}, NotAfter: firstKey.NotAfter.Add(time.Hour)}
+	a.keys(t, firstKey, second)
 	if err := send(client, server.v4); err != nil {
 		t.Errorf("sending when only the sender has the next key = %v", err)
 	}
-	setKey(b, 2, [16]byte{8}, hour.Add(time.Hour))
-	setKey(a, 1, key, time.Now().Add(10*time.Second))
+	other := second
+	other.Key[0]++
+	b.keys(t, firstKey, other)
+	ending := firstKey
+	ending.NotAfter = time.Now().Add(10 * time.Second)
+	a.keys(t, ending, second)
 	lose("different key", client)
-	setKey(b, 2, [16]byte{9}, hour.Add(time.Hour))
+	b.keys(t, firstKey, second)
 	if err := send(client, server.v4); err != nil {
 		t.Errorf("sending with the next key = %v", err)
+	}
+
+	// After a compromise, the new epoch is higher, and its index can be the same.
+	replacement := GeneveKey{Epoch: 1 << 30, Key: [16]byte{7}, NotAfter: second.NotAfter}
+	b.keys(t, replacement)
+	lose("replaced key", client)
+	a.keys(t, firstKey)
+	lose("removed key", client)
+	a.keys(t, replacement)
+	if err := send(client, server.v4); err != nil {
+		t.Errorf("sending with the key after a compromise = %v", err)
+	}
+	if err := a.SetGeneveKeys([]GeneveKey{second, replacement}); err == nil {
+		t.Error("SetGeneveKeys() of two keys with an even epoch = nil, want an error")
 	}
 
 	// A new agent keeps the programs active.
@@ -270,11 +306,245 @@ func TestGeneve(t *testing.T) {
 	if err := send(client, server.v4); err != nil {
 		t.Errorf("sending after a restart = %v", err)
 	}
+}
+
+// No packet is lost while the nodes get new keys, one after the other.
+func TestGeneveRotation(t *testing.T) {
+	a, b := geneveNodes(t)
+	key := func(epoch uint32, end time.Duration) GeneveKey {
+		return GeneveKey{Epoch: epoch, Key: [16]byte{byte(epoch)}, NotAfter: time.Now().Add(end)}
+	}
+	client, server := a.own, b.own
+	for _, n := range []*geneveNode{a, b} {
+		n.keys(t, key(1, time.Hour))
+		n.enable(t)
+	}
+	if err := errors.Join(a.SetPeer(server.v4, true), b.SetPeer(client.v4, true)); err != nil {
+		t.Fatal(err)
+	}
+	a.Join(client.slot, secret)
+	listener := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
+	sender, to := client.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), listener.addr(t)
+
+	var received atomic.Uint64
+	var end atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		for !end.Load() {
+			if err := sender.sendTo("secret", to); err != nil {
+				done <- err
+				return
+			}
+			if _, _, err := listener.receive(); err != nil {
+				done <- err
+				return
+			}
+			received.Add(1)
+		}
+		done <- nil
+	}()
+	// The packets that use the earlier keys must arrive before the next change.
+	settle := func() {
+		t.Helper()
+		before := received.Load()
+		eventually(t, "more packets", func() bool { return received.Load() > before+10 || len(done) > 0 })
+	}
+	for epoch := uint32(1); epoch < 30 && len(done) == 0; epoch++ {
+		nodes := []*geneveNode{a, b}
+		if epoch%2 == 0 {
+			slices.Reverse(nodes)
+		}
+		for _, keys := range [][]GeneveKey{
+			{key(epoch, time.Hour), key(epoch+1, 2*time.Hour)},
+			{key(epoch, 10*time.Second), key(epoch+1, 2*time.Hour)},
+			{key(epoch+1, time.Hour)},
+		} {
+			for _, n := range nodes {
+				n.keys(t, keys...)
+			}
+			settle()
+		}
+	}
+	end.Store(true)
+	if err := <-done; err != nil {
+		t.Errorf("packet %d is lost: %v", received.Load(), err)
+	}
+}
+
+// Both nodes start without Geneve, and get it one after the other.
+func TestGeneveOnOneNode(t *testing.T) {
+	a, b := geneveNodes(t)
+	setPeer := func(n, other *geneveNode, geneve bool) {
+		t.Helper()
+		if err := n.SetPeer(other.own.v4, geneve); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPeer(a, b, false)
+	setPeer(b, a, false)
+	// check sends data from a pod that has the label l. The other node does not
+	// know an earlier label of the pod.
+	check := func(when string, from, to *geneveNode, l lattice.Label, denied bool) {
+		t.Helper()
+		sender, receiver := from.own, to.own
+		from.Reset(sender.slot)
+		to.Reset(receiver.slot)
+		from.Join(sender.slot, l)
+		peers, err := to.Peers()
+		if err := errors.Join(err, to.DeletePeer(sender.v4)); err != nil {
+			t.Fatal(err)
+		}
+		setPeer(to, from, peers[sender.v4].Geneve)
+		listener := receiver.listen(t, unix.SOCK_DGRAM, receiver.v4, 0)
+		defer listener.close(t)
+		err = sender.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0).sendTo("data", listener.addr(t))
+		if denied {
+			if !errors.Is(err, unix.EPERM) {
+				t.Errorf("%s: sending %+v = %v, want EPERM", when, l, err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("%s: sending %+v = %v", when, l, err)
+		}
+		listener.mustReceive(t, "data")
+		if got := to.Label(receiver.slot); got != l {
+			t.Errorf("%s: the label of the receiver = %+v, want %+v", when, got, l)
+		}
+	}
+
+	a.enable(t)
+	setPeer(b, a, true)
+	const one = "only the first node has Geneve"
+	check(one, a, b, lattice.Bottom, false)
+	check(one, a, b, secret, true)
+	check(one, b, a, lattice.Bottom, false)
+	check(one, b, a, secret, true)
+
+	b.enable(t)
+	const unknown = "the first node does not know that the second one has Geneve"
+	check(unknown, a, b, secret, true)
+	check(unknown, b, a, secret, false)
+	setPeer(a, b, true)
+	check("both nodes have Geneve", a, b, secret, false)
+	check("both nodes have Geneve", b, a, secret, false)
+
+	// The first node stops its use of the option. It must still read it.
 	if err := a.DetachGeneve(); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(client, server.v4); !errors.Is(err, unix.EPERM) {
-		t.Errorf("sending a secret after DetachGeneve() = %v, want EPERM", err)
+	for _, when := range []string{"after DetachGeneve()", "after DetachGeneve() and a restart"} {
+		check(when, a, b, secret, true)
+		check(when, b, a, secret, false)
+		a.load(t)
+	}
+	setPeer(b, a, false)
+	check("the second node knows that the first one stopped", a, b, lattice.Bottom, false)
+	check("the second node knows that the first one stopped", b, a, secret, true)
+	a.enable(t)
+	setPeer(b, a, true)
+	check("after a new AttachGeneve()", a, b, secret, false)
+	check("after a new AttachGeneve()", b, a, secret, false)
+
+	// The CNI makes its device again. Without the programs, a new label does not
+	// arrive, and the node must not use the label that it knows.
+	for _, restart := range []bool{false, true} {
+		when := fmt.Sprintf("with a new device, restart = %t", restart)
+		check(when, b, a, lattice.Bottom, false)
+		if err := a.bridge.LinkDel(&netlink.Geneve{LinkAttrs: netlink.LinkAttrs{Index: a.device}}); err != nil {
+			t.Fatal(err)
+		}
+		if restart {
+			a.load(t)
+			a.load(t)
+		}
+		a.addDevice(t)
+		time.Sleep(maxLabelAge)
+		b.Join(b.own.slot, secret)
+		sender, listener := b.own.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), a.own.listen(t, unix.SOCK_DGRAM, a.own.v4, 0)
+		if err := sender.sendTo("data", listener.addr(t)); err != nil {
+			t.Fatal(err)
+		}
+		listener.mustNotReceive(t, when)
+		from := netip.AddrPortFrom(b.own.v4, sender.addr(t).Port())
+		a.event(t, func(e Event) bool { return e.Kind == EventViolation && e.Blocked && e.Remote == from })
+		listener.close(t)
+		a.enable(t)
+		check(when, a, b, secret, false)
+		check(when, b, a, secret, false)
+	}
+}
+
+// A process can read a packet a long time after the packet arrived.
+func TestGeneveLateRead(t *testing.T) {
+	a, b := geneveNodes(t)
+	a.enable(t)
+	b.enable(t)
+	if err := errors.Join(a.SetPeer(b.own.v4, true), b.SetPeer(a.own.v4, true)); err != nil {
+		t.Fatal(err)
+	}
+	a.Join(a.own.slot, secret)
+	for _, when := range []string{"before TaskScope", "in TaskScope"} {
+		reader := b.own.spawn(t)
+		receiver, sender := reader.listen(t, unix.SOCK_DGRAM, b.own.v4, 0), a.own.listen(t, unix.SOCK_DGRAM, a.own.v4, 0)
+		if err := errors.Join(sender.connect(receiver.addr(t)), receiver.connect(sender.addr(t)), sender.send("data")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(maxLabelAge)
+		if err := b.SetPod(b.own.id, Pod{Slot: b.own.slot, Policy: policyID, Flags: TaskScope}); err != nil {
+			t.Fatal(err)
+		}
+		receiver.mustReceive(t, "data")
+		var got coreTask
+		if err := b.core.Maps[coreMapTasks].Lookup(uint32(reader.pid), &got); err != nil || got.Label.lattice() != secret {
+			t.Errorf("packet %s: the label of the process = %+v, %v, want %+v", when, got.Label, err, secret)
+		}
+	}
+}
+
+// SetPeer changes the Geneve state while packets join labels into the peer.
+func TestChangePeer(t *testing.T) {
+	n := newNode(t)
+	writer := n.mover(t)
+	addr := netip.MustParseAddr("192.0.2.1")
+	for round := range 20 {
+		if err := n.core.Maps[coreMapPeers].Put(newAddr(addr), corePeer{Label: coreLabel{Integrity: 5, Compartments: 1}, SeenNs: 1}); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			// Each move needs the bit of the move before it.
+			for i := range uint32(63) {
+				if err := writer.MoveCompartments(map[uint32]uint32{i: i + 1}); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+		for moving, geneve := true, true; moving; geneve = !geneve {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+				moving = false
+			default:
+			}
+			if err := n.SetPeer(addr, geneve); err != nil {
+				t.Fatal(err)
+			}
+			if peers, err := n.Peers(); err != nil || peers[addr] != (Peer{Geneve: geneve}) {
+				t.Fatalf("Peers() = %v, %v, want Geneve = %t for %s", peers, err, geneve, addr)
+			}
+		}
+		var got corePeer
+		if err := n.core.Maps[coreMapPeers].Lookup(newAddr(addr), &got); err != nil {
+			t.Fatal(err)
+		}
+		if want := (coreLabel{Integrity: 5, Compartments: ^uint64(0)}); got.Label != want || got.SeenNs != 1 {
+			t.Fatalf("round %d: the peer = %+v, want the label %+v", round, got, want)
+		}
 	}
 }
 

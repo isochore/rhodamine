@@ -6,6 +6,7 @@
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include "sock.h"
 #include "task.h"
 
 #define EPERM 1
@@ -16,7 +17,9 @@
 #define AF_ALG 38
 #define TCP_ZEROCOPY_RECEIVE 35
 #define SIGKILL 9
-#define LOOPBACK_IFINDEX 1
+
+#define SOCK_STREAM 1
+#define SOCK_DGRAM 2
 
 #define DROP 0
 #define PASS 1
@@ -37,79 +40,114 @@ char _license[] SEC("license") = "Dual BSD/GPL";
 	} while (0)
 
 /* Section 4.4: a pod that the agent does not know yet. */
-static __always_inline int unregistered(struct __sk_buff *skb, const struct subject *s, bool egress)
+static __always_inline int unregistered(struct __sk_buff *skb, const struct subject *s, struct packet *p, bool egress)
 {
-	struct packet p = {};
 	struct report r = {
 		.cgroup_id = s->cgroup_id,
 		.label = &bottom,
-		.remote = &p.remote,
+		.remote = &p->remote,
 		.kind = EVENT_UNREGISTERED,
 		.blocked = block_unregistered,
 	};
 
 	if (skb->ifindex == LOOPBACK_IFINDEX || skb_netns(skb) == host_netns)
 		return PASS;
-	parse(skb, egress, &p);
+	parse(skb, egress, p);
 	emit(&r);
 	return block_unregistered ? DROP : PASS;
 }
 
-static __always_inline struct bpf_sock *full_sock(struct __sk_buff *skb)
+/*
+ * The source of a UDP packet is not known in the hooks of the socket, so the
+ * packet to the proxy records the original destination. Two sockets can have one
+ * address with SO_REUSEADDR, and only the first one gets the entry.
+ */
+static __always_inline bool record_dns(struct __sk_buff *skb, const struct subject *s, struct sock_state *state,
+				       const struct flow_key *key)
 {
-	struct bpf_sock *sk = skb->sk;
+	struct remote to = {.addr = state->flow.daddr, .port = state->flow.dport, .protocol = IPPROTO_UDP};
+	__u64 cookie = bpf_get_socket_cookie(skb);
+	struct task_sock *t;
+	struct flow *f;
+	long exists;
 
-	return sk ? bpf_sk_fullsock(sk) : NULL;
+	if (state->key.protocol && (state->key.sport != key->sport || !is_equal(&state->key.saddr, &key->saddr))) {
+		bpf_map_delete_elem(&flows, &state->key);
+		state->key.protocol = 0;
+	}
+	state->flow.cookie = cookie;
+	exists = bpf_map_update_elem(&flows, key, &state->flow, BPF_NOEXIST);
+	f = bpf_map_lookup_elem(&flows, key);
+	if (!f) {
+		report_full(s, &bottom, &to);
+		return false;
+	}
+	if (f->cookie != cookie)
+		return false;
+	state->key = *key;
+	/* The socket can have a new destination. */
+	if (exists && bpf_map_update_elem(&flows, key, &state->flow, BPF_EXIST))
+		return false;
+	if (!(s->pod.flags & POD_TASK_SCOPE))
+		return true;
+	t = bpf_map_lookup_elem(&task_socks, &cookie);
+	if (!t)
+		return false;
+	if (READ_ONCE(t->initiator))
+		return join_sent(t, cookie);
+	if (start_labels(t, cookie, s->cgroup_id))
+		return true;
+	report_full(s, &bottom, &to);
+	return false;
 }
 
-/*
- * The source port of a connected UDP socket is not known in the connect hook, so
- * the first packet to the DNS listener records the original destination.
- */
-static __always_inline int record_dns(struct __sk_buff *skb, const struct subject *s)
+/* Writes the stamp of a redirected socket. The packets need an entry in flows. */
+static __always_inline int stamp_client(struct __sk_buff *skb, const struct subject *s)
 {
 	struct bpf_sock *sk = full_sock(skb);
 	struct sock_state *state;
-	struct flow_key key = {};
+	struct packet p = {};
 
-	if (!sk || sk->protocol != IPPROTO_UDP)
+	if (!sk || parse(skb, true, &p))
+		return DROP;
+	if (!is_loopback(&p.remote.addr) || !is_wire_port(bpf_ntohs(p.remote.port)))
 		return PASS;
 	state = bpf_sk_storage_get(&socks, sk, 0, 0);
-	if (!state || !state->redirected)
-		return PASS;
-	if (s->pod.flags & POD_TASK_SCOPE) {
-		__u64 cookie = bpf_get_socket_cookie(skb);
-		struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
+	if (sk->type == SOCK_STREAM && sk->protocol == IPPROTO_TCP) {
+		/* sock_ops made the entry before the SYN. A local client can have the port too. */
+		if (!state || !state->key.protocol)
+			return sk->state == BPF_TCP_SYN_SENT ? DROP : PASS;
+	} else if (sk->type == SOCK_DGRAM && sk->protocol == IPPROTO_UDP && p.remote.port == bpf_htons(WIRE_DNS_PORT)) {
+		struct flow_key key = {
+			.netns = skb_netns(skb),
+			.saddr = p.local,
+			.sport = sk->src_port,
+			.dport = WIRE_DNS_PORT,
+			.protocol = IPPROTO_UDP,
+		};
 
-		if (!t)
+		if (!state || !state->redirected || !record_dns(skb, s, state, &key))
 			return DROP;
-		state->flow.sender = t->sent;
-	}
-	key.netns = skb_netns(skb);
-	key.port = sk->src_port;
-	key.family = packet_family(&state->flow.daddr);
-	key.protocol = IPPROTO_UDP;
-	if (bpf_map_update_elem(&flows, &key, &state->flow, BPF_ANY)) {
-		struct remote to = {
-			.addr = state->flow.daddr, .port = state->flow.dport, .protocol = IPPROTO_UDP};
-
-		report_full(s, &bottom, &to);
+	} else {
+		/* A raw socket can send with the address of a different client. */
 		return DROP;
 	}
-	state->recorded_port = key.port;
+	skb->priority = STAMP_TO_PROXY;
 	return PASS;
 }
 
 /*
- * A direct packet to a governed pod arrives without its label, unless Geneve is
- * active and the source address leads to the label.
+ * A direct packet to a governed pod arrives without its label, unless both nodes
+ * use Geneve and the source address leads to the label. With TCP, only the proxy
+ * carries a label.
  */
-static __always_inline bool carries_label(const struct subject *s, const struct packet *p, const struct label *l)
+static __always_inline bool carries_label(const struct subject *s, const struct packet *p, const struct peer *to,
+					  const struct label *l)
 {
 	struct peer *self;
 	struct pod_label *slot;
 
-	if (!geneve_active)
+	if (p->remote.protocol == IPPROTO_TCP || !gets_label(to))
 		return false;
 	self = bpf_map_lookup_elem(&peers, &p->local);
 	if (!self || self->slot != s->pod.slot)
@@ -118,40 +156,9 @@ static __always_inline bool carries_label(const struct subject *s, const struct 
 	return slot && is_below(l, &slot->all);
 }
 
-/* An open connection keeps its FQDN rules after the map entries end. */
-static __always_inline void update_fqdn_rules(struct sock_state *state, __u32 policy, const struct matches *m)
+static __always_inline struct sock_state *find_state(struct bpf_sock *sk)
 {
-	bool stale = state->policy != policy || state->moves != m->moves;
-
-#pragma clang loop unroll(full)
-	for (int i = 0; i < 2; i++) {
-		const struct rule *r = m->rule[2 + i];
-
-		if (r && r != &state->fqdn[i] && (stale || r->index != state->fqdn[i].index))
-			copy_rule(&state->fqdn[i], r);
-	}
-	if (stale) {
-		state->policy = policy;
-		WRITE_ONCE(state->moves, m->moves);
-	}
-}
-
-/*
- * Returns -1 if compartments moved after the socket got its rule, and no newer
- * rule exists. The application must then make a new connection.
- */
-static __always_inline int find_packet_rules(struct bpf_sock *sk, __u32 policy, const struct remote *to,
-					     struct matches *m)
-{
-	struct sock_state *state = sk ? bpf_sk_storage_get(&socks, sk, 0, 0) : NULL;
-
-	find_rules(policy, to, state, m);
-	if (!state)
-		return 0;
-	if (READ_ONCE(state->moves) != m->moves && (m->rule[2] == &state->fqdn[0] || m->rule[3] == &state->fqdn[1]))
-		return -1;
-	update_fqdn_rules(state, policy, m);
-	return 0;
+	return sk ? bpf_sk_storage_get(&socks, sk, 0, 0) : NULL;
 }
 
 SEC("cgroup_skb/egress")
@@ -159,19 +166,22 @@ int egress(struct __sk_buff *skb)
 {
 	struct verdict v = {};
 	struct packet p = {};
-	struct matches m;
 	struct subject s;
 	struct pod_label *slot;
 	struct label l = bottom;
+	struct bpf_sock *sk;
+	struct peer *peer;
 
+	if (skb->ifindex == LOOPBACK_IFINDEX && !stamp_proxy(skb))
+		return DROP;
 	if (!find_subject(skb, skb_ancestor, &s))
 		return PASS;
 	if (!s.registered)
-		return unregistered(skb, &s, true);
+		return unregistered(skb, &s, &p, true);
 	if (!s.pod.policy)
 		return PASS;
 	if (skb->ifindex == LOOPBACK_IFINDEX)
-		return record_dns(skb, &s);
+		return stamp_client(skb, &s);
 	if (parse(skb, true, &p))
 		return DROP;
 
@@ -186,33 +196,37 @@ int egress(struct __sk_buff *skb)
 		if (t)
 			merge(&l, &t->sent);
 	}
-	if (is_bottom(&l))
-		return PASS;
 
-	if (bpf_map_lookup_elem(&peers, &p.remote.addr) && !carries_label(&s, &p, &l)) {
-		v.denied = true;
-	} else {
-		if (find_packet_rules(full_sock(skb), s.pod.policy, &p.remote, &m))
+	peer = bpf_map_lookup_elem(&peers, &p.remote.addr);
+	if (!is_bottom(&l)) {
+		struct rule_key key = make_key(s.pod.policy, &p.remote);
+		struct sock_state *state;
+
+		sk = full_sock(skb);
+		state = find_state(sk);
+		if (peer && !carries_label(&s, &p, peer, &l))
 			v.denied = true;
 		else
-			check_rules(&m, &l, &p.remote, false, &v);
+			check_rules(&key, state, &l, select_route(&p.remote, peer, false), &v);
+		if ((v.denied || v.audited) && replies_to_node(skb, sk, &s, &p))
+			return PASS;
 	}
+	/* The receiver sees a different source address if this is a reply from a Service. */
+	if (peer && peer->slot && p.remote.protocol != IPPROTO_TCP && !v.denied)
+		v.denied = join_peer(peer, &l) < 0;
 	report_verdict(&s, &l, &p.remote, &v, 0);
 	return v.denied ? DROP : PASS;
 }
 
 /* An accepted connection has no state from the connect hook. */
-static __always_inline int keep_fqdn_rules(struct bpf_sock *sk, __u32 policy, const struct matches *m)
+static __always_inline int keep_accepted(struct bpf_sock *sk, const struct rule_key *key)
 {
 	struct sock_state *state;
 
-	if (!has_fqdn_rule(m) || !sk || sk->protocol != IPPROTO_TCP || sk->state == BPF_TCP_LISTEN)
+	if (!sk || sk->protocol != IPPROTO_TCP || sk->state == BPF_TCP_LISTEN)
 		return 0;
 	state = bpf_sk_storage_get(&socks, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
-	if (!state)
-		return -1;
-	update_fqdn_rules(state, policy, m);
-	return 0;
+	return state ? record_rules(key, state, true) : -1;
 }
 
 /* TaskScope: finds the process that gets the label of a packet. */
@@ -225,9 +239,9 @@ static __always_inline int receive_task(struct __sk_buff *skb, const struct subj
 	if (s->pod.flags & POD_TASK_JOIN)
 		return join_pod(s, src, &p->remote, 0, 0);
 	/*
-	 * Nothing releases the entry of a TCP socket that the application does
-	 * not accept. The first recvmsg makes it and finds the label again. An
-	 * FQDN rule can end before that, so the pod gets its label now.
+	 * The packet can be the last one of the handshake, and then the socket is
+	 * the listener. The first recvmsg of the accepted socket finds the label
+	 * again. An FQDN rule can end before that, so the pod gets its label now.
 	 */
 	if (!t && p->remote.protocol == IPPROTO_TCP)
 		return fqdn ? join_pod(s, src, &p->remote, 0, 0) : 0;
@@ -239,96 +253,125 @@ static __always_inline int receive_task(struct __sk_buff *skb, const struct subj
 }
 
 /* TaskScope: data from the proxy has its label in flow_labels. */
-static __always_inline int receive_proxied(struct __sk_buff *skb, const struct subject *s)
+static __always_inline int receive_proxied(struct __sk_buff *skb, const struct subject *s, struct bpf_sock *sk,
+					   const struct packet *p)
 {
-	struct bpf_sock *sk = full_sock(skb);
-	struct endpoints e = {};
-	struct packet p = {};
-	struct flow_key key;
-	struct label *l, src = bottom;
+	__u64 cookie = bpf_get_socket_cookie(skb);
+	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
+	__u64 initiator = t ? READ_ONCE(t->initiator) : 0;
+	struct label src = bottom;
 
-	if (!sk || parse(skb, false, &p) || !p.payload)
+	if (sk->state == BPF_TCP_LISTEN) {
+		/* The data ends the handshake. sock_ops gives the label to the accepted socket. */
+		struct flow_key key = {
+			.netns = skb_netns(skb),
+			.saddr = p->remote.addr,
+			.sport = bpf_ntohs(p->remote.port),
+			.dport = sk->src_port,
+			.protocol = IPPROTO_TCP,
+		};
+		struct flow *f = bpf_map_lookup_elem(&flows, &key);
+
+		if (!f || !find_flow_label(f->cookie, FLOW_TO_PROCESS))
+			return DROP;
+		skb->priority = STAMP_HANDSHAKE;
 		return PASS;
-	e.remote = p.remote;
-	e.local = p.local;
-	e.local_port = sk->src_port;
-	if (!proxied_key(&e, skb_netns(skb), &key))
+	}
+	if (!initiator || merge_label_to(initiator, &src))
+		return DROP;
+	return receive_task(skb, s, p, &src, false) ? DROP : PASS;
+}
+
+/* A redirected socket gets data only from the proxy. */
+static __always_inline int receive_local(struct __sk_buff *skb, const struct subject *s)
+{
+	bool stamped = skb->priority == STAMP_FROM_PROXY || skb->priority == STAMP_HANDSHAKE;
+	struct bpf_sock *sk = full_sock(skb);
+	struct sock_state *state;
+	struct packet p = {};
+
+	if (!sk)
+		return DROP;
+	if (stamped && !(s->pod.flags & POD_TASK_SCOPE))
 		return PASS;
-	l = bpf_map_lookup_elem(&flow_labels, &key);
-	if (!l)
+	if (!stamped) {
+		state = bpf_sk_storage_get(&socks, sk, 0, 0);
+		if (!state || !state->redirected)
+			return PASS;
+	}
+	if (parse(skb, false, &p))
+		return DROP;
+	if (!p.payload)
 		return PASS;
-	merge(&src, l);
-	return receive_task(skb, s, &p, &src, false) ? DROP : PASS;
+	if (stamped)
+		return receive_proxied(skb, s, sk, &p);
+	return p.remote.protocol == IPPROTO_UDP && !is_wire_port(bpf_ntohs(p.remote.port)) ? PASS : DROP;
 }
 
 SEC("cgroup_skb/ingress")
 int ingress(struct __sk_buff *skb)
 {
 	struct packet p = {};
+	struct sources src = {.label = bottom};
+	struct sock_state *state;
+	struct rule_key key;
 	struct bpf_sock *sk;
-	struct matches m;
 	struct subject s;
-	struct label src = bottom;
-	__u32 rule;
 
+	if (skb->ifindex == LOOPBACK_IFINDEX && !is_stamp_valid(skb))
+		return DROP;
 	if (!find_subject(skb, skb_ancestor, &s))
 		return PASS;
 	if (!s.registered)
-		return unregistered(skb, &s, false);
+		return unregistered(skb, &s, &p, false);
 	if (!s.pod.policy)
 		return PASS;
 	if (skb->ifindex == LOOPBACK_IFINDEX)
-		return s.pod.flags & POD_TASK_SCOPE ? receive_proxied(skb, &s) : PASS;
+		return receive_local(skb, &s);
 	if (parse(skb, false, &p))
 		return DROP;
 	if (!p.payload)
 		return PASS;
 
 	sk = full_sock(skb);
-	if (find_packet_rules(sk, s.pod.policy, &p.remote, &m) || merge_peer(&m, &p.remote, &src, &rule)) {
+	state = find_state(sk);
+	key = make_key(s.pod.policy, &p.remote);
+	if (merge_peer(state, s.pod.policy, &p.remote, &p.local, &src)) {
 		struct verdict v = {.denied = true};
 
-		report_verdict(&s, &src, &p.remote, &v, 0);
+		report_verdict(&s, &src.label, &p.remote, &v, 0);
 		return DROP;
 	}
-	if (keep_fqdn_rules(sk, s.pod.policy, &m))
+	if (!state && src.has_fqdn && keep_accepted(sk, &key))
 		return DROP;
-	if (is_bottom(&src) && !src.lineage)
+	if (is_bottom(&src.label) && !src.label.lineage)
 		return PASS;
 	if (s.pod.flags & POD_TASK_SCOPE)
-		return receive_task(skb, &s, &p, &src, has_fqdn_rule(&m)) ? DROP : PASS;
-	return join_pod(&s, &src, &p.remote, rule, 0) ? DROP : PASS;
+		return receive_task(skb, &s, &p, &src.label, src.has_fqdn) ? DROP : PASS;
+	return join_pod(&s, &src.label, &p.remote, src.rule, 0) ? DROP : PASS;
 }
 
-static __always_inline void redirect(struct bpf_sock_addr *ctx, const struct addr *to, bool v6, __u16 port)
+static __always_inline void redirect(struct bpf_sock_addr *ctx, const struct remote *to, bool v6)
 {
-	if (!v6) {
-		ctx->user_ip4 = bpf_htonl(INADDR_LOOPBACK);
-	} else {
-		bool mapped = is_mapped(to);
-
+	if (v6 && is_mapped(&to->addr)) {
+		ctx->user_ip6[3] = bpf_htonl(INADDR_LOOPBACK);
+	} else if (v6) {
 		ctx->user_ip6[0] = 0;
 		ctx->user_ip6[1] = 0;
-		ctx->user_ip6[2] = mapped ? MAPPED_PREFIX : 0;
-		ctx->user_ip6[3] = mapped ? bpf_htonl(INADDR_LOOPBACK) : bpf_htonl(1);
+		ctx->user_ip6[2] = 0;
+		ctx->user_ip6[3] = bpf_htonl(1);
+	} else {
+		ctx->user_ip4 = bpf_htonl(INADDR_LOOPBACK);
 	}
-	ctx->user_port = bpf_htons(port);
+	ctx->user_port = bpf_htons(to->port == bpf_htons(DNS_PORT) ? WIRE_DNS_PORT : WIRE_PORT);
 }
 
 /* Returns true if the wire proxy must get the flow. */
-static __always_inline bool needs_proxy(const struct matches *m, const struct remote *to, const struct peer *peer,
-					bool *failed_open)
+static __always_inline bool needs_proxy(int modes, const struct peer *peer, bool *failed_open)
 {
-	int modes = 0;
-
-	if (!is_proxiable(to))
-		return false;
-#pragma clang loop unroll(full)
-	for (int i = 0; i < RULE_MATCHES; i++)
-		modes |= redirect_mode(m->rule[i], false);
-	if (to->port == bpf_htons(DNS_PORT))
-		modes |= redirect_mode(m->rule[MATCH_EXTERNAL], true);
-	if (modes == REDIRECT_OPEN && !wire_is_alive()) {
+	modes &= REDIRECT_OPEN | REDIRECT_CLOSED;
+	/* Without the proxy, a flow to a peer would lose its label. */
+	if (!peer && modes == REDIRECT_OPEN && !wire_is_alive()) {
 		*failed_open = true;
 		return false;
 	}
@@ -336,9 +379,9 @@ static __always_inline bool needs_proxy(const struct matches *m, const struct re
 }
 
 static __always_inline bool save_state(struct bpf_sock_addr *ctx, const struct subject *s, const struct remote *to,
-				       const struct matches *m, const struct label *l, bool proxied, bool connect)
+				       const struct rule_key *key, bool has_fqdn, bool proxied, bool connect)
 {
-	bool create = proxied || (connect && has_fqdn_rule(m));
+	bool create = proxied || (connect && has_fqdn);
 	struct sock_state *state;
 
 	if (!ctx->sk)
@@ -346,24 +389,17 @@ static __always_inline bool save_state(struct bpf_sock_addr *ctx, const struct s
 	state = bpf_sk_storage_get(&socks, ctx->sk, 0, create ? BPF_SK_STORAGE_GET_F_CREATE : 0);
 	if (!state)
 		return !create;
-	if (connect) {
-		state->redirected = proxied;
-		copy_rule(&state->fqdn[0], m->rule[2]);
-		copy_rule(&state->fqdn[1], m->rule[3]);
-		state->policy = s->pod.policy;
-		state->moves = m->moves;
-	}
+	if (!connect && !proxied)
+		return true;
+	if (record_rules(key, state, connect))
+		return false;
+	state->redirected = proxied;
 	if (!proxied)
 		return true;
-	state->redirected = 1;
 	state->flow.daddr = to->addr;
 	state->flow.dport = to->port;
 	state->flow.policy = s->pod.policy;
 	state->flow.cgroup_id = s->cgroup_id;
-	state->flow.sender = *l;
-#pragma clang loop unroll(full)
-	for (int i = 0; i < RULE_MATCHES; i++)
-		state->flow.rules[i] = rule_index(m->rule[i]);
 	return true;
 }
 
@@ -371,16 +407,17 @@ static __always_inline bool save_state(struct bpf_sock_addr *ctx, const struct s
 static __always_inline int outbound(struct bpf_sock_addr *ctx, bool v6, bool connect)
 {
 	struct remote to = {.port = ctx->user_port, .protocol = wire_protocol(ctx->protocol)};
-	bool failed_open = false, proxied;
+	bool failed_open = false, proxied, proxiable;
 	struct verdict v = {};
-	struct matches m;
+	struct rule_key key;
 	struct subject s;
 	struct peer *peer;
 	struct label l;
+	int modes = 0;
 	__u32 pid;
 
 	/* The packets of an unregistered pod are dropped, so that it tries again. */
-	if (!find_governed(&s))
+	if (!find_governed(&s) || !s.registered)
 		return PASS;
 	if (v6) {
 		to.addr.w[0] = ctx->user_ip6[0];
@@ -396,15 +433,26 @@ static __always_inline int outbound(struct bpf_sock_addr *ctx, bool v6, bool con
 		report_full(&s, &l, &to);
 		return DROP;
 	}
-	peer = bpf_map_lookup_elem(&peers, &to.addr);
-	if (is_loopback(&to.addr) || (peer && peer->slot == s.pod.slot))
-		return PASS;
-
 	pid = current_tgid();
-	find_rules(s.pod.policy, &to, NULL, &m);
-	proxied = needs_proxy(&m, &to, peer, &failed_open);
-	check_rules(&m, &l, &to, proxied, &v);
-	if (peer && !proxied && !geneve_active && !is_bottom(&l))
+	peer = bpf_map_lookup_elem(&peers, &to.addr);
+	if (is_loopback(&to.addr) || (peer && peer->slot == s.pod.slot)) {
+		struct sock_state *state = ctx->sk ? bpf_sk_storage_get(&socks, ctx->sk, 0, 0) : NULL;
+
+		if (connect && state)
+			state->redirected = 0;
+		/* The packet would have no entry in flows, and connect() would wait for an answer. */
+		v.denied = is_loopback(&to.addr) && is_wire_port(bpf_ntohs(to.port));
+		report_verdict(&s, &l, &to, &v, pid);
+		return v.denied ? DROP : PASS;
+	}
+
+	key = make_key(s.pod.policy, &to);
+	proxiable = is_proxiable(&to);
+	if (connect || proxiable)
+		modes = find_modes(&key);
+	proxied = proxiable && needs_proxy(modes, peer, &failed_open);
+	check_rules(&key, NULL, &l, select_route(&to, peer, proxied), &v);
+	if (peer && !proxied && !gets_label(peer) && !is_bottom(&l))
 		v.denied = true;
 	report_verdict(&s, &l, &to, &v, pid);
 	if (v.denied)
@@ -420,10 +468,10 @@ static __always_inline int outbound(struct bpf_sock_addr *ctx, bool v6, bool con
 
 		emit(&r);
 	}
-	if (!save_state(ctx, &s, &to, &m, &l, proxied, connect))
+	if (!save_state(ctx, &s, &to, &key, modes & HAS_FQDN, proxied, connect))
 		return DROP;
 	if (proxied)
-		redirect(ctx, &to.addr, v6, to.port == bpf_htons(DNS_PORT) ? WIRE_DNS_PORT : WIRE_PORT);
+		redirect(ctx, &to, v6);
 	return PASS;
 }
 
@@ -475,13 +523,22 @@ static __always_inline int restore_address(struct bpf_sock_addr *ctx, bool v6)
 		flow = &state->flow;
 	} else if (ctx->protocol == MPTCP) {
 		/* The state is at the subflow, and this is the MPTCP socket. */
+		struct bpf_sock *sk = ctx->sk;
 		struct flow_key key = {
 			.netns = bpf_get_netns_cookie(ctx),
-			.port = ctx->sk->src_port,
-			.family = packet_family(&shown),
+			.sport = sk->src_port,
+			.dport = bpf_ntohs(ctx->user_port),
 			.protocol = IPPROTO_TCP,
 		};
 
+		if (sk->family == AF_INET) {
+			set_mapped(&key.saddr, sk->src_ip4);
+		} else {
+			key.saddr.w[0] = sk->src_ip6[0];
+			key.saddr.w[1] = sk->src_ip6[1];
+			key.saddr.w[2] = sk->src_ip6[2];
+			key.saddr.w[3] = sk->src_ip6[3];
+		}
 		flow = bpf_map_lookup_elem(&flows, &key);
 	}
 	if (!flow)
@@ -522,79 +579,193 @@ int getpeername6(struct bpf_sock_addr *ctx)
 	return restore_address(ctx, true);
 }
 
+static __always_inline void read_local(struct bpf_sock_ops *ctx, struct addr *local)
+{
+	if (ctx->family == AF_INET) {
+		set_mapped(local, ctx->local_ip4);
+		return;
+	}
+	local->w[0] = ctx->local_ip6[0];
+	local->w[1] = ctx->local_ip6[1];
+	local->w[2] = ctx->local_ip6[2];
+	local->w[3] = READ_ONCE(ctx->local_ip6[3]); /* see steer */
+}
+
+static __always_inline void read_remote(struct bpf_sock_ops *ctx, struct addr *remote)
+{
+	if (ctx->family == AF_INET) {
+		set_mapped(remote, ctx->remote_ip4);
+		return;
+	}
+	remote->w[0] = ctx->remote_ip6[0];
+	remote->w[1] = ctx->remote_ip6[1];
+	remote->w[2] = ctx->remote_ip6[2];
+	remote->w[3] = READ_ONCE(ctx->remote_ip6[3]); /* see steer */
+}
+
 /*
- * Records the original destination when the source port is known. The proxy
- * deletes the entry at the end of the connection. If the proxy does not accept
- * it, the state changes from SYN_SENT to CLOSE.
+ * Makes the entry of a connection that a governed pod accepted, and returns the slot of
+ * the pod, or 0. splice_read of TaskScope can read the cookie of a socket but not make one.
  */
+static __always_inline __u32 accept_client(struct bpf_sock_ops *ctx)
+{
+	__u64 cookie = bpf_get_socket_cookie(ctx);
+	__u64 unknown = CLIENT_UNKNOWN;
+	struct peer *self;
+	struct addr local;
+
+	read_local(ctx, &local);
+	self = bpf_map_lookup_elem(&peers, &local);
+	if (!self || !self->slot)
+		return 0;
+	bpf_map_update_elem(&clients, &cookie, &unknown, BPF_NOEXIST);
+	return self->slot;
+}
+
+/*
+ * TaskScope: the application accepted a connection from the proxy. The proxy can end it
+ * between the ingress program, which passed the data of the handshake, and this step. Its
+ * label is then lost, and no process can use the socket.
+ */
+static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct flow *flow, __u32 slot, bool has_data)
+{
+	struct task_sock t = {.sent = bottom, .received = bottom, .initiator = flow->cookie};
+	struct subject s = {.cgroup_id = flow->cgroup_id, .pod.slot = slot};
+	__u64 cookie = bpf_get_socket_cookie(ctx);
+	struct remote from = {};
+
+	if (merge_label_to(flow->cookie, &t.received) && has_data)
+		t.initiator = INITIATOR_LOST;
+	if (!bpf_map_update_elem(&task_socks, &cookie, &t, BPF_ANY))
+		return true;
+	join_pod(&s, &t.received, &from, 0, 0);
+	return false;
+}
+
+/* Connects an accepted socket to the flow of its client, which can close at any time. */
+static __always_inline void accept_flow(struct bpf_sock_ops *ctx, __u32 slot)
+{
+	bool has_data = BPF_CORE_READ((struct bpf_sock_ops_kern *)ctx, skb, priority) == STAMP_HANDSHAKE;
+	struct flow_key key = {.protocol = IPPROTO_TCP};
+	struct bpf_sock *sk = ctx->sk;
+	struct flow *copy, *f, flow;
+
+	if (!sk)
+		return;
+	copy = bpf_sk_storage_get(&proxied, sk, 0, 0);
+	if (!copy && !slot)
+		return;
+	key.netns = bpf_get_netns_cookie(ctx);
+	key.sport = bpf_ntohl(ctx->remote_port);
+	key.dport = ctx->local_port;
+	read_remote(ctx, &key.saddr);
+	if (read_entry(&flows, &key, (__u64 *)&flow, sizeof(flow) / 8) != 1) {
+		if (copy || !has_data)
+			return;
+		flow = (struct flow){.cookie = INITIATOR_LOST};
+	}
+	if (copy)
+		*copy = flow;
+	else if (!accept_task(ctx, &flow, slot, has_data))
+		return;
+	f = bpf_map_lookup_elem(&flows, &key);
+	if (f)
+		f->accepted = 1;
+}
+
+/*
+ * Records the original destination when the source port is known. Without an entry,
+ * the egress program drops the packets of a client, and the ingress program drops
+ * the data from the proxy.
+ */
+static __always_inline void start_flow(struct bpf_sock_ops *ctx)
+{
+	struct flow_key key = {.protocol = IPPROTO_TCP};
+	__u64 cookie = bpf_get_socket_cookie(ctx);
+	struct bpf_sock *sk = ctx->sk;
+	struct task_sock *t = NULL;
+	struct sock_state *state;
+	bool from_proxy = false;
+	struct flow *flow;
+
+	if (!sk)
+		return;
+	state = bpf_sk_storage_get(&socks, sk, 0, 0);
+	if (state && state->redirected) {
+		flow = &state->flow;
+		t = bpf_map_lookup_elem(&task_socks, &cookie);
+	} else {
+		flow = bpf_sk_storage_get(&proxied, sk, 0, 0);
+		if (!flow)
+			return;
+		state = bpf_sk_storage_get(&socks, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+		if (!state)
+			return;
+		from_proxy = true;
+	}
+	key.netns = bpf_get_netns_cookie(ctx);
+	key.sport = ctx->local_port;
+	key.dport = bpf_ntohl(ctx->remote_port);
+	read_local(ctx, &key.saddr);
+	end_flow(state, cookie);
+	flow->cookie = cookie;
+	if (!bpf_map_update_elem(&flows, &key, flow, BPF_NOEXIST)) {
+		state->key = key;
+		bpf_sock_ops_cb_flags_set(ctx, ctx->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
+		if (from_proxy ? make_flow_label(cookie, FLOW_FROM_PROCESS, flow->cgroup_id)
+			       : !t || start_labels(t, cookie, flow->cgroup_id))
+			return;
+		end_flow(state, cookie);
+	}
+	struct subject s = {.cgroup_id = flow->cgroup_id};
+	struct remote to = {.addr = flow->daddr, .port = flow->dport, .protocol = IPPROTO_TCP};
+
+	report_full(&s, &bottom, &to);
+}
+
 SEC("sockops")
 int sock_ops(struct bpf_sock_ops *ctx)
 {
-	struct flow_key key = {.protocol = IPPROTO_TCP};
 	struct sock_state *state;
-	bool failed = false;
 
 	switch (ctx->op) {
 	case BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB:
-		/* splice_read of TaskScope can read a cookie but not make one. */
-		bpf_get_socket_cookie(ctx);
-		return PASS;
+		accept_flow(ctx, accept_client(ctx));
+		break;
 	case BPF_SOCK_OPS_TCP_CONNECT_CB:
+		start_flow(ctx);
 		break;
 	case BPF_SOCK_OPS_STATE_CB:
-		if (ctx->args[0] != BPF_TCP_SYN_SENT || ctx->args[1] != BPF_TCP_CLOSE)
-			return PASS;
-		failed = true;
-		break;
-	default:
-		return PASS;
+		if (ctx->args[1] != BPF_TCP_CLOSE || !ctx->sk)
+			break;
+		state = bpf_sk_storage_get(&socks, ctx->sk, 0, 0);
+		if (state)
+			end_flow(state, bpf_get_socket_cookie(ctx));
 	}
-	if (!ctx->sk)
-		return PASS;
-	state = bpf_sk_storage_get(&socks, ctx->sk, 0, 0);
-	if (!state || !state->redirected)
-		return PASS;
-	key.netns = bpf_get_netns_cookie(ctx);
-	key.port = ctx->local_port;
-	key.family = packet_family(&state->flow.daddr);
-	if (failed) {
-		bpf_map_delete_elem(&flows, &key);
-		return PASS;
-	}
-	/* The proxy resets a connection that has no entry. */
-	if (bpf_map_update_elem(&flows, &key, &state->flow, BPF_ANY)) {
-		struct subject s = {.cgroup_id = state->flow.cgroup_id};
-		struct remote to = {
-			.addr = state->flow.daddr, .port = state->flow.dport, .protocol = IPPROTO_TCP};
-
-		report_full(&s, &bottom, &to);
-		return PASS;
-	}
-	bpf_sock_ops_cb_flags_set(ctx, ctx->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
 	return PASS;
 }
 
 SEC("cgroup/sock_release")
 int sock_release(struct bpf_sock *ctx)
 {
+	struct sock_state *state = bpf_sk_storage_get(&socks, ctx, 0, 0);
 	__u64 cookie = bpf_get_socket_cookie(ctx);
-	struct sock_state *state;
+	struct flow *f;
 
-	bpf_map_delete_elem(&task_socks, &cookie);
-	if (ctx->protocol != IPPROTO_UDP)
+	if (!state || !state->key.protocol)
 		return PASS;
-	state = bpf_sk_storage_get(&socks, ctx, 0, 0);
-	if (state && state->recorded_port) {
-		struct flow_key key = {
-			.netns = bpf_get_netns_cookie(ctx),
-			.port = state->recorded_port,
-			.family = packet_family(&state->flow.daddr),
-			.protocol = IPPROTO_UDP,
-		};
-
-		bpf_map_delete_elem(&flows, &key);
-		bpf_map_delete_elem(&flow_labels, &key);
+	if (state->key.protocol == IPPROTO_TCP) {
+		/*
+		 * sock_ops ends the flow, unless a different program removed the flag.
+		 * The last packet of the handshake can still be in a queue.
+		 */
+		if (BPF_CORE_READ((struct tcp_sock *)ctx, bpf_sock_ops_cb_flags) & BPF_SOCK_OPS_STATE_CB_FLAG)
+			return PASS;
+		f = bpf_map_lookup_elem(&flows, &state->key);
+		if (!f || !f->accepted)
+			return PASS;
 	}
+	end_flow(state, cookie);
 	return PASS;
 }
 
@@ -628,7 +799,7 @@ static __always_inline int steer(struct bpf_sk_lookup *ctx, bool all_clients)
 	}
 	if (is_equal(&local, &remote) || (!all_clients && !bpf_map_lookup_elem(&peers, &remote)))
 		return SK_PASS;
-	listener = bpf_map_lookup_elem(&listeners, &local);
+	listener = find_entry(&listeners, &local);
 	if (!listener)
 		return SK_PASS;
 	err = bpf_sk_assign(ctx, listener, 0);
@@ -705,13 +876,23 @@ int BPF_PROG(socket_create, int family, int type, int protocol, int kern)
 	return 0;
 }
 
+/* The egress hook finds the client, because the programs here cannot. */
+static __always_inline bool can_be_node_client(struct sock *sk)
+{
+	__u64 cookie = bpf_get_socket_cookie(sk);
+	__u64 *client = bpf_map_lookup_elem(&clients, &cookie);
+
+	return client && *client != CLIENT_OTHER;
+}
+
 SEC("lsm/socket_sendmsg")
 int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 {
 	struct endpoints e = {};
 	struct verdict v = {};
-	struct matches m;
+	struct rule_key key;
 	struct subject s;
+	struct peer *peer;
 	struct sock *sk;
 	struct label l;
 	bool connected;
@@ -723,7 +904,7 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 		return 0;
 	if (!is_inet(sk)) {
 		/* The socket can be older than the registration of the pod. */
-		if (is_visible(sk->__sk_common.skc_family))
+		if (!s.registered || is_visible(sk->__sk_common.skc_family))
 			return 0;
 		report_family(&s);
 		RETURN_ERRNO(true, EPERM);
@@ -731,14 +912,22 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	RETURN_ERRNO(process_label(&s.pod, &l), EPERM);
 	connected = read_endpoints(sk, &e);
 	if (s.pod.flags & POD_TASK_SCOPE)
-		RETURN_ERRNO(!before_send(&s, sk, &e, &l), EPERM);
+		RETURN_ERRNO(!before_send(&s, sk, &e.remote, &l), EPERM);
 
-	/* Other hooks see an explicit destination. They also see each packet. */
-	if (!connected || msg->msg_name || is_bottom(&l) || is_loopback(&e.remote.addr) ||
+	/*
+	 * The data of a pending pod can stay in the socket until the pod is registered,
+	 * so before_send records its label. Other hooks see an explicit destination.
+	 * They also see each packet.
+	 */
+	if (!s.registered || !connected || msg->msg_name || is_bottom(&l) || is_loopback(&e.remote.addr) ||
 	    is_equal(&e.remote.addr, &e.local))
 		return 0;
-	find_rules(s.pod.policy, &e.remote, NULL, &m);
-	check_rules(&m, &l, &e.remote, false, &v);
+	peer = bpf_map_lookup_elem(&peers, &e.remote.addr);
+	v.denied = peer && e.remote.protocol == IPPROTO_TCP;
+	key = make_key(s.pod.policy, &e.remote);
+	check_rules(&key, NULL, &l, select_route(&e.remote, peer, false), &v);
+	if ((v.denied || v.audited) && can_be_node_client(sk))
+		return 0;
 	report_verdict(&s, &l, &e.remote, &v, current_tgid());
 	RETURN_ERRNO(v.denied, EPERM);
 	return 0;
@@ -777,6 +966,17 @@ int BPF_PROG(socket_getsockopt, struct socket *sock, int level, int optname)
 	return 0;
 }
 
+/* sock_release does not see a socket that the application never accepted. */
+SEC("fentry/inet_sock_destruct")
+int BPF_PROG(socket_destruct, struct sock *sk)
+{
+	__u64 cookie = sk->__sk_common.skc_cookie.counter;
+
+	if (cookie)
+		bpf_map_delete_elem(&task_socks, &cookie);
+	return 0;
+}
+
 /* splice() from a socket does not call the recvmsg hook. fentry cannot deny it. */
 SEC("fentry/sock_splice_read")
 int BPF_PROG(socket_splice_read, struct file *file)
@@ -807,7 +1007,7 @@ int BPF_PROG(file_open, struct file *file)
 		return 0;
 	key.cgroup_id = s.cgroup_id;
 	key.dev = file->f_inode->i_sb->s_dev;
-	l = bpf_map_lookup_elem(&volumes, &key);
+	l = find_entry(&volumes, &key);
 	if (!l)
 		return 0;
 	if (s.pod.flags & POD_TASK_SCOPE)
@@ -851,6 +1051,33 @@ int BPF_PROG(process_exit, struct task_struct *task)
 	return 0;
 }
 
+/* The check of rule 8 for the wire proxy, which accepts connections for a pod with a lease. */
+SEC("cgroup/skb")
+int node_client(struct __sk_buff *skb)
+{
+	struct tcp_ends ends;
+
+	return !bpf_skb_load_bytes(skb, 0, &ends, sizeof(ends)) && is_node_client(skb, &ends, BPF_F_CURRENT_NETNS);
+}
+
+struct addr changed_peer;
+__u32 changed_flags;
+
+/*
+ * Changes one field of a peer. User space can only replace the full entry, and
+ * then a join at the same time is lost. The agent starts this program.
+ */
+SEC("tc")
+int change_peer(struct __sk_buff *skb)
+{
+	struct addr key = changed_peer;
+	struct peer *peer = bpf_map_lookup_elem(&peers, &key);
+
+	if (peer)
+		WRITE_ONCE(peer->flags, changed_flags);
+	return 0;
+}
+
 /* The new bit of each compartment that moved, by its old bit. 0 = it did not move. */
 __u64 moved_bits[64];
 
@@ -886,15 +1113,9 @@ static long move_task_sock(void *map, const __u64 *cookie, struct task_sock *t, 
 	return 0;
 }
 
-static long move_flow(void *map, const struct flow_key *key, struct flow *f, void *ctx)
+static long move_flow_label(void *map, const struct flow_label_key *key, struct flow_label *l, void *ctx)
 {
-	move_compartments_of(&f->sender);
-	return 0;
-}
-
-static long move_flow_label(void *map, const struct flow_key *key, struct label *l, void *ctx)
-{
-	move_compartments_of(l);
+	move_compartments_of(&l->label);
 	return 0;
 }
 
@@ -915,7 +1136,6 @@ int move_compartments(struct __sk_buff *skb)
 	bpf_for_each_map_elem(&labels, move_pod, NULL, 0);
 	bpf_for_each_map_elem(&tasks, move_task, NULL, 0);
 	bpf_for_each_map_elem(&task_socks, move_task_sock, NULL, 0);
-	bpf_for_each_map_elem(&flows, move_flow, NULL, 0);
 	bpf_for_each_map_elem(&flow_labels, move_flow_label, NULL, 0);
 	bpf_for_each_map_elem(&peers, move_peer, NULL, 0);
 	return 0;
