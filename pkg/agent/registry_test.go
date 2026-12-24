@@ -1,0 +1,75 @@
+//go:build linux
+
+package agent
+
+import (
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/common/expfmt"
+)
+
+// Each policy set keeps the dictionary of the time when the agent wrote it.
+func TestCurrentBits(t *testing.T) {
+	resource := &pb.Resource{}
+	r := registry{
+		dictionary: &pb.Dictionary{Bits: map[string]uint32{"PII": 1, "Same": 3, "New": 0}},
+		policies: map[string]*policy{
+			"old":     {id: 1, resource: resource, bits: map[string]uint32{"PII": 0, "Same": 3, "Gone": 1}},
+			"current": {id: 2, resource: resource, bits: map[string]uint32{"PII": 1, "Same": 3, "New": 0}},
+			"orphan":  {id: 3},
+		},
+	}
+	for id, want := range map[uint32]map[uint32]uint32{1: {0: 1, 3: 3}, 2: nil, 3: nil} {
+		if got := r.currentBits(id); !maps.Equal(got, want) {
+			t.Errorf("currentBits(%d) = %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestEventMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	if _, err := newEventLog(t.Context(), "node-a", "test", reg); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := testutil.CollectAndCount(reg, "laminar_events_total"), 2*len(pb.Event_Kind_name); got != want {
+		t.Errorf("laminar_events_total has %d combinations before the first event, want %d", got, want)
+	}
+	lost := func(err error) string {
+		b, collectErr := testutil.CollectAndFormat(lostEvents(func() (uint64, error) { return 3, err }), expfmt.TypeTextPlain, "laminar_events_lost_total")
+		if collectErr != nil {
+			return "error"
+		}
+		return string(b)
+	}
+	if got := lost(nil); !strings.Contains(got, "\nlaminar_events_lost_total 3\n") {
+		t.Errorf("the lost events are %q, want 3", got)
+	}
+	if got := lost(errors.New("no map")); got != "error" {
+		t.Errorf("the lost events are %q without the map, want an error", got)
+	}
+}
+
+func TestVolumeDevices(t *testing.T) {
+	dir := t.TempDir()
+	for _, v := range []string{"kubernetes.io~secret/token", "kubernetes.io~csi/pvc-1/mount"} {
+		if err := os.MkdirAll(filepath.Join(dir, "pods", "u1", "volumes", v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// These volumes share the file system of the node, so no device identifies them.
+	got, err := volumeDevices(dir, "u1")
+	if err != nil || len(got) != 0 {
+		t.Errorf("volumeDevices() = %v, %v, want no device", got, err)
+	}
+	if _, err := volumeDevices(dir, "../u1"); err == nil {
+		t.Error("volumeDevices(../u1) succeeded, want an error")
+	}
+}
