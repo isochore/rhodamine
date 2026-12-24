@@ -42,6 +42,83 @@
     "valid": false
   },
   {
+    "name": "commitment_not_canonical_0180",
+    "public_key": "e025046d4dd743972aba6f167ea387cf5218fc8bc521e0a75ef405462e9a5dad",
+    "message": "6c616d696e6172",
+    "signature": "01000000000000000000000000000000000000000000000000000000000000804bd54a3e723bbc3043e4c4cfad29b7051a2b66b5051ee3ad6611b3d523c4e108",
+    "valid": false
+  },
+  {
+    "name": "commitment_not_canonical_ee7f",
+    "public_key": "e025046d4dd743972aba6f167ea387cf5218fc8bc521e0a75ef405462e9a5dad",
+    "message": "6c616d696e6172",
+    "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fe5f5d47ce938f6056b368ee5ab116ef730cbac01621849b3f1a8e2fa9875840e",
+    "valid": false
+  },
+  {
+    "name": "commitment_not_canonical_eeff",
+    "public_key": "e025046d4dd743972aba6f167ea387cf5218fc8bc521e0a75ef405462e9a5dad",
+    "message": "6c616d696e6172",
+    "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff4d42bc85406a0be251634baa543b65c9ba083c7183bbfeb757969496a5ed1b00",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_0000",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000003",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000005d7ddc2cb4499657695acb2566d4a41e8b602fd123a50bd0620929f2d72c600d",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_0080",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000004",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000800151d9cd8090e4c8cadc8f824ffcff1af0121ccadca465ec27eb43896744a302",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_0100",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000002",
+    "signature": "0100000000000000000000000000000000000000000000000000000000000000da2a46fbf699f113354c41225491715caaf3c4c40450c533a769900b04fa4d09",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_2605",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000000",
+    "signature": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc051c6f0d1b7ac268bd63f61df365d07546578321873e9cd8473312b582d7948d00",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_2685",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "0000000b",
+    "signature": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc852614eff5266224a334ad991e2bda61066955c3cf2c8ec0402040e95a5f38d80d",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_c77a",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000000",
+    "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037aeb77756d0d6838c75e872231556a14435bd14de7d8a47a55ab7c548a4426760c",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_c7fa",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000009",
+    "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fafade0f4d6bdd4584ac7bf09330af1f81357539c022c1a0945477faede4a6110c",
+    "valid": false
+  },
+  {
+    "name": "commitment_of_small_order_ec7f",
+    "public_key": "0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0",
+    "message": "00000009",
+    "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f697ce3cfd7e20505fd4d746305d0c86cc6b47fd2f884083fa4e2579d2cd3ce0c",
+    "valid": false
+  },
+  {
     "name": "key_of_small_order_0000",
     "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
     "message": "00000002",

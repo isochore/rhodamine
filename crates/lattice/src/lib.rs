@@ -17,7 +17,9 @@ pub use envelope::{
 };
 pub use label::{Guard, Label, OutOfRange, Transform, declassify};
 pub use sink::{Members, declassifier_uri, guard_applies, mcp_tools, members};
-pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError};
+pub use verifier::{
+    CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError, verify_strict,
+};
 
 /// Generated types of `api/proto/v1alpha1`.
 #[allow(missing_docs, clippy::all)]

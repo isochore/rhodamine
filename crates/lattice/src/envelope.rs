@@ -1,7 +1,7 @@
 use alloc::{string::String, vec::Vec};
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, Signer};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -60,10 +60,11 @@ pub fn message_binding(topic: &str, event_id: &str, payload_digest: &[u8; 32]) -
 }
 
 /// Sets the version and the signature of the envelope.
-pub fn sign(key: &SigningKey, envelope: &mut FlowEnvelope) -> Result<(), VerifyError> {
+pub fn sign(key: &impl Signer<Signature>, envelope: &mut FlowEnvelope) -> Result<(), VerifyError> {
     envelope.version = VERSION;
     let message = signed_bytes(envelope)?;
-    envelope.signature = key.sign(&message).to_bytes().to_vec();
+    let signature = key.try_sign(&message).map_err(|_| VerifyError::Signature)?;
+    envelope.signature = signature.to_bytes().to_vec();
     Ok(())
 }
 

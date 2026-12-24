@@ -108,6 +108,10 @@ func signatureCases() []signatureCase {
 	pub := []byte(priv.Public().(ed25519.PublicKey))
 	message := []byte("laminar")
 	signature := ed25519.Sign(priv, message)
+	h := sha512.Sum512(priv.Seed())
+	h[0] &= 248
+	h[31] = h[31]&127 | 64
+	secret := scalar(h[:32])
 	var cases []signatureCase
 	add := func(name string, pub, message, signature []byte, valid bool) {
 		cases = append(cases, signatureCase{name, hex.EncodeToString(pub), hex.EncodeToString(message), hex.EncodeToString(signature), valid})
@@ -120,15 +124,41 @@ func signatureCases() []signatureCase {
 	s := new(big.Int).Add(scalar(signature[32:]), order)
 	add("scalar_not_reduced", pub, message, slices.Concat(signature[:32], littleEndian(s)), false)
 
-	commitment := make([]byte, 32)
-	commitment[0] = 1
-	k := sha512.Sum512(slices.Concat(commitment, pub, message))
-	h := sha512.Sum512(priv.Seed())
-	h[0] &= 248
-	h[31] = h[31]&127 | 64
-	s = new(big.Int).Mod(new(big.Int).Mul(scalar(k[:]), scalar(h[:32])), order)
-	add("commitment_of_small_order", pub, message, slices.Concat(commitment, littleEndian(s)), false)
+	// The commitment is a point of small order, and S makes the equation correct.
+	commit := func(commitment string, pub, message []byte) []byte {
+		r, _ := hex.DecodeString(commitment)
+		k := sha512.Sum512(slices.Concat(r, pub, message))
+		s := new(big.Int).Mul(scalar(k[:]), secret)
+		return slices.Concat(r, littleEndian(s.Mod(s, order)))
+	}
+	add("commitment_of_small_order", pub, message, commit("0100000000000000000000000000000000000000000000000000000000000000", pub, message), false)
+	// More encodings of the same point.
+	for _, c := range []string{
+		"0100000000000000000000000000000000000000000000000000000000000080",
+		"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+	} {
+		add("commitment_not_canonical_"+c[:2]+c[62:], pub, message, commit(c, pub, message), false)
+	}
+	// The public key plus a point of order 8. For one message in 8, the equation is
+	// correct for a given commitment of small order.
+	mixed, _ := hex.DecodeString("0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0")
+	for _, c := range []string{
+		"0000000000000000000000000000000000000000000000000000000000000000",
+		"0000000000000000000000000000000000000000000000000000000000000080",
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+		"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+		"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+		"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+		"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	} {
+		message, signature := forge(mixed, func(message []byte) []byte { return commit(c, mixed, message) })
+		add("commitment_of_small_order_"+c[:2]+c[62:], mixed, message, signature, false)
+	}
 
+	// R = [s]B is correct when the challenge is a multiple of the order of the key.
+	signature = slices.Concat(pub, littleEndian(new(big.Int).Mod(secret, order)))
 	for _, y := range []string{
 		"0000000000000000000000000000000000000000000000000000000000000000",
 		"0100000000000000000000000000000000000000000000000000000000000000",
@@ -141,29 +171,23 @@ func signatureCases() []signatureCase {
 		weak, _ := hex.DecodeString(y)
 		for _, sign := range []byte{0, 0x80} {
 			weak[31] |= sign
-			message, signature := forge(priv, weak)
+			message, signature := forge(weak, func([]byte) []byte { return signature })
 			add("key_of_small_order_"+hex.EncodeToString(weak[:1])+hex.EncodeToString(weak[31:]), weak, message, signature, false)
 		}
 	}
 	return cases
 }
 
-// forge makes a signature for a key of small order without a private key. The
-// signature is R = [s]B, and it is valid when the challenge is a multiple of
-// the order of the key.
-func forge(priv ed25519.PrivateKey, weak []byte) (message, signature []byte) {
-	h := sha512.Sum512(priv.Seed())
-	h[0] &= 248
-	h[31] = h[31]&127 | 64
-	s := littleEndian(new(big.Int).Mod(scalar(h[:32]), order))
-	signature = slices.Concat(priv.Public().(ed25519.PublicKey), s)
+// forge finds a message for which crypto/ed25519 accepts the signature.
+func forge(pub []byte, sign func(message []byte) []byte) (message, signature []byte) {
 	for i := range uint32(1000) {
 		message = binary.BigEndian.AppendUint32(nil, i)
-		if ed25519.Verify(weak, message, signature) {
+		signature = sign(message)
+		if ed25519.Verify(pub, message, signature) {
 			return message, signature
 		}
 	}
-	log.Fatalf("no forged signature for the key %x", weak)
+	log.Fatalf("no forged signature for the key %x", pub)
 	return nil, nil
 }
 

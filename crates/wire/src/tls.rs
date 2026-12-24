@@ -4,16 +4,13 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use ed25519_dalek::SigningKey;
 use lattice::proto::Usage;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ResolvesClientCert, Resumption};
 use rustls::crypto::{
     CryptoProvider, WebPkiSupportedAlgorithms, verify_tls13_signature_with_raw_key,
 };
-use rustls::pki_types::{
-    CertificateDer, PrivatePkcs8KeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
-};
+use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -36,10 +33,6 @@ pub const TUNNEL: &[u8] = b"laminar/1";
 /// DER of a SubjectPublicKeyInfo with an Ed25519 key, before the key.
 const SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-];
-/// DER of a PKCS #8 private key with an Ed25519 seed, before the seed.
-const PKCS8_PREFIX: [u8; 16] = [
-    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ];
 
 /// The provider for all TLS of the process.
@@ -325,21 +318,19 @@ impl std::fmt::Debug for OwnKey {
 }
 
 impl OwnKey {
-    fn certified(&self) -> Option<Arc<CertifiedKey>> {
-        let key: &SigningKey = &self.0.current(Usage::Live).signing;
-        let private = PrivatePkcs8KeyDer::from([&PKCS8_PREFIX[..], key.as_bytes()].concat());
-        let public = [&SPKI_PREFIX[..], key.verifying_key().as_bytes()].concat();
-        let signer = provider()
-            .key_provider
-            .load_private_key(private.into())
-            .ok()?;
-        Some(Arc::new(CertifiedKey::new(vec![public.into()], signer)))
+    fn certified(&self) -> Arc<CertifiedKey> {
+        let key = self.0.current(Usage::Live);
+        let public = [&SPKI_PREFIX[..], &key.public.key].concat();
+        Arc::new(CertifiedKey::new(
+            vec![public.into()],
+            key.signing.0.clone(),
+        ))
     }
 }
 
 impl ResolvesServerCert for OwnKey {
     fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.certified()
+        Some(self.certified())
     }
 
     fn only_raw_public_keys(&self) -> bool {
@@ -349,7 +340,7 @@ impl ResolvesServerCert for OwnKey {
 
 impl ResolvesClientCert for OwnKey {
     fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
-        self.certified()
+        Some(self.certified())
     }
 
     fn only_raw_public_keys(&self) -> bool {

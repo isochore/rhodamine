@@ -4,7 +4,7 @@ use alloc::{
 };
 use core::fmt;
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -168,9 +168,9 @@ impl Verifier {
         if envelope.binding_sha256 != binding {
             return Err(VerifyError::Binding);
         }
-        Signature::from_slice(&envelope.signature)
-            .and_then(|s| key.public.verify_strict(&message, &s))
-            .map_err(|_| VerifyError::Signature)?;
+        if !verify_strict(&key.public, &message, &envelope.signature) {
+            return Err(VerifyError::Signature);
+        }
         let issued = envelope.issued_at_unix_ms;
         if issued > now_ms + CLOCK_SKEW_MS
             || issued < key.not_before.saturating_sub(CLOCK_SKEW_MS)
@@ -185,6 +185,32 @@ impl Verifier {
         }
         Ok(label)
     }
+}
+
+/// Verifies an Ed25519 signature with the rules of `VerifyStrict` in Go: the key and the commitment
+/// cannot have a small order.
+#[must_use]
+pub fn verify_strict(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
+    Signature::from_slice(signature).is_ok_and(|s| {
+        !key.is_weak() && !is_small_order(*s.r_bytes()) && key.verify(message, &s).is_ok()
+    })
+}
+
+/// Reports whether `point` is the encoding of a point of small order. `verify` accepts only
+/// canonical encodings of the commitment, so this does not need the slow decompression of
+/// `VerifyingKey::verify_strict`.
+fn is_small_order(mut point: [u8; 32]) -> bool {
+    /// The y coordinates of the 8 points.
+    const Y: [&[u8; 32]; 5] = [
+        b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        b"\x26\xe8\x95\x8f\xc2\xb2\x27\xb0\x45\xc3\xf4\x89\xf2\xef\x98\xf0\xd5\xdf\xac\x05\xd3\xc6\x33\x39\xb1\x38\x02\x88\x6d\x53\xfc\x05",
+        b"\xc7\x17\x6a\x70\x3d\x4d\xd8\x4f\xba\x3c\x0b\x76\x0d\x10\x67\x0f\x2a\x20\x53\xfa\x2c\x39\xcc\xc6\x4e\xc7\xfd\x77\x92\xac\x03\x7a",
+        b"\xec\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f",
+    ];
+    // The sign of x does not change the order.
+    point[31] &= 0x7f;
+    Y.contains(&&point)
 }
 
 fn replay_id(envelope: &FlowEnvelope) -> ReplayId {

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, Signer};
 use lattice::Label;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -35,7 +35,7 @@ pub struct Declassification<'a> {
 
 /// Makes a DSSE envelope in JSON. The key is the storage key of the node for the epoch.
 pub fn sign(
-    key: &SigningKey,
+    key: &impl Signer<Signature>,
     node: &str,
     epoch: u32,
     operation: &Declassification,
@@ -61,7 +61,7 @@ pub fn sign(
         },
     })
     .to_string();
-    let signature = key.sign(&pre_authentication(PAYLOAD_TYPE, statement.as_bytes()));
+    let signature = key.try_sign(&pre_authentication(PAYLOAD_TYPE, statement.as_bytes()))?;
     let envelope = json!({
         "payloadType": PAYLOAD_TYPE,
         "payload": STANDARD.encode(statement),
@@ -100,7 +100,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::Verifier;
+    use ed25519_dalek::{SigningKey, Verifier};
     use sha2::{Digest, Sha256};
 
     use super::*;

@@ -5,14 +5,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, SignatureError, Signer, SigningKey};
 use lattice::proto::{PublicKey, PublicKeys, Usage};
+use rustls::SignatureScheme;
+use rustls::pki_types::PrivatePkcs8KeyDer;
 
 use crate::sync::lock;
+use crate::tls::provider;
 
 /// The time between the arrival of a new key at this node and its first use. The other nodes get
 /// the key in this time.
 const PROPAGATION: Duration = Duration::from_secs(10);
+
+/// DER of a PKCS #8 private key with an Ed25519 seed, before the seed.
+const PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
 
 /// Rotation interval, and validity after the rotation.
 #[derive(Clone, Copy, Debug)]
@@ -21,9 +29,31 @@ pub struct Lifetime {
     pub validity: Duration,
 }
 
+/// A private key in the provider of TLS, which needs half the time of `ed25519_dalek`.
+pub struct PrivateKey(pub Arc<dyn rustls::sign::SigningKey>);
+
+impl PrivateKey {
+    fn new(seed: [u8; 32]) -> io::Result<Self> {
+        let key = PrivatePkcs8KeyDer::from([&PKCS8_PREFIX[..], &seed].concat());
+        let key = provider().key_provider.load_private_key(key.into());
+        Ok(Self(key.map_err(io::Error::other)?))
+    }
+}
+
+impl Signer<Signature> for PrivateKey {
+    fn try_sign(&self, message: &[u8]) -> Result<Signature, SignatureError> {
+        let signature = self
+            .0
+            .choose_scheme(&[SignatureScheme::ED25519])
+            .and_then(|signer| signer.sign(message).ok())
+            .ok_or_else(SignatureError::new)?;
+        Signature::from_slice(&signature)
+    }
+}
+
 /// One key.
 pub struct NodeKey {
-    pub signing: SigningKey,
+    pub signing: PrivateKey,
     pub public: PublicKey,
     created: Instant,
 }
@@ -31,20 +61,23 @@ pub struct NodeKey {
 impl NodeKey {
     fn new(usage: Usage, lifetime: Lifetime) -> io::Result<Self> {
         let now = now_ms();
-        let signing = SigningKey::from_bytes(&random()?);
+        let seed = random()?;
         let valid = lifetime.rotation + lifetime.validity;
         let public = PublicKey {
             node: String::new(),
             usage: usage.into(),
             // Keys do not survive a restart, and the time makes the epoch unique.
             epoch: (now / 1000) as u32,
-            key: signing.verifying_key().to_bytes().to_vec(),
+            key: SigningKey::from_bytes(&seed)
+                .verifying_key()
+                .to_bytes()
+                .to_vec(),
             not_before_unix_ms: now,
             not_after_unix_ms: now.saturating_add_unsigned(valid.as_millis() as u64),
             proof: Vec::new(),
         };
         Ok(Self {
-            signing,
+            signing: PrivateKey::new(seed)?,
             public,
             created: Instant::now(),
         })
@@ -184,7 +217,7 @@ mod tests {
                 validity: hour,
             };
             let mut key = NodeKey::new(usage, life).unwrap();
-            key.signing = SigningKey::from_bytes(&bytes("seed").try_into().unwrap());
+            key.signing = PrivateKey::new(bytes("seed").try_into().unwrap()).unwrap();
             key.public.epoch = vector["epoch"].as_u64().unwrap() as u32;
             assert_eq!(key.report(text("node")).proof, bytes("proof"), "{vector}");
         }

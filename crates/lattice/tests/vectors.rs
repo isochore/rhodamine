@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fs};
 
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use lattice::{Guard, Label, NonceCache, Transform, Verifier, proto};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -118,7 +118,7 @@ fn signatures() {
         let got = VerifyingKey::from_bytes(&unhex(&c.public_key)).is_ok_and(|key| {
             let signature = hex::decode(&c.signature).unwrap();
             let message = hex::decode(&c.message).unwrap();
-            Signature::from_slice(&signature).is_ok_and(|s| key.verify_strict(&message, &s).is_ok())
+            lattice::verify_strict(&key, &message, &signature)
         });
         assert_eq!(got, c.valid, "{}", c.name);
     }
