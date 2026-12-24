@@ -15,8 +15,8 @@ pub use envelope::{
     FLOW_HEADER, decode_header, encode_header, http_binding, message_binding, response_binding,
     sign,
 };
-pub use label::{Guard, Label, OutOfRange, Transform, declassify, lineage};
-pub use sink::{declassifier_uri, guard_applies, mcp_tools};
+pub use label::{Guard, Label, OutOfRange, Transform, declassify};
+pub use sink::{Members, declassifier_uri, guard_applies, mcp_tools, members};
 pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError};
 
 /// Generated types of `api/proto/v1alpha1`.

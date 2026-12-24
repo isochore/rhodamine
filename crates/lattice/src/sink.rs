@@ -1,7 +1,7 @@
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::de::{Deserializer, Error, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::proto::{DeclassifierBinding, SinkGuard};
@@ -57,63 +57,77 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 /// if the body is not a JSON-RPC message that all parsers read in the same way.
 #[must_use]
 pub fn mcp_tools(body: &[u8]) -> Option<Vec<String>> {
-    let messages: Vec<Members> = match body.iter().find(|b| !b.is_ascii_whitespace())? {
+    let messages: Vec<&RawValue> = match body.iter().find(|b| !b.is_ascii_whitespace())? {
         b'[' => serde_json::from_slice(body).ok()?,
         _ => vec![serde_json::from_slice(body).ok()?],
     };
     let mut tools = Vec::new();
-    for message in &messages {
-        let method: Option<String> = message.get("METHOD").ok()?;
-        let params: Option<Members> = message.get("PARAMS").ok()?;
+    for message in messages {
+        let [method, params] = members(message.get(), ["method", "params"]).ok()?;
+        let method: Option<String> = serde_json::from_str(method.map_or("null", |m| m.1)).ok()?;
+        let params = params.map(|m| m.1).filter(|value| *value != "null");
         if method.as_deref() == Some("tools/call") {
-            tools.push(params?.get("NAME").ok()??);
+            let [name] = members(params?, ["name"]).ok()?;
+            tools.push(serde_json::from_str(name?.1).ok()?);
+        } else if let Some(params) = params {
+            let [] = members(params, []).ok()?;
         }
     }
     Some(tools)
 }
 
-/// The members of a JSON object. Some servers ignore the case of names, and
-/// parsers disagree about the second of two equal names. A lookup thus ignores
-/// the case and fails if two names match.
-struct Members(Vec<(String, Box<RawValue>)>);
+/// The names and the values of some members of a JSON object, as slices of its text.
+pub type Members<'a, const N: usize> = [Option<(&'a str, &'a str)>; N];
 
-impl Members {
-    fn get<T: serde::de::DeserializeOwned>(&self, upper_name: &str) -> Result<Option<T>, ()> {
-        let mut found = self.0.iter().filter(|(name, _)| {
-            name.chars()
-                .flat_map(char::to_uppercase)
-                .eq(upper_name.chars())
-        });
-        match (found.next(), found.next()) {
-            (None, _) => Ok(None),
-            (Some((_, value)), None) => {
-                serde_json::from_str::<Option<T>>(value.get()).map_err(|_| ())
+/// Finds members of a JSON object by name. Some parsers ignore the case of
+/// names, and parsers disagree about the second of two equal names. This
+/// function thus ignores the case and fails if two names match.
+///
+/// # Errors
+///
+/// The text is not one JSON object, or two names match. The error can quote the text.
+pub fn members<'a, const N: usize>(
+    object: &'a str,
+    names: [&str; N],
+) -> serde_json::Result<Members<'a, N>> {
+    struct Pick<'n, const N: usize>([&'n str; N]);
+
+    impl<'de, const N: usize> Visitor<'de> for Pick<'_, N> {
+        type Value = Members<'de, N>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found = [None; N];
+            while let Some((name, value)) = map.next_entry::<&RawValue, &RawValue>()? {
+                let text: String = serde_json::from_str(name.get()).map_err(A::Error::custom)?;
+                let same = |name: &&str| fold(name).eq(fold(&text));
+                let Some(index) = self.0.iter().position(same) else {
+                    continue;
+                };
+                if found[index].replace((name.get(), value.get())).is_some() {
+                    return Err(A::Error::custom("a member is ambiguous"));
+                }
             }
-            _ => Err(()),
+            Ok(found)
         }
     }
+
+    let mut parser = serde_json::Deserializer::from_str(object);
+    let found = parser.deserialize_map(Pick(names))?;
+    parser.end()?;
+    Ok(found)
 }
 
-impl<'de> Deserialize<'de> for Members {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Collect;
-        impl<'de> Visitor<'de> for Collect {
-            type Value = Members;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Members, A::Error> {
-                let mut members = Vec::new();
-                while let Some(member) = map.next_entry()? {
-                    members.push(member);
-                }
-                Ok(Members(members))
-            }
-        }
-        deserializer.deserialize_map(Collect)
-    }
+// The two characters outside ASCII are equal to `s` and `k` in Unicode case folding.
+fn fold(name: &str) -> impl Iterator<Item = char> {
+    name.chars().map(|c| match c {
+        '\u{17f}' => 's',
+        '\u{212a}' => 'k',
+        c => c.to_ascii_lowercase(),
+    })
 }
 
 /// Returns the value of `x-laminar-declassifier-uri`: the endpoint of the

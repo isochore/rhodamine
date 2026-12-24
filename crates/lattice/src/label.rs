@@ -1,7 +1,5 @@
 use core::fmt;
 
-use sha2::{Digest, Sha256};
-
 use crate::proto;
 
 /// An element of the lattice, with the metadata of its emission.
@@ -92,15 +90,6 @@ impl Label {
             compartments: word as u64,
         }
     }
-}
-
-/// Returns the two Bloom filter bits of a source.
-#[must_use]
-pub fn lineage(source: &str) -> u32 {
-    let digest = Sha256::digest(source);
-    let first = digest[0] % 32;
-    let second = (first + 1 + digest[1] % 31) % 32;
-    1 << first | 1 << second
 }
 
 /// The upper bound of a sink.

@@ -71,11 +71,6 @@ fn labels() {
         want: String,
     }
     #[derive(Deserialize)]
-    struct Lineage {
-        source: String,
-        want: u32,
-    }
-    #[derive(Deserialize)]
     struct Declassify {
         label: L,
         permitted: T,
@@ -88,7 +83,6 @@ fn labels() {
         satisfies: Vec<Satisfies>,
         meet: Vec<Binary<G>>,
         bytes: Vec<Bytes>,
-        lineage: Vec<Lineage>,
         declassify: Vec<Declassify>,
     }
     let v: Vectors = read("label.json");
@@ -103,9 +97,6 @@ fn labels() {
     }
     for c in v.bytes {
         assert_eq!(hex::encode(c.label.0.to_bytes()), c.want);
-    }
-    for c in v.lineage {
-        assert_eq!(lattice::lineage(&c.source), c.want, "{:?}", c.source);
     }
     for c in v.declassify {
         let transform = c.permitted.0.meet(c.requested.0);

@@ -64,9 +64,10 @@ fn nonce_cache_rotates_after_the_clock_moves_back() {
 
 proptest! {
     #[test]
-    fn a_label_passes_only_with_a_known_epoch(l in label()) {
+    fn a_label_passes_only_with_a_known_epoch(l in label(), epoch in 0..4u32) {
+        let l = l.with_epoch(epoch);
         let got = translator().translate(l);
-        match l.flags >> 8 {
+        match epoch {
             2 => prop_assert_eq!(got, Ok(l)),
             1 => {
                 let moved = l.compartments & !(1 << 3) | (l.compartments >> 3 & 1) << 5;
@@ -74,14 +75,6 @@ proptest! {
             }
             _ => prop_assert_eq!(got, Err(VerifyError::DictionaryEpoch)),
         }
-    }
-
-    #[test]
-    fn a_label_of_the_previous_epoch_is_translated(l in label()) {
-        let got = translator().translate(l.with_epoch(1)).unwrap();
-        prop_assert_eq!(got.flags >> 8, 2);
-        prop_assert_eq!(got.compartments >> 3 & 1, 0);
-        prop_assert_eq!(got.compartments | 1 << 3 | 1 << 5, l.compartments | 1 << 3 | 1 << 5);
     }
 
     #[test]
