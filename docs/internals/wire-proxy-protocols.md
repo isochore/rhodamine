@@ -93,7 +93,7 @@ condition(mcpTools) matches  <=>  tools is UNKNOWN, or one of the tools is in mc
 
 Two JSON parsers can select different values if a member exists two times. The application could thus show the proxy a harmless tool and call a different one. Some parsers ignore the case of a name, so `Name` and `name` are the same name in this comparison. This includes the two characters outside ASCII that become `s` and `k` in lower case. `UNKNOWN` makes each condition match, so an attacker gets the strictest guards.
 
-Example: a guard for `payments` has `mcpTools: [issue_refund]` and `minIntegrity: 192`. An agent with integrity 64 sends `{"params":{"name":"list_orders","name":"issue_refund"}}`. The names are `UNKNOWN`, so the guard applies, and the proxy answers with 403.
+Example: a guard for `payments` has `mcpTools: [issue_refund]` and `minIntegrityTier: 192`. An agent with integrity 64 sends `{"params":{"name":"list_orders","name":"issue_refund"}}`. The names are `UNKNOWN`, so the guard applies, and the proxy answers with 403.
 
 The proxy also puts a copy of the envelope into the JSON-RPC message. A gateway removes the header of a request, and the proxy of the server behind it then reads the copy. The copy has an empty destination and its own signature. A gateway does not accept it, so a server cannot use it to send its own request. See [MCP and A2A](envelope.md#mcp-and-a2a).
 
@@ -178,7 +178,7 @@ NATS has text lines. The proxy reads the line, the headers, and the payload of e
 | Direction | Message | Handling |
 | :--- | :--- | :--- |
 | Client to server | `PUB`, `HPUB` | Changes `PUB` to `HPUB`, removes all envelopes, and adds one |
-| Server to client | `MSG`, `HMSG` | Verifies and removes the envelope, and joins its label. Drops the message if the envelope is not valid. |
+| Server to client | `MSG`, `HMSG` | Verifies the envelope, and joins its label. The envelope stays in the message. Drops the message if the envelope is not valid. |
 | Server to client | `INFO` | Reduces `max_payload` by 2,048 bytes, so that the envelope has space |
 | Client to server | `CONNECT` | Requires headers |
 | Both | An operation that the proxy does not know | Closes the connection |

@@ -44,7 +44,7 @@ Only an attested declassifier lowers a label. No restart, time limit, or command
 
 ### How does a lease include the labels of other leases?
 
-The clamp of a lease keeps the label of each lease that was active at the same time. [High-water mark for leases](../concepts/label-algorithms.md#high-water-mark-for-leases) has the proof.
+The high-water mark of a lease keeps the label of each lease that was active at the same time. [High-water mark for leases](../concepts/label-algorithms.md#high-water-mark-for-leases) has the proof.
 
 | Alternative | What goes wrong |
 | :--- | :--- |
@@ -358,7 +358,7 @@ It reads the complete state from the cgroups and from the container runtime. It 
 
 ### How does a node prove its name?
 
-The controller reads the name from the ServiceAccount token or from the SVID. The node also signs each public key that it reports with the related private key.
+The controller reads the name from the ServiceAccount token or from the SVID (the X.509 certificate from SPIFFE). The node also signs each public key that it reports with the related private key.
 
 | Alternative | What goes wrong |
 | :--- | :--- |
@@ -407,6 +407,14 @@ Only with `controller.removeNodeTaint`, which is off by default. The taint keeps
 ### Why do the agent and the proxy share one pod?
 
 The proxy reads the maps of its agent, so both must have the same version. The agent is a native sidecar: it starts before the proxy and stops after it. It can thus export the last events.
+
+### Is a container of Laminar `privileged`?
+
+No. The containers on a node have only [added capabilities](../operations/security.md). The chart mounts the network namespaces, the directories of the pods, and the directory of the runtime with `HostToContainer`. The components only read these mounts.
+
+| Alternative | What goes wrong |
+| :--- | :--- |
+| `mountPropagation: Bidirectional` | Kubernetes rejects a pod with this value if the container is not `privileged`. |
 
 ### What does a gateway do without an envelope?
 

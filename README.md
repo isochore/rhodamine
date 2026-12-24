@@ -12,10 +12,10 @@ Your containers don't change. eBPF programs and a node proxy do the work outside
 An AI agent or a service often has these three things at the same time:
 
 1. access to sensitive data, such as a customer database
-2. untrusted input, such as a web page, an email, or the output of an MCP tool
+2. untrusted input, such as a web page, an email, or the output of a Model Context Protocol (MCP) tool
 3. permission to send data out or to change something through an internal API
 
-A prompt injection or an SSRF attack uses the full authority of such a pod. NetworkPolicy, mTLS, and OPA permit the attack, because the identity of the pod is correct. They don't know what the pod read before.
+A prompt injection or a server-side request forgery (SSRF) attack uses the full authority of such a pod. NetworkPolicy, mTLS, and OPA permit the attack, because the identity of the pod is correct. They don't know what the pod read before.
 
 ## What Laminar does
 
@@ -62,7 +62,7 @@ spec:
 
 * Before the pod reads customer data, it can use the internet. After it reads customer data, it can't.
 * Data from the internet has integrity 0 by default. After the pod reads a web page, it can't send a `POST` request to `payments`. A `GET` request still works.
-* If the pod sends data to a different governed pod, the label goes with the data. The second pod then has the same limits.
+* If the pod sends data to a different governed pod, the label goes with the data. A governed pod is a pod that at least one policy selects. The second pod then has the same limits.
 
 A label only becomes stricter. The one way to make it less strict is a declassifier that you trust: a service that removes the sensitive part and gets a signed receipt for it.
 

@@ -44,7 +44,7 @@ Laminar keeps a label for each subject. A subject is a pod by default. The label
 
 * A source gives a label to its data. When data arrives, its label joins the label of the subject. The join is the strictest combination of both.
 * A guard gives the highest label that a sink accepts. A flow is possible only if the label of the subject is not above the guard.
-* The label goes with the data to a different governed pod, and joins the label of the receiver.
+* The label goes with the data to a different governed pod, and joins the label of the receiver. A governed pod is a pod that at least one policy selects.
 
 The order $\sqsubseteq$ means "not stricter than". Let $L$ be the label of a subject $p$. Let $\mathrm{Static}(p)$ be the flows that all other controls permit for its identity. Let $G(f)$ be the guard of a flow $f$, which depends on the destination and on the request. The effective authority of the subject is this set:
 
@@ -137,6 +137,8 @@ The file [`claims-triage-agent.yaml`](claims-triage-agent.yaml) has all objects 
 | Guard `guard-payment-settlement-mutations` | `POST`, `PUT`, `PATCH`, and `DELETE` to the Service `settlement-ledger-api` | secrecy 192 at most, `CustomerPII` and `PaymentCard`, integrity 128 at least |
 
 ### The attack
+
+The [eBPF programs and the wire proxy](architecture.md#components) are the parts of Laminar that see the traffic of the pod.
 
 ```mermaid
 sequenceDiagram

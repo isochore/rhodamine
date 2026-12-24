@@ -122,7 +122,7 @@ The sequence on the left is necessary. If the proxy reads the label before the d
 
 A message without a tunnel has its label in the header, and the header is gone when a later part of the body arrives. If the label of the subject rises during such a transfer, the proxy cannot correct the header. It resets the message.
 
-Example: an agent uploads a file to `reports.internal`, whose guard has `maxSecrecy: 64`. After 10 MiB, a different process of the agent opens a Secret with secrecy 192. The next part of the body, 64 KiB at most, does not satisfy the guard. The proxy resets the connection, and the server gets an incomplete body.
+Example: an agent uploads a file to `reports.internal`, whose guard has `maxSecrecyTier: 64`. After 10 MiB, a different process of the agent opens a Secret with secrecy 192. The next part of the body, 64 KiB at most, does not satisfy the guard. The proxy resets the connection, and the server gets an incomplete body.
 
 The proxy compares the label again only if the label, the rules, or the policy set changed. A comparison with the last values is sufficient for all other parts.
 
@@ -191,7 +191,7 @@ request(r from the application):
     send a; for each part of the body: receive(part)
 ```
 
-* The proxy reads a body into memory only in two cases: a CloudEvent for the cluster, and JSON for the cluster or for a guard with `mcpTools`. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches.
+* The proxy reads the body of a request into memory for a CloudEvent to the cluster, and for a declassifier. It also does this for JSON in a `POST` request to the cluster or for a guard with `mcpTools`. It reads the JSON answer to an MCP or A2A call in the same way. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches.
 * The envelope has the address that the application selected, before the selection of the endpoint. The gateway behind this address thus finds its own address.
 * A connection to a server belongs to one connection of a client. Two clients never share one, because the label of a tunnel applies to all its data.
 * The proxy sends a request again only if a used connection closed before it took the request. It does all checks again.
@@ -302,15 +302,15 @@ In `ContextLeaseScope`, each inbound HTTP request is a subject. [Context leases]
 request arrives:
     id = 16 random bytes, as 32 hexadecimal digits
     lease[id].label = bottom
-    lease[id].clamp = join of the labels of all active leases
+    lease[id].high_water_mark = join of the labels of all active leases
     send the request to the application with x-laminar-lease: id
 
 data with label s arrives for lease k:
     lease[k].label = lease[k].label join s
-    for each other active lease j: lease[j].clamp = lease[j].clamp join s
+    for each other active lease j: lease[j].high_water_mark = lease[j].high_water_mark join s
 
 label(k) for a request or a response of lease k:
-    strict:  direct label of the pod join lease[k].label join lease[k].clamp
+    strict:  direct label of the pod join lease[k].label join lease[k].high_water_mark
     else:    direct label of the pod join lease[k].label
 
 the response ends, or its connection closes:
@@ -375,7 +375,7 @@ Addresses, aliases, and the control records of DNS (`SOA`, `NS`, `OPT`, and thos
 * If two names have the same address, both rules apply to it. The source labels are joined, and both guards must permit the data. An attacker who points a permitted name to the address of a denied one thus gets the rules of both.
 * Before a new policy set becomes active, the proxy copies the names of the old set to it. A pod does not have to ask again.
 
-Each policy set can have 16,384 addresses from DNS. The queries of pods use half of this number at most. A pod that asks for many names thus cannot stop the names of the policy.
+Each policy set can have 16,384 rules from DNS answers. An address uses one rule for each port and protocol. The queries of pods use half of this number at most. A pod that asks for many names thus cannot stop the names of the policy.
 
 An application can also connect to an address without a query. The proxy thus resolves each exact name in a policy each 30 seconds. This is not possible for a pattern with a wildcard, because no query gives all names. [DNS names and CIDR blocks](../concepts/policies.md#dns-names-and-cidr-blocks) tells which one to use for a source of secrets.
 
@@ -442,7 +442,7 @@ The process stores nothing on a disk. A restart has these effects:
 | Rules from DNS | They are in the map `fqdn_rules`, and the new process continues with them. |
 | Replay cache | It is empty. If the new process gets a copy of an envelope from a gateway in the 5 seconds of its validity, it accepts it. |
 
-The proxy writes the present time to the map `heartbeat` each second. If the value is old, the kernel denies the connections that need the proxy, or permits them with `FailOpen`. See [Failure mode](../concepts/policies.md#failure-mode). While the process stops, it does not write this value.
+The proxy writes the present time to the map `heartbeat` each second. If the value is old, the kernel denies the connections that need the proxy, or permits them with `FailOpenWithAlert`. See [Failure mode](../concepts/policies.md#failure-mode). While the process stops, it does not write this value.
 
 The process is ready when it has the complete configuration and the key ring has its own keys. [Life of a node key](control-plane.md#life-of-a-node-key) describes the wait. [Drain of the wire proxy](../operations/upgrade.md#drain-of-the-wire-proxy) describes an update.
 

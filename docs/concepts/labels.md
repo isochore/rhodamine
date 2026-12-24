@@ -1,6 +1,6 @@
 # Labels
 
-A label describes the data that a subject received. A subject is a pod, a process, or one request, as the [scope](#scope-of-a-subject) selects. The wire proxy and the eBPF programs join the label of new data into the label of the subject before the application receives the data. They compare the label with the guards before the subject sends data.
+A label describes the data that a subject received. A subject is a pod, a process, or one request, as the [scope](#scope-of-a-subject) selects. The [wire proxy and the eBPF programs](architecture.md#components) join the label of new data into the label of the subject before the application receives the data. They compare the label with the guards before the subject sends data.
 
 A label has 16 bytes:
 

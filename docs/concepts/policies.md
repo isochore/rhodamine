@@ -74,7 +74,7 @@ A source has the field `match`, and a guard has the field `target`. Both use the
 | `kubernetesService` | All addresses of one Service. The default for `namespace` is the namespace of the policy. | 1 |
 | `mcpServers` | Model Context Protocol servers in the form `mcp://<host>[:<port>]`. The host is a Service, such as `mcp://name.namespace.svc`, an address, or a DNS name. | 64 |
 | `excludeCIDRs` | Removes addresses from `cidrBlocks`. It has no effect on the other fields. | 256 |
-| `ports` | TCP and UDP ports. For a Service, these are service ports. If the field is absent, all ports match. | 64 |
+| `ports` | TCP and UDP ports. For a Service, these are service ports. If the field is absent, all ports match. A guard with `ports` applies to SCTP only for a port of a Service. | 64 |
 | `httpMethods` | HTTP methods in upper case. Only in a guard. | 16 |
 | `mcpTools` | Names of MCP tools, with the wildcards `*` and `?`. Only in a guard. | 64 |
 | `protocol` | `Kafka` or `NATS`. The proxy detects HTTP, MCP, and A2A. | |

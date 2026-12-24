@@ -116,7 +116,7 @@ A compromised node controls the labels of its own pods, and [Root on a node](../
 
 | Attack | Defence | What remains |
 | :--- | :--- | :--- |
-| Read the configuration of a different node, or publish a key for it | The node name comes from the token or the SVID, and not from the message. A public key needs a signature of its private key. | None |
+| Read the configuration of a different node, or publish a key for it | The node name comes from the token or the SVID (the X.509 certificate from SPIFFE), and not from the message. A public key needs a signature of its private key. | None |
 | Pretend to be the controller | TLS with the CA of the controller, or a SPIFFE ID | A person who can write the Secret `controller-ca` |
 | Continue after the removal of the node | The controller ends the stream, and reads the `Node` object before it sends a private key | A live key stays valid for 10 minutes if you do not delete the `FlowNode` object. |
 | Use all authentications of the API server | One authentication at a time for each client address | A pod in the host network can delay the agent of its node. |
@@ -178,6 +178,7 @@ These paths carry data without a label, and no guard applies to them:
 * a write to a volume, and a shared store with data of more than one type
 * a pod that no policy selects, after it received data
 * a process of the node that is not in a pod, for example a proxy that `systemd` starts
+* the API server of k3s, which is a process of the node and serves `pods/proxy`
 * an address that `kube-proxy` replaces, for example at a node port
 
 [Data that Laminar does not see](../limits.md#data-that-laminar-does-not-see) and [Node ports and replaced source addresses](../limits.md#node-ports-and-replaced-source-addresses) have the correction for each of them.

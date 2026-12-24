@@ -203,7 +203,7 @@ support     support-agent   S=0 C={} I=0   support/support-agent
 
 ## Read the customer data
 
-After the agent reads the customer data, it cannot use the internet. The wire proxy refuses the DNS query for the name, because a name can also carry data. The kernel refuses a connection to an address. Requests in the cluster still work.
+After the agent reads the customer data, it cannot use the internet. The [wire proxy](concepts/architecture.md#components) refuses the DNS query for the name, because a name can also carry data. The kernel refuses a connection to an address. Requests in the cluster still work.
 
 ```console
 $ kubectl exec --namespace support support-agent -- wget -qO- http://customers.data/customers.csv

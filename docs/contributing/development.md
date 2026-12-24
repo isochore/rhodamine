@@ -73,7 +73,7 @@ A program must pass the verifier of each kernel that has its features, from 5.15
 
 The maps stay in the kernel during an upgrade, and the new agent copies the entries if the size of a value changed. `newMapCopy` in `pkg/datapath/copy.go` gives these rules:
 
-* Add a field only at the end of a value. If the size of the key or the type of the map changes, `newMapCopy` needs a conversion, as for `fqdn_rules`.
+* Add a field only at the end of a value. If the size of the key or the type of the map changes, `newMapCopy` returns an error, and the agent does not start. Such a change needs a new conversion there.
 * Don't replace an entry of a hash map if a program must always find it. The kernel adds the new element and then removes the old one, and a different arm64 CPU can see the removal first. Change the entry in place with a program, as `change_pod` does, or use a trie.
 * If the value has a new label, add its position to `labelOffsets`. The copy joins these labels while the old programs still write to the old map.
 * If the wire proxy opens the map, add it to `wireMaps`.

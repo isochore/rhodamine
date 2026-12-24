@@ -39,7 +39,7 @@ char _license[] SEC("license") = "Dual BSD/GPL";
 		}                                               \
 	} while (0)
 
-/* Section 4.4: a pod that the agent does not know yet. */
+/* A pod that the agent does not know yet. */
 static __always_inline int unregistered(struct __sk_buff *skb, const struct subject *s, struct packet *p, bool egress)
 {
 	struct report r = {
@@ -1061,7 +1061,7 @@ int BPF_PROG(process_exit, struct task_struct *task)
 	return 0;
 }
 
-/* The check of rule 8 for the wire proxy, which accepts connections for a pod with a lease. */
+/* Finds a client on the node for the wire proxy, which accepts connections for a pod with a lease. */
 SEC("cgroup/skb")
 int node_client(struct __sk_buff *skb)
 {
@@ -1154,9 +1154,9 @@ static long move_peer(void *map, const struct addr *key, struct peer *p, void *c
 }
 
 /*
- * Section 8.4. The agent starts this program with BPF_PROG_TEST_RUN, because user
- * space has no atomic access to these labels. A syscall program is sleepable, and
- * Linux 5.15 permits only preallocated maps in a sleepable program.
+ * The agent starts this program with BPF_PROG_TEST_RUN, because user space has no
+ * atomic access to these labels. A syscall program is sleepable, and Linux 5.15
+ * permits only preallocated maps in a sleepable program.
  */
 SEC("tc")
 int move_compartments(struct __sk_buff *skb)

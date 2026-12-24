@@ -78,7 +78,7 @@ This table shows who changes a map, and what occurs if it has no space:
 | `clients`, `throttle` | Programs | The kernel removes the oldest entry. |
 | `events` | Programs | The event is lost, and `lost_events` counts it. |
 
-If a program finds no space in a map, it also sends the event `MAP_FULL`.
+If an operation fails for this reason, the program also sends the event `MAP_FULL`. If `tasks` is full, no operation fails, and the program sends no event.
 
 A map that contains a label is never an LRU map. An LRU map removes an old entry to get space for a new one. For a label, this is a silent change to $\bot$. The two LRU maps have no labels. After a removal from `throttle`, an event occurs two times. After a removal from `clients`, the guards apply to a connection that did not need them.
 
@@ -126,7 +126,7 @@ join(dst, src):
         new.lineage   = old.lineage | src.lineage
         new.flags     = (old.flags | src.flags) & HWM_CLAMPED
         if new == old:
-            return no change
+            return changed if the first step added a bit, else no change
         if compare_and_swap(dst.tiers, old, new) succeeds:
             return changed
     return failed
@@ -203,7 +203,7 @@ read(map, key):
 
 The copy is correct if the element belonged to the key during the full read. For a wrong result, the CPU must stop at three places of one attempt. In the same time, the memory must change to a different key and back.
 
-The agent writes `geneve_keys` and adds to `peers`. It waits for a grace period of RCU between two such updates. Thus no program still reads the memory that the next update uses.
+The agent writes `geneve_keys` and adds to `peers`. It waits for a grace period of RCU (read-copy-update) between two such updates. Thus no program still reads the memory that the next update uses.
 
 ## Policy sets
 

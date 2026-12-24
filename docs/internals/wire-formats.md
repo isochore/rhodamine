@@ -48,7 +48,7 @@ The flags describe one emission of a label. They are not a part of the lattice, 
 | :--- | :--- | :--- | :--- | :--- |
 | 0 | Reserved | Writes 0 | Ignores it | 0 |
 | 1 | `DECLASSIFIED` | 1 if an attested declassifier made the label | Uses it only for the response of a declassifier | 0 |
-| 2 | `HWM_CLAMPED` | 1 if the clamp of a lease raised the label | Keeps it | OR |
+| 2 | `HWM_CLAMPED` | 1 if the high-water mark of a lease raised the label | Keeps it | OR |
 | 3 to 7 | Not used | Writes 0 | Ignores them | 0 |
 | 8 to 15 | `EPOCH` | The low 8 bits of the dictionary epoch | Translates the compartments with it, then writes its own epoch | 0 |
 

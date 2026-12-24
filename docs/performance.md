@@ -180,7 +180,7 @@ The constant changes were one rollout of 10 pods each 5 s, and one change of a p
 | Configuration that both replicas send to the nodes | | 1.5 MB/s | 4.1 MB/s |
 | Requests of the controllers to the API server | 1/s | 7/s | 22/s |
 
-The pods sent almost no traffic, so the values of `wire` are only the cost of the configuration. The last column is from an earlier build, which used more CPU: with the constant changes, 448 m for the controller with the lease, and 127 m for the agent of the median node.
+The pods sent almost no traffic, so the values of `wire` are only the cost of the configuration. The values of the last column are from an older version, which used more CPU. With the constant changes, that version used 448 m for the controller with the lease. The agent of the median node used 127 m.
 
 ### Time until a change has an effect
 
@@ -235,7 +235,6 @@ There are no values for these cases:
 
 * HTTP/2 and gRPC, and TCP connections that the proxy forwards without a change
 * TLS interception and `ContextLeaseScope`
-* A cluster with many nodes, pods, or policies
 
 ## Repeat the measurements
 

@@ -93,7 +93,7 @@ The new proxy has new keys. The other nodes reject its connections until the con
 
 ### Labels and connections
 
-The programs and the maps are pinned in `/sys/fs/bpf/laminar`, so they operate without the agent. The new agent replaces each program in one step. No packet passes without a check. The labels of pods are in the maps and stay.
+The programs and the maps are pinned in `/sys/fs/bpf/laminar`, so they operate without the agent. The new agent replaces each program in one step, or attaches the new program before it removes the old one. No packet passes without a check. The labels of pods are in the maps and stay.
 
 The agent also reads its last configuration from `/run/laminar`. It can thus register new pods before it has a connection to the controller.
 

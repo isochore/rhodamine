@@ -42,12 +42,14 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | :--- | :--- |
 | IPv4-mapped IPv6 address | The same as the IPv4 address. All keys use the mapped form. |
 | MPTCP | The same as TCP, because Go and other runtimes open MPTCP sockets by default. In `TaskScope`, the application gets `ENOPROTOOPT` and uses TCP. The packets of MPTCP belong to subflows, and the kernel cannot find their process. |
-| UDP, UDP-Lite, SCTP, DCCP | The rules for the port apply. |
+| UDP | The rules for the port apply. |
+| SCTP | The rules for all ports apply. A rule for a Service also applies to its SCTP ports. A `ports` field selects only TCP and UDP ports. |
+| UDP-Lite, DCCP | Only the rules for all ports apply. |
 | ICMP and other protocols | Only the rules for all ports apply. |
 | Raw IP socket | The same as each other packet. |
 | Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. |
 | Packet that leaves with IPv4 options, except IGMP, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. |
-| IPv6 packet with more than six extension headers, or a packet that is not IP | Dropped |
+| IPv6 packet with six or more extension headers, or a packet that is not IP | Dropped |
 | Loopback | It stays in the subject, and no guard applies. |
 
 ## Connection to the wire proxy
@@ -85,7 +87,7 @@ For a DNS query over UDP, no `accept` exists. The egress program makes the entry
 
 The listeners of the wire proxy are in the network namespace of the pod. If the wire proxy does not run, a process of the pod can open the same port. It would then receive the data of a different process in place of the wire proxy.
 
-The wire proxy marks its listeners with an entry in `proxied`, which only a process with access to the pinned maps can write. The programs then write a value into the field `priority` of each loopback packet, because the loopback device keeps this field:
+The wire proxy marks its listeners with an entry in `proxied`, which only a process with access to the pinned maps can write. The programs then write a value into the field `priority` of each loopback packet, because the loopback device keeps this field. The packet carries the stamp, so the check does not depend on the time when an entry in `flows` is deleted:
 
 | Stamp | Written by | Checked by the receiver |
 | :--- | :--- | :--- |
@@ -178,7 +180,7 @@ These rules apply to processes:
 | End of a process | The entry is deleted. The label of the pod does not get it. |
 | Files, shared memory, Unix sockets, loopback connections between processes | Laminar does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
 
-If a pod changes from `TaskScope` to a different scope, the labels of its processes and of its open flows join the pod. During the change, each new label joins the process and also the pod.
+If a pod changes from `TaskScope` to a different scope, the labels of its processes and of its open flows join the pod. If a pod changes to `TaskScope`, each new label joins the process and also the pod. This continues until the wire proxy confirms the new policy set, because the proxy and the kernel do not change at the same time.
 
 ### Accepted connections
 
@@ -224,7 +226,7 @@ With `Allow`, the packets pass, and the agent reports them.
 
 The agent writes an entry with the flag `PENDING` as soon as the cgroup of the pod exists. The network continues to treat the pod as not registered, but its processes already get labels. A container that starts early and opens a Secret thus has the label when the network opens.
 
-A pod can have a network without the programs in three cases: the DaemonSet does not run yet on a new node, the machine starts again, or the agent cannot run. The label of such a pod does not contain the data of that time, and no later step can find it. The agent thus reports the boot ID of the machine and the start of the enforcement. The controller compares them with the start of each container. [Pods without enforcement](../concepts/policies.md#pods-without-enforcement) describes the condition, and [Taint for new nodes](../installation.md#taint-for-new-nodes) prevents the first case.
+A pod can have a network without the programs in three cases: the DaemonSet does not run yet on a new node, the machine starts again, or the agent cannot run. The label of such a pod does not contain the data of that time, and no later step can find it. The agent thus reports the boot ID of the machine and the start of the enforcement. The start of the enforcement is the time of the pin `enforced` in `/sys/fs/bpf/laminar`. The agent makes this pin one time, so a restart or an update does not change the time. The controller compares both values with the start of each container. [Pods without enforcement](../concepts/policies.md#pods-without-enforcement) describes the condition, and [Taint for new nodes](../installation.md#taint-for-new-nodes) prevents the first case.
 
 When the agent loads the programs for the first time, it registers all pods that have a running container, without a policy set. An installation thus does not stop the pods of a cluster. After a restart of the machine, the runtime still lists the containers of the previous boot. They do not run, so this exception does not apply to them.
 
@@ -258,7 +260,7 @@ The ingress program for the pod runs later and does not see the outer header. It
 
 ### Tag, keys, and replay
 
-The tag is SipHash-2-4 ([Aumasson and Bernstein, 2012](https://doi.org/10.1007/978-3-642-34931-7_28)) with a key of 128 bits. It covers the key epoch, the VNI, the label, and the two inner addresses. SipHash is made for short messages, and it needs only operations that an eBPF program has. The tag has 64 bits. A tag of 32 bits is weak against an attacker who can send packets on the underlay.
+The tag is SipHash-2-4 ([Aumasson and Bernstein, 2012](https://doi.org/10.1007/978-3-642-34931-7_28)) with a key of 128 bits. It covers the key epoch, the virtual network identifier (VNI), the label, and the two inner addresses. SipHash is made for short messages, and it needs only operations that an eBPF program has. The tag has 64 bits. A tag of 32 bits is weak against an attacker who can send packets on the underlay.
 
 All nodes share the key. The option thus shows that a node of the cluster made it, but not which one. For TCP, the tunnel gives a stronger proof.
 
@@ -279,7 +281,7 @@ An eBPF program stays in the kernel while something refers to it. The agent pins
 | Event | State in the kernel |
 | :--- | :--- |
 | The agent stops | All programs continue with the last rules. New pods have no network. |
-| The agent starts | It opens the pins, replaces the program of each link in one step, and reads the pods and the policy sets from the maps. |
+| The agent starts | It opens the pins. It replaces the program of a cgroup, network namespace, or `tcx` link in one step. For each other link, it attaches the new program before it removes the old one. It then reads the pods and the policy sets from the maps. |
 | The wire proxy stops | Its heartbeat ends. Rules with `FailOpenWithAlert` change after 3 seconds. Redirected connections fail. |
 | The wire proxy starts | It opens the pins, deletes the old labels of flows, and makes its listeners again. |
 | The machine starts again | The BPF file system is empty. All labels in memory are lost. See [Labels and scopes](../limits.md#labels-and-scopes). |

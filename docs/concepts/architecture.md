@@ -1,6 +1,6 @@
 # Architecture
 
-Laminar has a control plane in one namespace and two programs on each node. The control plane compiles policies. The node programs give a [label](labels.md) to the data that each pod receives, and stop the flows that a guard does not accept.
+Laminar has a control plane in one namespace and two programs on each node. The control plane compiles policies. The node programs give a [label](labels.md) to the data that each pod receives, and stop the flows that a guard does not accept. A pod that at least one policy selects is a governed pod.
 
 This document describes the components, the start of a pod, and the path of a packet and of an HTTP request. It also gives the behavior when a component stops. [Design decisions](../internals/design-decisions.md) has the reasons for the design. [Kernel datapath](../internals/datapath.md), [Wire proxy](../internals/wire-proxy.md), and [Control plane](../internals/control-plane.md) describe each part in detail, and [Wire formats](../internals/wire-formats.md) has the layouts.
 
@@ -43,7 +43,7 @@ flowchart TB
 | :--- | :--- | :--- |
 | controller | Deployment | Compiles policies into policy sets, and finds the label of each pod at its start. It stores the public keys of the nodes, and sends the configuration to the agents and the enforcers. Each replica can serve them, and writes the `FlowNode` objects of its agents. Only the leader writes the status of the other objects, the Secrets of Laminar, and the ConfigMaps with CA certificates. |
 | agent | Container of the DaemonSet `node` | Loads the eBPF programs, registers the pods of its node, writes rules to the kernel, and collects the events. It is the only client of the controller on a node. |
-| wire proxy | Container of the DaemonSet `node` | Reads HTTP, gRPC, MCP, A2A, CloudEvents, Kafka, NATS, and DNS, applies the guards that need the content of a request, and signs labels. |
+| wire proxy | Container of the DaemonSet `node` | Reads HTTP, gRPC, Model Context Protocol (MCP), Agent2Agent (A2A), CloudEvents, Kafka, NATS, and DNS. It applies the guards that need the content of a request, and signs labels. |
 | eBPF programs | In the kernel of each node | Join labels and apply guards at each packet and at each connection. They continue to run when the agent stops. |
 | enforcer | Deployment, optional | Verifies signed labels for an Envoy gateway. See [Gateways](../guides/gateways.md). |
 | Envoy filter | WebAssembly module in Envoy, optional | Verifies signed labels in the gateway itself. |
@@ -53,7 +53,7 @@ flowchart TB
 | Component | Trusts | Does not trust |
 | :--- | :--- | :--- |
 | controller | The Kubernetes API | The node name in a message. It reads the name from the credential of the agent. |
-| agent | The controller, which it authenticates with a CA certificate or a SPIFFE ID. Also the kernel, the kubelet, and the container runtime of the node. | The applications |
+| agent | The controller, which it authenticates with a CA certificate or a [SPIFFE](https://spiffe.io) ID. Also the kernel, the kubelet, and the container runtime of the node. | The applications |
 | wire proxy | The agent, through a Unix socket that only root can open. The public keys from the controller. The wire proxy of a different node, for the pods of that node. | The applications, their headers, and all other network peers |
 | eBPF programs | The agent and the wire proxy, which write to the maps | The applications |
 | enforcer | The controller | The clients of the gateway |
@@ -86,6 +86,8 @@ The agent pins the programs and the maps in `/sys/fs/bpf/laminar`. These maps ha
 | `peers` | The addresses of all governed pods of the cluster |
 | `flows` | For each connection that goes to the wire proxy: the original destination |
 | `proxied` | The mark of each listener of the wire proxy, and the original destination of each connection that it accepted |
+
+A slot is the position of a pod in the map `labels`. [Direct label](labels.md#direct-label) describes the second label.
 
 A map that contains labels has no automatic removal of old entries, because that would remove a label without a report. If such a map is full, the operation fails, and the agent reports the event `MAP_FULL`.
 
@@ -228,7 +230,7 @@ sequenceDiagram
 3. For each HTTP request, it removes all `x-laminar-*` headers of the application. It keeps the value of `x-laminar-lease`, which selects the [lease](../guides/context-leases.md).
 4. It reads the label and compares it with each guard of the destination. If a guard does not accept the label, the proxy answers with HTTP 403, or sends the request to a [declassifier](../guides/declassification.md).
 5. It selects an endpoint of the Service and connects to it from the network namespace of the pod. The server thus sees the address of the pod, and a NetworkPolicy continues to apply. If the pod is new, the node of the server possibly does not know its address, and the application answers in place of the proxy. The proxy sends no data in this condition, and tries again for about 3 seconds.
-6. It compares the label again, because the connection took time, and sends the request. If the destination is in the cluster, it adds an envelope with the label. It does not send labels to destinations outside the cluster.
+6. It compares the label again, because the connection took time, and sends the request. If the destination is in the cluster, it adds an [envelope](../internals/envelope.md) with the label. An envelope binds a label to one message. It does not send labels to destinations outside the cluster.
 7. While it sends the body, it compares the label for each part. If the label increases above a guard, the proxy resets the request.
 8. It joins the source label of the server and the label in the response before the application receives the first byte.
 
@@ -280,11 +282,11 @@ The agent examines the kernel at its start and does not compare version numbers.
 
 | Capability | Needs | Without it |
 | :--- | :--- | :--- |
-| Process hooks | A kernel with the BPF LSM, or with `fmod_ret` programs. Both give the same function. `fmod_ret` needs `CONFIG_FUNCTION_TRACER`, and Linux 6.4 on arm64. | A pod gets the labels of its Secrets and volumes at its registration, and not at the first read. `AF_PACKET` sockets are not blocked. |
+| Process hooks | A kernel with the BPF LSM (Linux Security Module), or with `fmod_ret` programs. Both give the same function. `fmod_ret` needs `CONFIG_FUNCTION_TRACER`, and Linux 6.4 on arm64. | A pod gets the labels of its Secrets and volumes at its registration, and not at the first read. `AF_PACKET` sockets are not blocked. |
 | `TaskScope` | Process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
 | Geneve | `tcx`, which is in Linux 6.6 | A pod with a label cannot send UDP to a governed pod. |
 
-All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF. The command `laminarctl check` examines a cluster before the installation.
+All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF (the type information of the kernel). The command `laminarctl check` examines a cluster before the installation.
 
 ## Related documents
 

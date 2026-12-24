@@ -102,7 +102,7 @@ Each node has the sets of its pods and the default set of each namespace with a 
 
 ### No admission webhook
 
-CEL rules in the CRDs validate the objects, and the condition `Accepted` reports the faults that need other objects.
+Common Expression Language (CEL) rules in the CRDs validate the objects, and the condition `Accepted` reports the faults that need other objects.
 
 Alternative: a webhook that writes the initial label into each pod. Reasons against it: the initial label does not need it, because a pod has no network until the agent has its label. A webhook adds a certificate, and all pods depend on its availability. Static pods do not go through it.
 
@@ -324,7 +324,7 @@ flowchart LR
 | Kernel | One event each second for the same pod, destination, rule, and kind. Label changes are always sent. | A pod that sends packets without end cannot hide the events of others. |
 | Wire proxy | A queue for 8192 events, and 1024 for one pod | The same |
 | Agent | The last 4096 events in memory | `laminarctl flows` shows them without a collector. |
-| Export | OTLP, only with a configured endpoint | |
+| Export | OpenTelemetry protocol (OTLP), only with a configured endpoint | |
 
 A lost event has no effect on a decision. The kernel and the wire proxy count lost events.
 
