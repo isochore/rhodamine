@@ -61,7 +61,7 @@ sudo -E unshare -n sh -c 'ip link set lo up &&
 
 The first two commands compile as your user, and download the modules, because the new namespace has no network. `sudo -E` keeps `HOME`, and `CARGO_TARGET_DIR` from `hack/linux.sh`, so that the last command finds the results.
 
-The benchmark is one of these tests. It measures requests and throughput without a proxy, with one, and with two:
+The benchmark is one of these tests, but `hack/test-root.sh` skips it. It measures requests and throughput without a proxy, with one, and with two:
 
 ```sh
 cargo test --release -p wire --test proxy --no-run

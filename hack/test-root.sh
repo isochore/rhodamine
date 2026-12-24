@@ -20,4 +20,6 @@ fi
 # has no route to the module proxy. The build as a user fills the module cache.
 go build -o /dev/null ./crates/wire/tests/node
 runner="['sudo', 'env', 'PATH=$PATH', 'GOMODCACHE=$(go env GOMODCACHE)', 'unshare', '--net', 'sh', '-c', 'ip link set lo up && exec \"\$0\" \"\$@\"']"
-cargo test --package wire --test proxy --config "target.'cfg(target_os = \"linux\")'.runner = $runner" -- --ignored
+# The benchmark checks nothing, and this build has no optimizations. On a slow machine, it fails,
+# because the proxy closes its first connection after 60 seconds without a request.
+cargo test --package wire --test proxy --config "target.'cfg(target_os = \"linux\")'.runner = $runner" -- --ignored --skip benchmark
