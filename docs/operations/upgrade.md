@@ -213,6 +213,7 @@ These objects stay after step 4:
 | Secrets `controller-ca`, `geneve-key`, `interception-ca`, `dictionary-epochs`, and the ConfigMap `ca` in `laminar-system` | Keys, and the last epochs of the dictionary. The controller made them. |
 | CustomResourceDefinitions, and all objects of these types | The dictionary, the bindings, and a `FlowNode` for each node with its public keys. If you delete a CustomResourceDefinition, Kubernetes deletes its objects. |
 | Annotations of Secrets and PersistentVolumeClaims | The labels that you gave to them. They have no effect without Laminar. |
+| `net.ipv4.tcp_tw_reuse` in the network of each pod that was governed | The value 1, until the pod ends. See [New connections of a pod](../limits.md#new-connections-of-a-pod). |
 
 No object of Laminar has a finalizer, so the sequence of the deletions cannot block a namespace.
 

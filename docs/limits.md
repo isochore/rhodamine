@@ -293,8 +293,28 @@ The first data of a client can be the start of an HTTP request. The proxy then w
 | The proxy counts 128 KiB for each connection, and 384 KiB for each HTTP/2 stream. For each tunnel that waits for a connection, it counts 32 KiB. | The real memory can be higher. In a test with clients that did not read the responses, the proxy used 2.4 times the counted memory. | Calculate the memory of the node with this factor if you do not trust the pods. |
 | The proxy uses a connection between two pods again for the next connection of the application. | Some CNIs keep the open connections after a change of a NetworkPolicy. With such a CNI, the client can still open new connections to the same port of the same pod for 60 seconds after the change. | To apply the change immediately, delete the client pod or the server pod. |
 | A pod reaches its memory limit. | The proxy refuses new connections and messages of this pod. | Monitor `laminar_wire_memory_refused_total`, and increase the limit. |
+| The connections of the proxy in a pod share the ports of the pod. | The number of new connections each second has a limit. If you set `agent.reuseTimeWaitPorts` to `false`, it can be about 470. | See [New connections of a pod](#new-connections-of-a-pod). |
 | Events that the proxy sends to the agent have no confirmation. | If the connection to the agent ends, for example because the agent starts again, events in transit can be lost. The queue has space for 8192 events, and for 1024 events of one pod. New events above a limit are lost. Receipts use the same space. If there is no space for a receipt, the declassification fails. The limit for each pod keeps space for the events of the others. A pod can still fill its own space, and then its later events are lost. The guards stay in effect. | Monitor `laminar_wire_reports_dropped_total`, which counts the events above a limit. Events in transit are not counted. |
 | Keys, leases, and connections are only in memory. | A restart ends all connections through the proxy in 25 seconds (`wire.drainSeconds`). A connection that starts during this time gets 5 seconds or more to complete its requests. A request with an old lease carries the label of the pod. | Do the update one node after the other. |
+
+### New connections of a pod
+
+The end of a TCP connection that closes first keeps its port for 60 seconds, in the state `TIME_WAIT`. A pod has 28,232 ports for the connections that it opens. With Laminar, more connections share them:
+
+* Inbound: the proxy connects to the application from the address of the pod, for all clients. The proxy closes first if the client did so, or if an HTTP response has `Connection: close`. The limit applies to each port of the application.
+* Outbound: the connections of the application to the proxy all go to `127.0.0.1:15480`. If the application closes first, the limit applies to all destinations together.
+
+The agent thus sets `net.ipv4.tcp_tw_reuse` to 1 in the network namespace of each governed pod, also for pods that run during an upgrade. A new connection can then use a port again one second after the end of the earlier one. This also applies to connections that the pod opens directly. If you do not want this change, set [`agent.reuseTimeWaitPorts`](reference/helm-values.md#agent) to `false`. The value of the pod then applies:
+
+| `net.ipv4.tcp_tw_reuse` | New connections each second, inbound | New connections each second, outbound |
+| :--- | ---: | ---: |
+| 1, from the agent | 28,000 | 28,000 |
+| 2, the default of Linux | 470 | 28,000 |
+| 0, the default of GKE | 470 | 470 |
+
+These values are the number of ports divided by the time that a port is not free. Other limits, for example the CPU, can come first. See [New connections](performance.md#new-connections). The kernel uses a port again only for connections with TCP timestamps, which Linux enables by default. If `net.ipv4.tcp_timestamps` is 0 in the pod, the limit is 470 in both directions.
+
+When no policy selects the pod any more, or after the removal of Laminar, the value stays until the pod ends.
 
 ## Gateways
 

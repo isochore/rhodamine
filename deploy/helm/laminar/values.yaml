@@ -70,6 +70,11 @@ agent:
   # Add the labels to the Geneve packets of the CNI. This needs Linux 6.6 and a CNI with a
   # Geneve device. Set the MTU of the pods 32 bytes lower before you enable it.
   geneve: false
+  # Set `net.ipv4.tcp_tw_reuse` to 1 in the network of each governed pod. New connections can
+  # then use the ports of connections that ended more than one second before. This also applies
+  # to connections that the pod opens directly. With `false`, a pod can use all its ports with
+  # some hundred new connections each second, and then its new connections fail.
+  reuseTimeWaitPorts: true
   # Namespaces with pods that the controller or the pod network needs. After a restart of a
   # node, these pods get a network before the agent has its configuration. The namespace of
   # Laminar is always in the list.

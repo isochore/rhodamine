@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -213,6 +215,70 @@ func TestFlowOfEarlierClient(t *testing.T) {
 	}
 	resolver.mustNotReceive(t, "query of a process that is not governed")
 	n.mustHaveNoFlow(t, "after the end of the clients")
+}
+
+// A new connection gets the addresses and the ports of one that ended a second before. It
+// must not get the label or the destination of that one.
+func TestReusedTuple(t *testing.T) {
+	n, p, _, sink := taskNode(t)
+	n.policy(t, policyID+1,
+		guard("192.0.2.0/24", &pb.Rule{Redirect: true}), guard("2001:db8::/32", &pb.Rule{Redirect: true}),
+		guard(netip.PrefixFrom(sink.v4, 32).String(), denySecret()))
+	if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: policyID + 1, Flags: TaskScope}); err != nil {
+		t.Fatal(err)
+	}
+	const port = 40000
+	err := inNetns(p.netns, func() error {
+		return errors.Join(
+			os.WriteFile("/proc/sys/net/ipv4/ip_local_port_range", fmt.Appendf(nil, "%d %[1]d", port), 0),
+			os.WriteFile("/proc/sys/net/ipv4/tcp_tw_reuse", []byte("0"), 0)) // as on GKE
+	})
+	if err := errors.Join(err, ReuseTimeWaitPorts(p.netns)); err != nil {
+		t.Fatal(err)
+	}
+	w := n.wire(t, p)
+	for _, tt := range []struct{ own, loopback, remote netip.Addr }{
+		{p.v4, loopback4, redirected},
+		{p.v6, loopback6, netip.MustParseAddr("2001:db8::1")},
+	} {
+		family := familyOf(tt.own)
+		application := p.listen(t, unix.SOCK_STREAM, tt.own, 8080)
+		proxy := n.proxy(t, w, unix.SOCK_STREAM, tt.loopback, wirePort)
+		for i, l := range []lattice.Label{secret, lattice.Bottom} {
+			worker := p.spawn(t)
+			upstream := n.dial(t, w, p, application.addr(t), l)
+			if err := upstream.send("request"); err != nil {
+				t.Fatal(err)
+			}
+			fd := worker.must(t, Call{Op: "inherit", FD: application.fd, Value: p.pid}).N
+			conn, from := (&sock{worker, fd, family}).accept(t)
+			conn.mustReceive(t, "request")
+			if got, want := canSend(t, worker, sink), l == lattice.Bottom; got != want || from.Port() != port {
+				t.Errorf("connection %d from %s: the process can send = %t, want %t", i, from, got, want)
+			}
+
+			client, to := worker.socket(t, family, unix.SOCK_STREAM, 0), netip.AddrPortFrom(tt.remote, uint16(80+i))
+			if err := errors.Join(client.connect(to), client.send("request")); err != nil {
+				t.Fatal(err)
+			}
+			server, from := proxy.accept(t)
+			server.mustReceive(t, "request")
+			f := n.accepted(t, server)
+			if f.Cookie != client.cookie(t) || swapPort(f.Dport) != to.Port() || from.Port() != port {
+				t.Errorf("connection %d from %s: the flow = %+v, want %s", i, from, f, to)
+			}
+			if got, ok := n.flowLabel(t, f.Cookie, fromProcess); !ok || got != l {
+				t.Errorf("connection %d from %s: the label = %+v, %t, want %+v", i, from, got, ok, l)
+			}
+
+			// The end that closes first keeps the port in TIME_WAIT.
+			for _, s := range []*sock{upstream, conn, client, server} {
+				s.close(t)
+			}
+			n.mustHaveNoFlow(t, "after the end of the connections")
+			time.Sleep(1100 * time.Millisecond)
+		}
+	}
 }
 
 // Two processes in one network namespace can use one source port with different

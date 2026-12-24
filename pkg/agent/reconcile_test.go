@@ -543,6 +543,39 @@ func TestHostNetworkPod(t *testing.T) {
 	}
 }
 
+func TestReuseTimeWaitPorts(t *testing.T) {
+	n := newNode(t)
+	setting := func(netns string) string {
+		t.Helper()
+		out, err := exec.CommandContext(t.Context(), "nsenter", "--net="+netns, "cat", "/proc/sys/net/ipv4/tcp_tw_reuse").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	const node = "/proc/self/ns/net"
+	before := setting(node)
+	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), podConfig("open", "", lattice.Bottom))
+	n.attach()
+	open, older := n.pod("open", "10.0.0.2"), n.governed("older", "set/1", "10.0.0.3")
+	initial := setting(open.netns)
+	if got := setting(older.netns); got != initial || initial == "1" {
+		t.Fatalf("without the option: tcp_tw_reuse = %s, want %s", got, initial)
+	}
+
+	n.opts.ReuseTimeWaitPorts = true
+	n.restart()
+	n.attach()
+	newer := n.governed("newer", "set/1", "10.0.0.4")
+	for name, tt := range map[string]struct{ netns, want string }{
+		"older pod": {older.netns, "1"}, "newer pod": {newer.netns, "1"}, "pod without a policy": {open.netns, initial}, "node": {node, before},
+	} {
+		if got := setting(tt.netns); got != tt.want {
+			t.Errorf("%s: tcp_tw_reuse = %s, want %s", name, got, tt.want)
+		}
+	}
+}
+
 func TestPolicyChange(t *testing.T) {
 	n := newNode(t)
 	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), policySet("set/2", pb.Granularity_GRANULARITY_SANDBOX))

@@ -74,6 +74,7 @@ spec:
             - --unregistered-pods={{ .Values.agent.unregisteredPods }}
             - --bootstrap-namespaces={{ prepend .Values.agent.bootstrapNamespaces .Release.Namespace | uniq | join "," }}
             - --geneve={{ .Values.agent.geneve }}
+            - --reuse-time-wait-ports={{ .Values.agent.reuseTimeWaitPorts }}
             - --runtime-socket={{ .Values.agent.runtimeSocket }}
             - --kubelet-dir={{ .Values.agent.kubeletDir }}
             - --metrics-listen-address=:{{ .Values.agent.metricsPort }}

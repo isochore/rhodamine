@@ -77,6 +77,8 @@ sockops, close:      delete flows[key]
 
 The copy is in the storage of the accepted socket. The wire proxy reads it with the file descriptor of the socket, and not with an address. The application can close its socket, and a different process can then get the same source port. The wire proxy still sees the first pod and the first destination.
 
+The entry in `flows` ends when the socket enters `TIME_WAIT`. A later connection with the same addresses and ports thus finds no entry of the earlier one, and it does not get its label or its destination.
+
 The entry also has the policy set, the cgroup ID of the pod, and the cookie of the initiator. It has the numbers of the rules that matched. The wire proxy uses the numbers to apply the same rules for a DNS name, also if the entry in `fqdn_rules` ended.
 
 The wire proxy opens its own connections in the network namespace of the pod. The programs see the cgroup of the wire proxy, and not the pod, so the guards of the pod do not apply to these packets. The wire proxy applies them itself.

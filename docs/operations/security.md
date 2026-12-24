@@ -33,7 +33,7 @@ The agent loads programs into the kernel and is equal to root on its node.
 
 | Privilege | Reason |
 | :--- | :--- |
-| `CAP_SYS_ADMIN` | Finds the programs of an earlier agent by their ID and replaces them. It also includes the permission to load programs. The kernel includes `CAP_BPF` and `CAP_PERFMON` in it, so these two have no effect in addition. |
+| `CAP_SYS_ADMIN` | Finds the programs of an earlier agent by their ID and replaces them. It also includes the permission to load programs, and to enter the network namespace of a pod to set [`net.ipv4.tcp_tw_reuse`](../limits.md#new-connections-of-a-pod). The kernel includes `CAP_BPF` and `CAP_PERFMON` in it, so these two have no effect in addition. |
 | `CAP_NET_ADMIN` | Attaches programs to cgroups, network namespaces, and the Geneve device, and makes the map of the listeners |
 | AppArmor `Unconfined` | The default profile of containerd denies all writes below `/sys/fs/bpf` |
 | `/sys/fs/bpf` | Keeps the programs and the maps when the agent stops |

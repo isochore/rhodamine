@@ -793,6 +793,12 @@ func (a *Agent) steer(p *pod, to steering) error {
 			return err
 		}
 	}
+	if to.netns != "" && a.opts.ReuseTimeWaitPorts {
+		if err := datapath.ReuseTimeWaitPorts(to.netns); err != nil {
+			a.log.Warn("the pod does not use ports in TIME_WAIT again, which limits its new connections",
+				"namespace", p.sandbox.namespace, "pod", p.sandbox.name, "error", err)
+		}
+	}
 	p.steered = to
 	return nil
 }

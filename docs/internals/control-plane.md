@@ -201,11 +201,14 @@ register(pod):
     send (pod, policy set, slot, generation) to the wire proxy
     wait until the wire proxy confirms this generation
     attach the sk_lookup program to the network namespace
+    net.ipv4.tcp_tw_reuse = 1 in the network namespace  # with agent.reuseTimeWaitPorts
     peers[address] = slot
     pods[cgroup] = {slot, policy set}                   # the pod has a network
 ```
 
 The generation is a number that increases with each change of the pod. It tells which change the wire proxy confirmed. For a new pod, the agent waits without a limit, because the listeners must exist before the first connection. For a pod that runs, it waits for 3 seconds at most. A wire proxy that does not operate can thus not stop a stricter policy in the kernel.
+
+`tcp_tw_reuse` is the only setting of the pod that the agent changes. Without it, the ports of the pod limit its [new connections](../limits.md#new-connections-of-a-pod). `/proc/sys` is read-only in the container of the agent, so the agent opens its own procfs without a mount point. If this fails, the agent writes a warning and continues, because the setting has no effect on the guards.
 
 When a pod ends, the agent removes its entries, tells the wire proxy, and waits until it released the pod. The slot is free only then. An old connection of the wire proxy thus never joins a label into the slot of a new pod.
 

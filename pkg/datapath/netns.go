@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -103,4 +104,57 @@ func (d *Datapath) DetachNetns(path string) error {
 		return fmt.Errorf("detaching from the network namespace %s: %w", path, err)
 	}
 	return nil
+}
+
+// ReuseTimeWaitPorts permits a new TCP connection in a network namespace to use the port of
+// one that is in TIME_WAIT for more than a second. All clients of a pod connect to its
+// application from the address of the pod, and all destinations share the address of the
+// proxy. Without this, the ports of the pod are thus the limit for all of them together.
+func ReuseTimeWaitPorts(path string) error {
+	// The container of the agent has a read-only /proc/sys.
+	config, err := unix.Fsopen("proc", unix.FSOPEN_CLOEXEC)
+	if err != nil {
+		return fmt.Errorf("opening procfs: %w", err)
+	}
+	defer func() { _ = unix.Close(config) }()
+	if err := unix.FsconfigCreate(config); err != nil {
+		return fmt.Errorf("making procfs: %w", err)
+	}
+	proc, err := unix.Fsmount(config, unix.FSMOUNT_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("mounting procfs: %w", err)
+	}
+	defer func() { _ = unix.Close(proc) }()
+	err = inNetns(path, func() error {
+		return os.WriteFile(fmt.Sprintf("/proc/self/fd/%d/sys/net/ipv4/tcp_tw_reuse", proc), []byte("1"), 0)
+	})
+	if err != nil {
+		return fmt.Errorf("network namespace %s: %w", path, err)
+	}
+	return nil
+}
+
+// inNetns runs f in a network namespace.
+func inNetns(path string, f func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	own, err := netns.Get()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = own.Close() }()
+	other, err := netns.GetFromPath(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = other.Close() }()
+	if err := netns.Set(other); err != nil {
+		return err
+	}
+	defer func() {
+		if err := netns.Set(own); err != nil {
+			panic(fmt.Sprintf("the thread stays in the network namespace %s: %v", path, err))
+		}
+	}()
+	return f()
 }

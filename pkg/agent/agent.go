@@ -57,6 +57,7 @@ type Options struct {
 	// configuration, because the agent needs them to get one.
 	BootstrapNamespaces []string
 	Geneve              bool
+	ReuseTimeWaitPorts  bool
 }
 
 // Agent registers the pods of one node in the kernel datapath.

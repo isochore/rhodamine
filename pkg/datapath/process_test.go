@@ -407,31 +407,6 @@ func (p *process) must(t testing.TB, c Call) Result {
 	return r
 }
 
-// inNetns runs f in a network namespace.
-func inNetns(path string, f func() error) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	own, err := os.Open("/proc/thread-self/ns/net")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = own.Close() }()
-	other, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = other.Close() }()
-	if err := unix.Setns(int(other.Fd()), unix.CLONE_NEWNET); err != nil {
-		return err
-	}
-	err = f()
-	if back := unix.Setns(int(own.Fd()), unix.CLONE_NEWNET); back != nil {
-		runtime.LockOSThread() // The thread must not run other goroutines.
-		return errors.Join(err, back)
-	}
-	return err
-}
-
 // sock is a socket in a test process.
 type sock struct {
 	p      *process
