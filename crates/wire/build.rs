@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/proto/v1alpha1");
+    let root = "../../api/proto/v1alpha1";
     println!("cargo:rerun-if-changed={root}");
     let files = protox::compile(["config.proto"], [root])?;
     // The integration tests implement the agent, so they need the server code.
