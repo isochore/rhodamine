@@ -98,7 +98,7 @@ At the first release, `ghcr.io` makes the packages private. Change `controller`,
 
    The output must have the platforms `linux/amd64` and `linux/arm64`.
 
-3. Examine a signature:
+3. Examine a signature with cosign 3 or later. Cosign 2 looks for a different format and reports `no signatures found`:
 
    ```sh
    cosign verify ghcr.io/isoyuki/laminar/agent:0.4.0-beta.1 \
