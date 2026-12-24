@@ -28,6 +28,15 @@ securityContext:
   seccompProfile: {type: RuntimeDefault}
 {{- end }}
 
+{{/* A Service can give the address of a pod for a short time after the deletion of the pod.
+Kubernetes 1.29 rejects this handler. */}}
+{{- define "laminar.preStop" -}}
+{{- if semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version -}}
+lifecycle:
+  preStop: {sleep: {seconds: 5}}
+{{- end }}
+{{- end }}
+
 {{/* Flags, mounts, and volumes of a client of the controller. */}}
 {{- define "laminar.clientArgs" -}}
 - --controller-address=controller.{{ .Release.Namespace }}.svc:9443

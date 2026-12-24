@@ -80,6 +80,7 @@ spec:
           ports:
             - {name: grpc, containerPort: 9443}
             - {name: metrics, containerPort: 9466}
+          {{- include "laminar.preStop" . | nindent 10 }}
           livenessProbe:
             httpGet: {path: /healthz, port: metrics}
           readinessProbe:
