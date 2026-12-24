@@ -89,7 +89,7 @@ claims-prod/settlement-webhook-validator   true       -
 | `CONFINED` | `false` if the policy selects a pod that can avoid the guards, because of a [privilege](../concepts/policies.md#pods-with-privileges) or a [node without enforcement](../concepts/policies.md#pods-without-enforcement) |
 | `PODS` | Selected pods that did not end |
 
-The exit status is 1 if a component, a node, or an object is not ready. The column `CONFINED` has no effect on the exit status.
+The output does not contain nodes that you deleted from the cluster. The exit status is 1 if a component, a node, or an object is not ready. The column `CONFINED` has no effect on the exit status.
 
 ## laminarctl flows
 

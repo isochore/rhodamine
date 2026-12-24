@@ -15,6 +15,9 @@ const (
 	ConditionPodsConfined = "PodsConfined"
 	// ConditionConnected is true if the agent of the node has a stream to the controller.
 	ConditionConnected = "Connected"
+	// ReasonNodeDeleted is the reason of ConditionConnected if the Kubernetes node does not
+	// exist. The FlowNode stays until its last key ends.
+	ReasonNodeDeleted = "NodeDeleted"
 )
 
 // FlowLatticePolicy gives labels to the data that the selected pods receive, and

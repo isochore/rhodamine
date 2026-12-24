@@ -341,7 +341,7 @@ func (r *nodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		for i, k := range n.Status.Keys {
 			n.Status.Keys[i] = r.retire(k, now)
 		}
-		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, false, "NodeDeleted", "the storage keys stay valid until the messages of the node end")
+		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, false, v1alpha1.ReasonNodeDeleted, "the storage keys stay valid until the messages of the node end")
 	}
 	n.Status.Keys = slices.DeleteFunc(n.Status.Keys, func(k v1alpha1.NodeKey) bool { return !k.NotAfter.After(now) })
 	if gone && len(n.Status.Keys) == 0 {

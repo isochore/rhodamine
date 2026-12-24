@@ -478,6 +478,10 @@ func TestStatus(t *testing.T) {
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		t.Fatal(err)
 	}
+	node := func(name string, connected metav1.ConditionStatus, reason string) *v1alpha1.FlowNode {
+		c := []metav1.Condition{{Type: v1alpha1.ConditionConnected, Status: connected, Reason: reason}}
+		return &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.FlowNodeStatus{Conditions: c}}
+	}
 	tests := []struct {
 		name     string
 		policy   *v1alpha1.FlowLatticePolicy
@@ -511,7 +515,7 @@ func TestStatus(t *testing.T) {
 					ObjectMeta: system("controller"), Spec: appsv1.DeploymentSpec{Replicas: &tt.replicas, Template: template},
 					Status: appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1},
 				},
-				tt.policy,
+				tt.policy, node("a", metav1.ConditionTrue, "StreamOpen"), node("b", metav1.ConditionFalse, v1alpha1.ReasonNodeDeleted),
 			).Build()
 			s, err := readInstallation(t.Context(), kube, "laminar-system")
 			if err != nil {
@@ -519,6 +523,9 @@ func TestStatus(t *testing.T) {
 			}
 			if diff := cmp.Diff([]policyStatus{tt.want}, s.Policies, cmp.AllowUnexported(policyStatus{})); diff != "" || s.Healthy != tt.healthy {
 				t.Errorf("healthy = %t, want %t; policies (-want +got):\n%s", s.Healthy, tt.healthy, diff)
+			}
+			if len(s.Nodes) != 1 || s.Nodes[0].Name != "a" {
+				t.Errorf("the nodes are %v, want only the node that exists", s.Nodes)
 			}
 			if got := s.Components[0].Image; got != "agent:1" {
 				t.Errorf("the image of the DaemonSet is %q, want that of the agent", got)

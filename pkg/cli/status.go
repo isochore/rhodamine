@@ -121,7 +121,10 @@ func readInstallation(ctx context.Context, kube client.Client, namespace string)
 		return nil, fmt.Errorf("listing nodes: %w", err)
 	}
 	for _, n := range nodes.Items {
-		s.Nodes = append(s.Nodes, nodeStatus{condition(n.Name, "Connected", n.Status.Conditions), n.Status.AgentVersion, n.Status.Capabilities})
+		if c := meta.FindStatusCondition(n.Status.Conditions, v1alpha1.ConditionConnected); c != nil && c.Reason == v1alpha1.ReasonNodeDeleted {
+			continue
+		}
+		s.Nodes = append(s.Nodes, nodeStatus{condition(n.Name, v1alpha1.ConditionConnected, n.Status.Conditions), n.Status.AgentVersion, n.Status.Capabilities})
 	}
 	var dictionary v1alpha1.CompartmentDictionary
 	err := kube.Get(ctx, types.NamespacedName{Name: v1alpha1.DictionaryName}, &dictionary)
