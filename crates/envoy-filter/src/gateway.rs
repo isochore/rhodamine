@@ -1,11 +1,11 @@
 //! Decision logic of the filter. It has no dependency on Envoy.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, rc::Rc};
 
 use lattice::{
     Guard, Label, ReplayId, Verifier, VerifyError,
     proto::{
-        ConfigDelta, DeclassifierBinding, SinkGuard, resource::Kind,
+        ConfigDelta, DeclassifierBinding, PolicySet, SinkGuard, resource::Kind,
         sink_guard::Action::RedirectToDeclassifier,
     },
 };
@@ -21,7 +21,9 @@ pub struct Config {
     /// Source of the traffic.
     #[serde(default)]
     pub mode: Mode,
-    /// Names of the sink guards, `<namespace>/<policy>/<guard>`.
+    /// Names of the sink guards, `<namespace>/<policy>/<guard>`. If a request has an
+    /// envelope, the target of one guard must have the address of the gateway. Otherwise
+    /// a server could use the envelopes that it receives at the gateway.
     #[serde(default)]
     pub sinks: Vec<String>,
     /// Label for the modes `optional` and `ingress`.
@@ -77,6 +79,8 @@ pub enum SubjectError {
     Missing,
     /// The envelope is not valid.
     Rejected(VerifyError),
+    /// No guard of the plugin has the destination of the envelope in its target.
+    Destination,
 }
 
 impl SubjectError {
@@ -86,6 +90,7 @@ impl SubjectError {
         match self {
             Self::Missing => "missing",
             Self::Rejected(e) => e.as_str(),
+            Self::Destination => "destination",
         }
     }
 }
@@ -95,6 +100,10 @@ impl fmt::Display for SubjectError {
         match self {
             Self::Missing => f.write_str("the request has no envelope"),
             Self::Rejected(e) => e.fmt(f),
+            Self::Destination => f.write_str(
+                "envelope rejected: destination. The envelope is for a different server, or \
+                 the route names no guard with the Service of this gateway in its target",
+            ),
         }
     }
 }
@@ -135,11 +144,58 @@ pub struct Outcome {
     pub audit: Vec<String>,
 }
 
+/// All variants of a guard, and the policy sets with its addresses.
+#[derive(Default)]
+pub(crate) struct NamedGuard {
+    variants: Vec<(SinkGuard, Guard)>,
+    sets: Vec<Rc<PolicySet>>,
+}
+
+impl NamedGuard {
+    /// Reports whether the guard applies to a TCP connection to a destination in an
+    /// envelope. The rule for the port and the rule for all ports apply together, the
+    /// same as in the kernel.
+    fn contains(&self, name: &str, destination: &[u8]) -> bool {
+        const TCP: u32 = 6;
+        let Ok([address @ .., high, low]) = <&[u8; 18]>::try_from(destination) else {
+            return false;
+        };
+        let address = u128::from_be_bytes(*address);
+        let port = u16::from_be_bytes([*high, *low]).into();
+        self.sets.iter().any(|set| {
+            [(port, TCP), (0, 0)]
+                .into_iter()
+                .flat_map(|(port, protocol)| guards_of(set, address, port, protocol))
+                .any(|guard| guard.name == name)
+        })
+    }
+}
+
+/// Returns the guards of the longest prefix that contains the address. A policy set can
+/// have 65,536 prefixes, and it is sorted.
+fn guards_of(set: &PolicySet, address: u128, port: u32, protocol: u32) -> &[SinkGuard] {
+    (0..=128)
+        .rev()
+        .find_map(|length| {
+            let network = address & u128::MAX.checked_shl(128 - length).unwrap_or(0);
+            let network = network.to_be_bytes();
+            let key = (port, protocol, &network[..], length);
+            set.prefixes
+                .binary_search_by(|p| (p.port, p.protocol, &*p.address, p.length).cmp(&key))
+                .ok()
+        })
+        .and_then(|i| {
+            set.rules
+                .get((set.prefixes[i].rule as usize).wrapping_sub(1))
+        })
+        .map_or(&[], |rule| &rule.sink_guards)
+}
+
 /// The configuration of one bundle.
 #[derive(Default)]
 pub struct Gateway {
     verifier: Verifier,
-    guards: BTreeMap<String, Vec<(SinkGuard, Guard)>>,
+    pub(crate) guards: BTreeMap<String, NamedGuard>,
     bindings: BTreeMap<String, DeclassifierBinding>,
 }
 
@@ -159,8 +215,9 @@ impl Gateway {
                     Ok(())
                 }
                 Some(Kind::PolicySet(set)) => {
-                    for guard in set.rules.into_iter().flat_map(|r| r.sink_guards) {
-                        gateway.add_guard(guard, &mut problems);
+                    let set = Rc::new(set);
+                    for guard in set.rules.iter().flat_map(|r| &r.sink_guards) {
+                        gateway.add_guard(&set, guard, &mut problems);
                     }
                     Ok(())
                 }
@@ -175,13 +232,16 @@ impl Gateway {
 
     /// Keeps each variant of a guard. While a policy changes, the policy sets of
     /// different pods can have different versions, and a subject must satisfy all.
-    fn add_guard(&mut self, guard: SinkGuard, problems: &mut Vec<String>) {
+    fn add_guard(&mut self, set: &Rc<PolicySet>, guard: &SinkGuard, problems: &mut Vec<String>) {
         match Guard::try_from(guard.bounds.as_ref()) {
             Err(e) => problems.push(format!("{}: {e}", guard.name)),
             Ok(bounds) => {
-                let variants = self.guards.entry(guard.name.clone()).or_default();
-                if !variants.iter().any(|(g, _)| *g == guard) {
-                    variants.push((guard, bounds));
+                let named = self.guards.entry(guard.name.clone()).or_default();
+                if !named.variants.iter().any(|(g, _)| g == guard) {
+                    named.variants.push((guard.clone(), bounds));
+                }
+                if !named.sets.iter().any(|s| Rc::ptr_eq(s, set)) {
+                    named.sets.push(set.clone());
                 }
             }
         }
@@ -214,7 +274,16 @@ impl Gateway {
             text(request.authority)?,
             text(request.path)?,
         );
-        Ok(self.verifier.verify(&envelope, &binding, now_ms, record)?)
+        let label = self.verifier.verify(&envelope, &binding, now_ms, record)?;
+        // `check` denies each request if a guard does not exist.
+        let is_target = |name: &String| {
+            let guard = self.guards.get(name);
+            guard.is_none_or(|guard| guard.contains(name, &envelope.destination))
+        };
+        if !config.sinks.iter().any(is_target) {
+            return Err(SubjectError::Destination);
+        }
+        Ok(label)
     }
 
     /// Reports whether the guards of the plugin need the MCP tools of a request.
@@ -224,7 +293,7 @@ impl Gateway {
             .sinks
             .iter()
             .filter_map(|name| self.guards.get(name))
-            .flatten()
+            .flat_map(|guard| &guard.variants)
             .any(|(guard, _)| !guard.mcp_tools.is_empty())
     }
 
@@ -241,12 +310,12 @@ impl Gateway {
         let method = String::from_utf8_lossy(method);
         let mut outcome = Outcome::default();
         for name in &config.sinks {
-            let Some(guards) = self.guards.get(name) else {
+            let Some(named) = self.guards.get(name) else {
                 let reason = format!("sink guard {name:?} does not exist");
                 outcome.denial = Some(Denial::forbidden(reason));
                 return outcome;
             };
-            for (guard, bounds) in guards {
+            for (guard, bounds) in &named.variants {
                 if label.satisfies(*bounds) || !lattice::guard_applies(guard, &method, tools) {
                     continue;
                 }

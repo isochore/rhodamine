@@ -137,7 +137,7 @@ message PolicySet {
   Granularity granularity = 2;
   bool strict_heap_isolation = 3;
   repeated Rule rules = 4; // rules[i].index == i + 1
-  repeated Prefix prefixes = 5;
+  repeated Prefix prefixes = 5; // sorted by port, protocol, address, and length
   repeated FqdnRule fqdns = 6;
   uint32 external_rule = 7; // rule for 0.0.0.0/0 on all ports; 0 = none
   // Set by the agent for the wire proxy.

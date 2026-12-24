@@ -76,7 +76,10 @@ impl Root {
         let body = self
             .get_http_call_response_body(0, body_size)
             .unwrap_or_default();
-        let (gateway, problems) = Gateway::new(&body).map_err(|e| e.to_string())?;
+        let (mut gateway, problems) = Gateway::new(&body).map_err(|e| e.to_string())?;
+        // Each worker has its own copy, and a policy set can have 65,536 prefixes.
+        let sinks = &self.config.sinks;
+        gateway.guards.retain(|name, _| sinks.contains(name));
         for problem in problems {
             error!("the bundle has a resource that is not valid: {problem}");
         }

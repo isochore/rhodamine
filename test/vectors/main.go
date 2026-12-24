@@ -199,12 +199,16 @@ func envelopes() any {
 	responseBinding := sha256.Sum256(append([]byte("response\n"), nonce[:]...))
 	messageBinding := sha256.Sum256(append([]byte("message\nclaims.new\nevent-1\n"), payload[:]...))
 
+	// 10.96.0.10:8080
+	destination := slices.Concat(make([]byte, 10), []byte{0xff, 0xff, 10, 96, 0, 10, 0x1f, 0x90})
+
 	taint := lattice.Label{Secrecy: 192, Integrity: 64, Flags: 2<<8 | lattice.FlagClamped, Lineage: 0x80000001, Compartments: 1<<63 | 1<<5 | 1}
 	live := func() *pb.FlowEnvelope {
 		b := taint.Bytes()
 		return &pb.FlowEnvelope{
 			Usage: pb.Usage_USAGE_LIVE, KeyEpoch: 7, Label: b[:], IssuedAtUnixMs: t0, Nonce: nonce[:], BindingSha256: httpBinding[:],
 			SourceWorkloadId: "spiffe://cluster.local/ns/claims-prod/sa/triage", AttestingNodeId: "node-a",
+			Destination: destination,
 		}
 	}
 	// signed applies change, signs with the key, and then applies tamper.
@@ -234,7 +238,7 @@ func envelopes() any {
 		return func(e *pb.FlowEnvelope) { b := l.Bytes(); e.Label = b[:] }
 	}
 	stored := signed(storage, func(e *pb.FlowEnvelope) {
-		e.Usage, e.KeyEpoch, e.BindingSha256 = pb.Usage_USAGE_STORED, 3, messageBinding[:]
+		e.Usage, e.KeyEpoch, e.BindingSha256, e.Destination = pb.Usage_USAGE_STORED, 3, messageBinding[:], nil
 	}, nil)
 	previous := taint
 	previous.Flags = 1 << 8
@@ -252,7 +256,7 @@ func envelopes() any {
 		{"live_too_early", 8, []step{reject(good, t0-5001, lattice.ErrClock)}},
 		{"live_before_the_key", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.IssuedAtUnixMs = t0 - 65_001 }, nil), t0-65_001, lattice.ErrClock)}},
 		{"response", 8, []step{accept(signed(nodeA, func(e *pb.FlowEnvelope) {
-			e.Usage, e.BindingSha256 = pb.Usage_USAGE_RESPONSE, responseBinding[:]
+			e.Usage, e.BindingSha256, e.Destination = pb.Usage_USAGE_RESPONSE, responseBinding[:], nil
 		}, nil), responseBinding, t0, taint)}},
 		{"stored_is_valid_for_days_and_more_than_once", 1, []step{
 			accept(stored, messageBinding, t0+6*day, taint), accept(stored, messageBinding, t0+6*day, taint),
@@ -280,6 +284,9 @@ func envelopes() any {
 		{"changed_label", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Label[0] = 0 }), t0, lattice.ErrSignature)}},
 		{"changed_workload", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.SourceWorkloadId += "x" }), t0, lattice.ErrSignature)}},
 		{"changed_node", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.AttestingNodeId = "node-b" }), t0, lattice.ErrSignature)}},
+		{"changed_destination", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Destination = slices.Concat(destination[:17], []byte{0x91}) }), t0, lattice.ErrSignature)}},
+		{"removed_destination", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Destination = nil }), t0, lattice.ErrSignature)}},
+		{"no_destination", 8, []step{accept(signed(nodeA, func(e *pb.FlowEnvelope) { e.Destination = nil }, nil), httpBinding, t0, taint)}},
 		{"no_signature", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Signature = nil }), t0, lattice.ErrSignature)}},
 		{"other_binding", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.BindingSha256 = responseBinding[:] }, nil), t0, lattice.ErrBinding)}},
 		{"other_key_epoch", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.KeyEpoch = 6 }, nil), t0, lattice.ErrUnknownKey)}},
@@ -296,6 +303,9 @@ func envelopes() any {
 		{"short_label", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Label = e.Label[:15] }), t0, lattice.ErrMalformed)}},
 		{"short_nonce", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Nonce = nil }), t0, lattice.ErrMalformed)}},
 		{"long_binding", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.BindingSha256 = make([]byte, 33) }), t0, lattice.ErrMalformed)}},
+		{"short_destination", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Destination = destination[12:] }), t0, lattice.ErrMalformed)}},
+		{"response_with_a_destination", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Usage = pb.Usage_USAGE_RESPONSE }), t0, lattice.ErrMalformed)}},
+		{"stored_with_a_destination", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.Usage = pb.Usage_USAGE_STORED }), t0, lattice.ErrMalformed)}},
 		{"smallest_time", 8, []step{reject(signed(nodeA, func(e *pb.FlowEnvelope) { e.IssuedAtUnixMs = -1 << 63 }, nil), t0, lattice.ErrClock)}},
 		{"line_break_in_workload", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.SourceWorkloadId += "\r\nx: y" }), t0, lattice.ErrMalformed)}},
 		{"space_in_node", 8, []step{reject(signed(nodeA, nil, func(e *pb.FlowEnvelope) { e.AttestingNodeId = "node-a " }), t0, lattice.ErrMalformed)}},
@@ -344,6 +354,8 @@ func signedBytes(e *pb.FlowEnvelope) string {
 	b.WriteString(e.SourceWorkloadId)
 	b.Write([]byte{0, 6})
 	b.WriteString("node-a")
+	b.Write([]byte{0, 18})
+	b.Write(e.Destination)
 	return hex.EncodeToString(b.Bytes())
 }
 

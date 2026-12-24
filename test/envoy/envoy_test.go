@@ -50,17 +50,20 @@ var (
 	nodeKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	clean   = lattice.Bottom
 	tainted = lattice.Label{Secrecy: 192, Compartments: 1}
+	// destination is 10.96.0.10:8080, the address of the gateway in the guards.
+	destination = []byte("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x0a\x60\x00\x0a\x1f\x90")
 )
 
 func snapshot() *pb.ConfigDelta {
 	bounds := lattice.Guard{MaxSecrecy: 64, MinIntegrity: 128}.Proto()
+	prefixes := []*pb.Prefix{{Address: destination[:16], Length: 128, Port: 8080, Protocol: 6, Rule: 1}}
 	return &pb.ConfigDelta{Synced: true, Upserts: []*pb.Resource{
 		{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: &pb.Dictionary{Epoch: 1, Bits: map[string]uint32{"CustomerPII": 0}}}},
 		{Name: "key/node-a/live/1", Kind: &pb.Resource_PublicKey{PublicKey: &pb.PublicKey{
 			Node: "node-a", Epoch: 1, Key: nodeKey.Public().(ed25519.PublicKey), NotAfterUnixMs: time.Now().Add(time.Hour).UnixMilli(),
 		}}},
 		{Name: "binding/prod/async", Kind: &pb.Resource_Binding{Binding: &pb.DeclassifierBinding{Namespace: "prod", Name: "async"}}},
-		{Name: "policyset/1", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
+		{Name: "policyset/1", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes, Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
 			{Name: "prod/ledger/all", Bounds: bounds},
 			{Name: "prod/ledger/audit", Bounds: bounds, Audit: true},
 			{Name: "prod/ledger/changes", Bounds: bounds, HttpMethods: []string{"POST"}},
@@ -200,6 +203,7 @@ func startGateway(t *testing.T) *gateway {
 	noBody := freeAddress(t)
 	listeners["mcp-without-body"] = listener{sinks: []string{"prod/ledger/payout"}}
 	a.listeners["enforcer/mcp-without-body"] = noBody
+	a.listeners["none/no-check"] = freeAddress(t)
 
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", file("enforcer"), "../../cmd/enforcer")
 	if output, err := build.CombinedOutput(); err != nil {
@@ -291,6 +295,7 @@ func sign(t *testing.T, l lattice.Label, method string, change func(*pb.FlowEnve
 	e := &pb.FlowEnvelope{
 		KeyEpoch: 1, Label: b[:], IssuedAtUnixMs: time.Now().UnixMilli(), Nonce: make([]byte, 16), BindingSha256: binding[:],
 		SourceWorkloadId: "spiffe://cluster.local/ns/prod/sa/agent", AttestingNodeId: "node-a",
+		Destination: destination,
 	}
 	if _, err := rand.Read(e.Nonce); err != nil {
 		t.Fatal(err)
@@ -351,6 +356,10 @@ func TestGateway(t *testing.T) {
 		{"envelope_of_other_method", "guarded", request{method: "PUT", flow: good(clean, "GET")}, 403},
 		{"unknown_key", "guarded", request{method: "GET", flow: bad(func(e *pb.FlowEnvelope) { e.KeyEpoch = 2 })}, 403},
 		{"old_envelope", "guarded", request{method: "GET", flow: bad(func(e *pb.FlowEnvelope) { e.IssuedAtUnixMs -= 7000 })}, 403},
+		{"envelope_for_a_different_server", "guarded", request{method: "GET", flow: bad(func(e *pb.FlowEnvelope) {
+			e.Destination = slices.Concat(destination[:15], []byte{11}, destination[16:])
+		})}, 403},
+		{"envelope_without_a_destination", "guarded", request{method: "GET", flow: bad(func(e *pb.FlowEnvelope) { e.Destination = nil })}, 403},
 		{"not_an_envelope", "guarded", request{method: "GET", flow: []string{"\xff\xfe"}}, 403},
 		{"unknown_guard", "unknown", request{method: "GET", flow: good(clean, "GET")}, 403},
 		{"read", "changes", request{method: "GET", flow: good(tainted, "GET")}, 200},
@@ -469,6 +478,10 @@ func testHeaders(t *testing.T, g *gateway) {
 			"X-Laminar-Label-Workload": {"spiffe://cluster.local/ns/prod/sa/agent"}, "X-Laminar-Label-Declassified": {"false"},
 		},
 		"enforcer/ingress": {"X-Laminar-Label-Secrecy": {"0"}, "X-Laminar-Label-Integrity": {"0"}, "X-Laminar-Label-Declassified": {"false"}},
+		// The upstream of a route without a check must not receive an envelope for the gateway.
+		"none/no-check": {
+			"X-Laminar-Lease": {"lease"}, "X-Laminar-Label-Secrecy": {"0"}, "X-Laminar-Label-Other": {"x"}, "X-Laminar-Hop": {"x"},
+		},
 	} {
 		got, err := g.send(t.Context(), name, request{method: "GET", flow: []string{sign(t, tainted, "GET", nil)}, headers: spoofed})
 		if err != nil {

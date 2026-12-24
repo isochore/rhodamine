@@ -7,7 +7,9 @@
 // select the checks:
 //
 //   - laminar.sink: names of sink guards, <namespace>/<policy>/<guard>, with a
-//     comma between them
+//     comma between them. If a request has an envelope, the target of one guard must
+//     have the address of the gateway. Otherwise a server could use the envelopes
+//     that it receives at the gateway.
 //   - laminar.route: the name of the route in Cedar and OPA. It is necessary if
 //     the enforcer has a policy directory.
 //   - laminar.mode: "internal" (default) denies a request without an envelope,
@@ -17,14 +19,19 @@
 package enforcer
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 
 	"google.golang.org/protobuf/proto"
 
@@ -37,6 +44,46 @@ type sinkGuard struct {
 	bounds lattice.Guard
 }
 
+// namedGuard has all variants of a guard, and the policy sets with its addresses.
+type namedGuard struct {
+	name     string
+	variants []sinkGuard
+	sets     []*pb.PolicySet
+}
+
+// contains reports whether the guard applies to a TCP connection to a destination in
+// an envelope. The rule for the port and the rule for all ports apply together, the
+// same as in the kernel.
+func (g *namedGuard) contains(destination []byte) bool {
+	if len(destination) != 18 {
+		return false
+	}
+	addr := netip.AddrFrom16([16]byte(destination[:16]))
+	port := uint32(binary.BigEndian.Uint16(destination[16:]))
+	isGuard := func(o *pb.SinkGuard) bool { return o.Name == g.name }
+	return slices.ContainsFunc(g.sets, func(set *pb.PolicySet) bool {
+		return slices.ContainsFunc(guardsOf(set, addr, port, syscall.IPPROTO_TCP), isGuard) ||
+			slices.ContainsFunc(guardsOf(set, addr, 0, 0), isGuard)
+	})
+}
+
+// guardsOf returns the guards of the longest prefix that contains addr. A policy set
+// can have 65,536 prefixes, and it is sorted.
+func guardsOf(set *pb.PolicySet, addr netip.Addr, port, protocol uint32) []*pb.SinkGuard {
+	for length := 128; length >= 0; length-- {
+		prefix, _ := addr.Prefix(length)
+		address := prefix.Addr().As16()
+		i, found := slices.BinarySearchFunc(set.Prefixes, uint32(length), func(p *pb.Prefix, length uint32) int {
+			return cmp.Or(cmp.Compare(p.Port, port), cmp.Compare(p.Protocol, protocol),
+				bytes.Compare(p.Address, address[:]), cmp.Compare(p.Length, length))
+		})
+		if found {
+			return set.Rules[set.Prefixes[i].Rule-1].SinkGuards
+		}
+	}
+	return nil
+}
+
 // Store has the last configuration from the controller.
 type Store struct {
 	verifier *lattice.Verifier
@@ -45,7 +92,7 @@ type Store struct {
 	mu           sync.RWMutex
 	synced       bool
 	resources    map[string]*pb.Resource
-	guards       map[string][]sinkGuard
+	guards       map[string]*namedGuard
 	bindings     map[string]*pb.DeclassifierBinding
 	compartments [64]string
 	bundle       []byte
@@ -86,7 +133,7 @@ func (s *Store) replace(resources map[string]*pb.Resource) error {
 		}
 	}
 	s.resources = resources
-	s.guards = map[string][]sinkGuard{}
+	s.guards = map[string]*namedGuard{}
 	s.bindings = map[string]*pb.DeclassifierBinding{}
 	bundle := &pb.ConfigDelta{Synced: true}
 	dictionary := &pb.Dictionary{}
@@ -104,7 +151,7 @@ func (s *Store) replace(resources map[string]*pb.Resource) error {
 		case *pb.Resource_PolicySet:
 			for _, rule := range kind.PolicySet.Rules {
 				for _, g := range rule.SinkGuards {
-					errs = append(errs, s.addGuard(g))
+					errs = append(errs, s.addGuard(kind.PolicySet, g))
 				}
 			}
 		}
@@ -130,14 +177,22 @@ func isGatewayResource(r *pb.Resource) bool {
 
 // addGuard keeps each variant of a guard. While a policy changes, the policy sets
 // of different pods can have different versions, and a subject must satisfy all.
-func (s *Store) addGuard(g *pb.SinkGuard) error {
+func (s *Store) addGuard(set *pb.PolicySet, g *pb.SinkGuard) error {
 	bounds, err := lattice.GuardFromProto(g.Bounds)
 	if err != nil {
 		return fmt.Errorf("sink guard %q: %w", g.Name, err)
 	}
+	named := s.guards[g.Name]
+	if named == nil {
+		named = &namedGuard{name: g.Name}
+		s.guards[g.Name] = named
+	}
 	same := func(o sinkGuard) bool { return proto.Equal(o.SinkGuard, g) }
-	if !slices.ContainsFunc(s.guards[g.Name], same) {
-		s.guards[g.Name] = append(s.guards[g.Name], sinkGuard{g, bounds})
+	if !slices.ContainsFunc(named.variants, same) {
+		named.variants = append(named.variants, sinkGuard{g, bounds})
+	}
+	if !slices.Contains(named.sets, set) {
+		named.sets = append(named.sets, set)
 	}
 	return nil
 }

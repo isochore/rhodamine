@@ -162,8 +162,11 @@ type FlowEnvelope struct {
 	SourceWorkloadId string                 `protobuf:"bytes,8,opt,name=source_workload_id,json=sourceWorkloadId,proto3" json:"source_workload_id,omitempty"` // spiffe://<trust domain>/ns/<namespace>/sa/<name>
 	AttestingNodeId  string                 `protobuf:"bytes,9,opt,name=attesting_node_id,json=attestingNodeId,proto3" json:"attesting_node_id,omitempty"`
 	Signature        []byte                 `protobuf:"bytes,10,opt,name=signature,proto3" json:"signature,omitempty"` // Ed25519, 64 bytes
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The server to which the application sent the request, as an address of 16 bytes
+	// (IPv4-mapped for IPv4) and a big-endian port. Only for USAGE_LIVE.
+	Destination   []byte `protobuf:"bytes,11,opt,name=destination,proto3" json:"destination,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FlowEnvelope) Reset() {
@@ -266,6 +269,13 @@ func (x *FlowEnvelope) GetSignature() []byte {
 	return nil
 }
 
+func (x *FlowEnvelope) GetDestination() []byte {
+	if x != nil {
+		return x.Destination
+	}
+	return nil
+}
+
 // TunnelHello is the payload of the first frame in each direction of a tunnel.
 type TunnelHello struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -340,7 +350,7 @@ const file_flow_proto_rawDesc = "" +
 	"\tintegrity\x18\x02 \x01(\rR\tintegrity\x12\x14\n" +
 	"\x05flags\x18\x03 \x01(\rR\x05flags\x12\x18\n" +
 	"\alineage\x18\x04 \x01(\aR\alineage\x12\"\n" +
-	"\fcompartments\x18\x05 \x01(\x06R\fcompartments\"\xea\x02\n" +
+	"\fcompartments\x18\x05 \x01(\x06R\fcompartments\"\x8c\x03\n" +
 	"\fFlowEnvelope\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12-\n" +
 	"\x05usage\x18\x02 \x01(\x0e2\x17.laminar.v1alpha1.UsageR\x05usage\x12\x1b\n" +
@@ -352,7 +362,8 @@ const file_flow_proto_rawDesc = "" +
 	"\x12source_workload_id\x18\b \x01(\tR\x10sourceWorkloadId\x12*\n" +
 	"\x11attesting_node_id\x18\t \x01(\tR\x0fattestingNodeId\x12\x1c\n" +
 	"\tsignature\x18\n" +
-	" \x01(\fR\tsignature\"i\n" +
+	" \x01(\fR\tsignature\x12 \n" +
+	"\vdestination\x18\v \x01(\fR\vdestination\"i\n" +
 	"\vTunnelHello\x12,\n" +
 	"\x12source_workload_id\x18\x01 \x01(\tR\x10sourceWorkloadId\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\fR\x05label\x12\x16\n" +

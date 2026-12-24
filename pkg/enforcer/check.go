@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,7 @@ type decision struct {
 
 // subject is the source of a request.
 type subject struct {
+	envelope     *pb.FlowEnvelope // nil if the source has the external label
 	label        lattice.Label
 	workload     string
 	compartments []string
@@ -113,19 +115,30 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 		return deny(http.StatusForbidden, "%v", err), policyInput{}
 	}
 	d := decision{status: http.StatusOK, subject: from}
+	var guards []*namedGuard
 	if names, ok := extensions[sinkExtension]; ok {
-		tools, known := requestTools(r, headers)
 		for name := range strings.SplitSeq(names, ",") {
 			name = strings.TrimSpace(name)
-			guards := s.Store.guards[name]
-			if len(guards) == 0 {
-				d.status, d.reason, d.declassifier = http.StatusForbidden, fmt.Sprintf("sink guard %q does not exist", name), ""
+			guard := s.Store.guards[name]
+			if guard == nil {
+				d.status, d.reason = http.StatusForbidden, fmt.Sprintf("sink guard %q does not exist", name)
 				return d, policyInput{}
 			}
-			for _, g := range guards {
-				if guardApplies(g.SinkGuard, r.Method, tools, known) && !from.label.Satisfies(g.bounds) {
-					s.violation(&d, g.SinkGuard)
-				}
+			guards = append(guards, guard)
+		}
+	}
+	// Each server can use the envelope of a request that it receives, but not here.
+	isTarget := func(g *namedGuard) bool { return g.contains(from.envelope.Destination) }
+	if from.envelope != nil && !slices.ContainsFunc(guards, isTarget) {
+		s.Metrics.rejections.WithLabelValues("destination").Inc()
+		d.status, d.reason = http.StatusForbidden, "envelope rejected: destination. The envelope is for a different server, or the route names no guard with the Service of this gateway in its target"
+		return d, policyInput{}
+	}
+	tools, known := requestTools(r, headers)
+	for _, guard := range guards {
+		for _, g := range guard.variants {
+			if guardApplies(g.SinkGuard, r.Method, tools, known) && !from.label.Satisfies(g.bounds) {
+				s.violation(&d, g.SinkGuard)
 			}
 		}
 	}
@@ -171,7 +184,7 @@ func (s *Server) subject(r *authv3.AttributeContext_HttpRequest, headers map[str
 	}
 	envelope, err := lattice.DecodeHeader(value)
 	if err == nil {
-		from.workload = envelope.SourceWorkloadId
+		from.envelope, from.workload = envelope, envelope.SourceWorkloadId
 		from.label, err = s.Store.verifier.Verify(envelope, lattice.HTTPBinding(r.Method, r.Host, r.Path), now)
 	}
 	if err == nil || errors.Is(err, lattice.ErrClock) {

@@ -22,6 +22,8 @@ const (
 	envelopeVersion = 1
 	signatureDomain = "laminar/flow/v1\x00"
 	maxHeaderBytes  = 8 << 10
+	// destinationBytes is the size of an IPv6 address and a port.
+	destinationBytes = 18
 )
 
 // HTTPBinding binds an envelope to one HTTP request.
@@ -57,12 +59,14 @@ func signedBytes(e *pb.FlowEnvelope) ([]byte, error) {
 		return nil, fmt.Errorf("envelope usage %d is not known", e.Usage)
 	case len(e.Label) != 16 || len(e.Nonce) != 16 || len(e.BindingSha256) != sha256.Size:
 		return nil, fmt.Errorf("envelope field has a wrong length: label %d, nonce %d, binding %d", len(e.Label), len(e.Nonce), len(e.BindingSha256))
+	case len(e.Destination) != 0 && (len(e.Destination) != destinationBytes || e.Usage != pb.Usage_USAGE_LIVE):
+		return nil, fmt.Errorf("envelope destination has %d bytes for the usage %v", len(e.Destination), e.Usage)
 	case len(e.SourceWorkloadId) > math.MaxUint16 || len(e.AttestingNodeId) > math.MaxUint16:
 		return nil, fmt.Errorf("envelope identifier is too long: workload %d, node %d", len(e.SourceWorkloadId), len(e.AttestingNodeId))
 	case strings.ContainsFunc(e.SourceWorkloadId+e.AttestingNodeId, notGraphic):
 		return nil, fmt.Errorf("envelope identifier has a character that is not permitted: workload %q, node %q", e.SourceWorkloadId, e.AttestingNodeId)
 	}
-	b := make([]byte, 0, 128+len(e.SourceWorkloadId)+len(e.AttestingNodeId))
+	b := make([]byte, 0, 128+len(e.SourceWorkloadId)+len(e.AttestingNodeId)+len(e.Destination))
 	b = append(b, signatureDomain...)
 	b = append(b, byte(e.Usage))
 	b = binary.BigEndian.AppendUint32(b, e.KeyEpoch)
@@ -70,9 +74,9 @@ func signedBytes(e *pb.FlowEnvelope) ([]byte, error) {
 	b = binary.BigEndian.AppendUint64(b, uint64(e.IssuedAtUnixMs))
 	b = append(b, e.Nonce...)
 	b = append(b, e.BindingSha256...)
-	for _, id := range []string{e.SourceWorkloadId, e.AttestingNodeId} {
-		b = binary.BigEndian.AppendUint16(b, uint16(len(id)))
-		b = append(b, id...)
+	for _, field := range []string{e.SourceWorkloadId, e.AttestingNodeId, string(e.Destination)} {
+		b = binary.BigEndian.AppendUint16(b, uint16(len(field)))
+		b = append(b, field...)
 	}
 	return b, nil
 }

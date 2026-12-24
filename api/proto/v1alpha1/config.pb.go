@@ -1214,8 +1214,8 @@ type PolicySet struct {
 	Policies            []string               `protobuf:"bytes,1,rep,name=policies,proto3" json:"policies,omitempty"` // <namespace>/<name>
 	Granularity         Granularity            `protobuf:"varint,2,opt,name=granularity,proto3,enum=laminar.v1alpha1.Granularity" json:"granularity,omitempty"`
 	StrictHeapIsolation bool                   `protobuf:"varint,3,opt,name=strict_heap_isolation,json=strictHeapIsolation,proto3" json:"strict_heap_isolation,omitempty"`
-	Rules               []*Rule                `protobuf:"bytes,4,rep,name=rules,proto3" json:"rules,omitempty"` // rules[i].index == i + 1
-	Prefixes            []*Prefix              `protobuf:"bytes,5,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
+	Rules               []*Rule                `protobuf:"bytes,4,rep,name=rules,proto3" json:"rules,omitempty"`       // rules[i].index == i + 1
+	Prefixes            []*Prefix              `protobuf:"bytes,5,rep,name=prefixes,proto3" json:"prefixes,omitempty"` // sorted by port, protocol, address, and length
 	Fqdns               []*FqdnRule            `protobuf:"bytes,6,rep,name=fqdns,proto3" json:"fqdns,omitempty"`
 	ExternalRule        uint32                 `protobuf:"varint,7,opt,name=external_rule,json=externalRule,proto3" json:"external_rule,omitempty"` // rule for 0.0.0.0/0 on all ports; 0 = none
 	// Set by the agent for the wire proxy.

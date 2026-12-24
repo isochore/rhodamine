@@ -5,8 +5,11 @@ package envoy
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
 type object = map[string]any
@@ -75,10 +78,13 @@ func writeEnvoyConfig(t *testing.T, path, caFile, wasmFile, token string, a addr
 	for name, address := range a.listeners {
 		kind, name, _ := strings.Cut(name, "/")
 		l := listeners[name]
-		filter := object{"name": "wasm", "typed_config": wasmFilter(t, l, wasmFile, token)}
+		filters := []object{{"name": "router", "typed_config": typed("extensions.filters.http.router.v3.Router", object{})}}
 		route := object{"match": object{"prefix": "/"}, "route": object{"cluster": "upstream"}}
-		if kind == "enforcer" {
-			filter = object{"name": "ext_authz", "typed_config": extAuthz(l)}
+		switch kind {
+		case "filter":
+			filters = slices.Insert(filters, 0, object{"name": "wasm", "typed_config": wasmFilter(t, l, wasmFile, token)})
+		case "enforcer":
+			filters = slices.Insert(filters, 0, object{"name": "ext_authz", "typed_config": extAuthz(l)})
 			extensions := object{"laminar.route": name, "laminar.sink": strings.Join(l.sinks, ",")}
 			if l.mode != "" {
 				extensions["laminar.mode"] = l.mode
@@ -92,10 +98,11 @@ func writeEnvoyConfig(t *testing.T, path, caFile, wasmFile, token string, a addr
 			"filter_chains": []object{{"filters": []object{{
 				"name": "http", "typed_config": typed("extensions.filters.network.http_connection_manager.v3.HttpConnectionManager", object{
 					"stat_prefix": "http",
-					"route_config": object{"virtual_hosts": []object{{
-						"name": "all", "domains": []string{"*"}, "routes": []object{route},
-					}}},
-					"http_filters": []object{filter, {"name": "router", "typed_config": typed("extensions.filters.http.router.v3.Router", object{})}},
+					"route_config": object{
+						"virtual_hosts":             []object{{"name": "all", "domains": []string{"*"}, "routes": []object{route}}},
+						"request_headers_to_remove": []string{lattice.FlowHeader},
+					},
+					"http_filters": filters,
 				}),
 			}}}},
 		})

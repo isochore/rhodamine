@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,10 +34,14 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	"github.com/isoyuki/laminar/api/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/configstream"
 	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isoyuki/laminar/pkg/policy"
 )
 
 var (
@@ -43,7 +49,18 @@ var (
 	clean   = lattice.Bottom
 	// tainted has customer data (bit 0) and untrusted input.
 	tainted = lattice.Label{Secrecy: 192, Compartments: 1}
+	gateway = netip.MustParseAddrPort("10.96.0.10:8080")
 )
+
+// prefixes give the address of the gateway to the first rule of a policy set.
+func prefixes() []*pb.Prefix {
+	return []*pb.Prefix{{Address: destination(gateway)[:16], Length: 128, Port: uint32(gateway.Port()), Protocol: 6, Rule: 1}}
+}
+
+func destination(to netip.AddrPort) []byte {
+	addr := to.Addr().As16()
+	return binary.BigEndian.AppendUint16(addr[:], to.Port())
+}
 
 func resources() []*pb.Resource {
 	guard := func(name string, change func(*pb.SinkGuard)) *pb.SinkGuard {
@@ -67,7 +84,7 @@ func resources() []*pb.Resource {
 		}}},
 		{Name: "binding/prod/sync", Kind: &pb.Resource_Binding{Binding: &pb.DeclassifierBinding{Namespace: "prod", Name: "sync", Endpoint: "http://validator.prod.svc:8080/"}}},
 		{Name: "binding/prod/async", Kind: &pb.Resource_Binding{Binding: &pb.DeclassifierBinding{Namespace: "prod", Name: "async"}}},
-		{Name: "policyset/1", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
+		{Name: "policyset/1", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
 			guard("all", nil),
 			guard("changes", func(g *pb.SinkGuard) { g.HttpMethods = []string{"POST", "DELETE"} }),
 			guard("payout", func(g *pb.SinkGuard) { g.McpTools = []string{"payout*"} }),
@@ -78,7 +95,7 @@ func resources() []*pb.Resource {
 			guard("bad", func(g *pb.SinkGuard) { g.Bounds.MaxSecrecy = 256 }),
 		}}}}}},
 		// A different pod still has an older policy with a stricter version of this guard.
-		{Name: "policyset/2", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
+		{Name: "policyset/2", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
 			guard("two-versions", func(g *pb.SinkGuard) { g.Bounds = lattice.Unguarded.Proto() }),
 			guard("two-versions", nil),
 		}}}}}},
@@ -172,6 +189,7 @@ func envelope(t *testing.T, l lattice.Label, method string, change func(*pb.Flow
 	e := &pb.FlowEnvelope{
 		KeyEpoch: 1, Label: b[:], IssuedAtUnixMs: time.Now().UnixMilli(), Nonce: make([]byte, 16), BindingSha256: binding[:],
 		SourceWorkloadId: "spiffe://cluster.local/ns/prod/sa/agent", AttestingNodeId: "node-a",
+		Destination: destination(gateway),
 	}
 	if _, err := rand.Read(e.Nonce); err != nil {
 		t.Fatal(err)
@@ -234,7 +252,7 @@ func TestCheck(t *testing.T) {
 	}{
 		{"clean", clean, "POST", nil, sink("all"), 200},
 		{"tainted", tainted, "POST", nil, sink("all"), 403},
-		{"route_without_guards", tainted, "POST", nil, nil, 200},
+		{"route_without_guards", clean, "GET", nil, nil, 403},
 		{"method_in_condition", tainted, "DELETE", nil, sink("changes"), 403},
 		{"method_not_in_condition", tainted, "GET", nil, sink("changes"), 200},
 		{"second_guard", tainted, "POST", nil, sink("audit", "all"), 403},
@@ -258,6 +276,87 @@ func TestCheck(t *testing.T) {
 				t.Errorf("Check() = %d %q, want %d", got, response.GetDeniedResponse().GetBody(), tt.want)
 			}
 		})
+	}
+}
+
+// A server can use the envelope of each request that it receives. The proxy signs the
+// authority that the application selects, so only the destination shows the server.
+func TestCheckRejectsAnEnvelopeForADifferentServer(t *testing.T) {
+	block := func(blocks ...v1alpha1.CIDR) v1alpha1.Destination { return v1alpha1.Destination{CIDRBlocks: blocks} }
+	compile := func(name string, target v1alpha1.Destination) *pb.Resource {
+		t.Helper()
+		set, err := policy.Compile(policy.Input{
+			Policies: []*v1alpha1.FlowLatticePolicy{{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "ledger"},
+				Spec:       v1alpha1.FlowLatticePolicySpec{SinkGuards: []v1alpha1.SinkGuard{{Name: v1alpha1.ItemName(name), Target: target}}},
+			}},
+			Services: map[types.NamespacedName]policy.Service{{Namespace: "prod", Name: "gateway"}: {Groups: []policy.AddressGroup{
+				{Addresses: []netip.Addr{gateway.Addr()}, Ports: []policy.ServicePort{{Number: 8080, Protocol: 6}}},
+				{Addresses: []netip.Addr{netip.MustParseAddr("10.0.1.7")}, Ports: []policy.ServicePort{{Number: 10080, Protocol: 6}}},
+			}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &pb.Resource{Name: "policyset/" + name, Kind: &pb.Resource_PolicySet{PolicySet: set}}
+	}
+	except := block("10.0.0.0/8")
+	except.ExcludeCIDRs = []v1alpha1.CIDR{"10.96.0.0/12"}
+	port := block("0.0.0.0/0")
+	port.Ports = []int32{443}
+	all := append(resources(),
+		compile("service", v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "gateway"}}),
+		compile("except", except), compile("port", port), compile("ipv4", block("0.0.0.0/0")), compile("ipv6", block("fd00::/8")),
+		compile("name", v1alpha1.Destination{DNSPatterns: []v1alpha1.DNSPattern{"gateway.prod.svc"}}))
+	s, client := newServer(t, nil)
+	if err := s.Store.replace(byName(all)); err == nil || strings.Contains(err.Error(), "service") {
+		t.Fatalf("replace() = %v, want only an error for the guard prod/ledger/bad", err)
+	}
+	for _, tt := range []struct {
+		name, authority, destination string
+		guards                       []string
+		want                         int
+	}{
+		{"service", "ledger.prod:8080", "10.96.0.10:8080", []string{"service"}, 200},
+		{"endpoint", "ledger.prod:8080", "10.0.1.7:10080", []string{"service"}, 200},
+		{"other_server_with_its_authority", "other.dev:8080", "10.96.0.11:8080", []string{"service"}, 403},
+		{"other_server_with_the_authority_of_the_gateway", "ledger.prod:8080", "10.96.0.11:8080", []string{"service"}, 403},
+		{"other_port", "ledger.prod:8080", "10.96.0.10:8081", []string{"service"}, 403},
+		{"port_of_the_service_at_the_endpoint", "ledger.prod:8080", "10.0.1.7:8080", []string{"service"}, 403},
+		{"no_destination", "ledger.prod:8080", "", []string{"service"}, 403},
+		{"no_guard", "ledger.prod:8080", "10.96.0.10:8080", nil, 403},
+		{"guard_with_a_dns_name", "ledger.prod:8080", "10.96.0.10:8080", []string{"name"}, 403},
+		{"second_guard", "ledger.prod:8080", "10.96.0.10:8080", []string{"name", "service"}, 200},
+		{"block", "ledger.prod:8080", "10.1.2.3:8080", []string{"except"}, 200},
+		{"excluded_block", "ledger.prod:8080", "10.96.0.10:8080", []string{"except"}, 403},
+		{"block_with_a_port", "ledger.prod:8080", "10.96.0.10:443", []string{"port"}, 200},
+		{"block_with_a_different_port", "ledger.prod:8080", "10.96.0.10:8080", []string{"port"}, 403},
+		{"ipv6", "ledger.prod:8080", "[fd00::1]:8080", []string{"ipv6"}, 200},
+		{"ipv6_and_an_ipv4_block", "ledger.prod:8080", "[fd00::1]:8080", []string{"ipv4"}, 403},
+	} {
+		for _, mode := range []string{"internal", "optional"} {
+			extensions := map[string]string{}
+			if tt.guards != nil {
+				extensions = sink(slices.Clone(tt.guards)...)
+			}
+			extensions[modeExtension] = mode
+			r := checkRequest("GET", envelope(t, clean, "GET", func(e *pb.FlowEnvelope) {
+				binding := lattice.HTTPBinding("GET", tt.authority, "/v1?a=b")
+				e.BindingSha256, e.Destination = binding[:], nil
+				if tt.destination != "" {
+					e.Destination = destination(netip.MustParseAddrPort(tt.destination))
+				}
+			}), extensions)
+			r.Attributes.Request.Http.Host = tt.authority
+			got, response := check(t, client, r)
+			body := response.GetDeniedResponse().GetBody()
+			if got != tt.want || strings.HasPrefix(body, "envelope rejected: destination") != (got == 403) {
+				t.Errorf("%s in the mode %s: Check() = %d %q, want %d", tt.name, mode, got, body, tt.want)
+			}
+		}
+	}
+	if got := testutil.ToFloat64(s.Metrics.rejections.WithLabelValues("destination")); got != 20 {
+		t.Errorf("rejections = %v, want 20", got)
 	}
 }
 
@@ -365,7 +464,7 @@ func TestCheckHeaders(t *testing.T) {
 		return m
 	}
 	_, client := newServer(t, nil)
-	_, response := check(t, client, checkRequest("GET", envelope(t, tainted, "GET", nil), nil))
+	_, response := check(t, client, checkRequest("GET", envelope(t, tainted, "GET", nil), sink("changes")))
 	ok := response.GetOkResponse()
 	slices.Sort(ok.HeadersToRemove)
 	if want := []string{"x-laminar-flow-bin", "x-laminar-label-secrecy", "x-laminar-lease", "x-laminar-other"}; !slices.Equal(ok.HeadersToRemove, want) || len(ok.Headers) != 0 {
@@ -374,7 +473,7 @@ func TestCheckHeaders(t *testing.T) {
 
 	_, client = newServer(t, func(s *Server) { s.ForwardLabel = true })
 	declassified := lattice.Declassify(tainted, lattice.Transform{MinSecrecy: 255})
-	_, response = check(t, client, checkRequest("GET", envelope(t, declassified, "GET", nil), nil))
+	_, response = check(t, client, checkRequest("GET", envelope(t, declassified, "GET", nil), sink("changes")))
 	ok = response.GetOkResponse()
 	want := map[string]string{
 		"x-laminar-label-secrecy": "192", "x-laminar-label-integrity": "0", "x-laminar-label-compartments": "CustomerPII",
@@ -433,7 +532,10 @@ func TestPolicyExamples(t *testing.T) {
 			{"secret_to_other_route", lattice.Label{Secrecy: 192, Integrity: 255, Compartments: 1}, "GET", "ledger", 200},
 			{"no_route_name", trusted, "GET", "", 403},
 		} {
-			got, response := check(t, client, checkRequest(tt.method, envelope(t, tt.label, tt.method, nil), map[string]string{routeExtension: tt.route}))
+			// The guard has the address of the gateway, and only the policy denies.
+			extensions := sink("audit")
+			extensions[routeExtension] = tt.route
+			got, response := check(t, client, checkRequest(tt.method, envelope(t, tt.label, tt.method, nil), extensions))
 			if got != tt.want {
 				t.Errorf("%s %s: Check() = %d %q, want %d", language, tt.name, got, response.GetDeniedResponse().GetBody(), tt.want)
 			}
@@ -567,7 +669,7 @@ func TestControllerClient(t *testing.T) {
 
 	changed := byName(resources())
 	delete(changed, "policyset/2")
-	changed["policyset/3"] = &pb.Resource{Name: "policyset/3", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Rules: []*pb.Rule{{
+	changed["policyset/3"] = &pb.Resource{Name: "policyset/3", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{
 		SinkGuards: []*pb.SinkGuard{{Name: "prod/ledger/new"}},
 	}}}}}
 	client.Configure(changed)

@@ -16,6 +16,8 @@ pub const FLOW_HEADER: &str = "x-laminar-flow-bin";
 const VERSION: u32 = 1;
 const SIGNATURE_DOMAIN: &[u8] = b"laminar/flow/v1\0";
 const MAX_HEADER_BYTES: usize = 8 << 10;
+/// The size of an IPv6 address and a port.
+const DESTINATION_BYTES: usize = 18;
 
 fn digest(parts: &[&[u8]]) -> [u8; 32] {
     let mut hash = Sha256::new();
@@ -80,6 +82,10 @@ pub(crate) fn signed_bytes(e: &FlowEnvelope) -> Result<Vec<u8>, VerifyError> {
         || e.label.len() != 16
         || e.nonce.len() != 16
         || e.binding_sha256.len() != 32
+        || !matches!(
+            (usage, e.destination.len()),
+            (_, 0) | (Usage::Live, DESTINATION_BYTES)
+        )
     {
         return Err(VerifyError::Malformed);
     }
@@ -95,6 +101,8 @@ pub(crate) fn signed_bytes(e: &FlowEnvelope) -> Result<Vec<u8>, VerifyError> {
         e.source_workload_id.as_bytes(),
         &node_len.to_be_bytes(),
         e.attesting_node_id.as_bytes(),
+        &(e.destination.len() as u16).to_be_bytes(),
+        &e.destination,
     ]
     .concat())
 }

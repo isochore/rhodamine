@@ -1,5 +1,7 @@
 //! Decisions of the filter without Envoy. `test/envoy` runs the filter in Envoy.
 
+use std::net::SocketAddr;
+
 use ed25519_dalek::SigningKey;
 use envoy_filter::{
     gateway::{Config, Gateway, Request, SubjectError},
@@ -10,6 +12,7 @@ use prost::Message;
 use proto::{resource::Kind, sink_guard::Action};
 
 const NOW: i64 = 1_800_000_000_000;
+const GATEWAY: &str = "10.96.0.10:8080";
 const TAINTED: Label = Label {
     secrecy: 192,
     integrity: 0,
@@ -37,6 +40,26 @@ fn redirect(name: &str, binding: &str) -> proto::SinkGuard {
         action: Action::RedirectToDeclassifier.into(),
         binding: binding.into(),
         ..guard(name)
+    }
+}
+
+fn destination(to: &str) -> Vec<u8> {
+    let to: SocketAddr = to.parse().unwrap();
+    let address = match to {
+        SocketAddr::V4(to) => to.ip().to_ipv6_mapped(),
+        SocketAddr::V6(to) => *to.ip(),
+    };
+    [&address.octets()[..], &to.port().to_be_bytes()].concat()
+}
+
+/// A prefix for one port, or for all ports with 0. `length` is for the 128-bit form.
+fn prefix(address: &str, length: u32, port: u32, rule: u32) -> proto::Prefix {
+    proto::Prefix {
+        address: destination(&format!("{address}:0"))[..16].into(),
+        length,
+        port,
+        protocol: if port == 0 { 0 } else { 6 },
+        rule,
     }
 }
 
@@ -91,6 +114,30 @@ fn gateway() -> Gateway {
                     sink_guards: guards,
                     ..Default::default()
                 }],
+                prefixes: vec![prefix("10.96.0.10", 128, 8080, 1)],
+                ..Default::default()
+            })),
+            resource(Kind::PolicySet(proto::PolicySet {
+                rules: [vec![], vec![guard("except")], vec![guard("port")]]
+                    .map(|sink_guards| proto::Rule {
+                        sink_guards,
+                        ..Default::default()
+                    })
+                    .into(),
+                // `except` has 10.0.0.0/8 without 10.96.0.0/12, and `port` has 0.0.0.0/0.
+                prefixes: vec![
+                    prefix("0.0.0.0", 96, 0, 1),
+                    prefix("10.0.0.0", 104, 0, 2),
+                    prefix("10.96.0.0", 108, 0, 1),
+                    prefix("0.0.0.0", 96, 443, 3),
+                ],
+                ..Default::default()
+            })),
+            resource(Kind::PolicySet(proto::PolicySet {
+                rules: vec![proto::Rule {
+                    sink_guards: vec![guard("name")],
+                    ..Default::default()
+                }],
                 ..Default::default()
             })),
         ],
@@ -107,13 +154,14 @@ fn config(mode: &str, sinks: &[&str]) -> Config {
     .unwrap()
 }
 
-fn envelope() -> String {
+fn envelope(authority: &str, to: &str) -> String {
     let mut envelope = proto::FlowEnvelope {
         key_epoch: 1,
         label: TAINTED.to_bytes().into(),
         issued_at_unix_ms: NOW,
         nonce: vec![1; 16],
-        binding_sha256: lattice::http_binding("GET", "ledger", "/a").into(),
+        binding_sha256: lattice::http_binding("GET", authority, "/a").into(),
+        destination: destination(to),
         attesting_node_id: "node-a".into(),
         ..Default::default()
     };
@@ -128,7 +176,7 @@ fn subject(mode: &str, path: &str, envelope: Option<&str>) -> Result<Label, Subj
         path: path.as_bytes(),
         envelope: envelope.map(str::as_bytes),
     };
-    gateway().subject(&config(mode, &[]), request, NOW, |_| Ok(()))
+    gateway().subject(&config(mode, &["audit"]), request, NOW, |_| Ok(()))
 }
 
 #[test]
@@ -137,7 +185,7 @@ fn the_mode_selects_the_label() {
         integrity: 100,
         ..Label::BOTTOM
     };
-    let good = envelope();
+    let good = envelope("ledger", GATEWAY);
     let binding = Err(SubjectError::Rejected(VerifyError::Binding));
     for (mode, path, envelope, want) in [
         ("internal", "/a", None, Err(SubjectError::Missing)),
@@ -151,6 +199,41 @@ fn the_mode_selects_the_label() {
         ("ingress", "/a", Some("bad"), Ok(external)),
     ] {
         assert_eq!(subject(mode, path, envelope), want, "{mode} {path}");
+    }
+}
+
+/// A server can use the envelope of each request that it receives. The proxy signs the
+/// authority that the application selects, so only the destination shows the server.
+#[test]
+fn an_envelope_for_a_different_server_is_rejected() {
+    for (authority, to, sinks, want) in [
+        ("ledger", GATEWAY, &["all"][..], true),
+        ("other", "10.96.0.11:8080", &["all"], false),
+        ("ledger", "10.96.0.11:8080", &["all"], false),
+        ("ledger", "10.96.0.10:8081", &["all"], false),
+        ("ledger", GATEWAY, &[], false),
+        ("ledger", GATEWAY, &["name"], false),
+        ("ledger", GATEWAY, &["name", "all"], true),
+        // `check` denies this request.
+        ("ledger", GATEWAY, &["none"], true),
+        ("ledger", "10.1.2.3:8080", &["except"], true),
+        ("ledger", GATEWAY, &["except"], false),
+        ("ledger", "10.96.0.10:443", &["port"], true),
+        ("ledger", GATEWAY, &["port"], false),
+        ("ledger", "[fd00::1]:443", &["port"], false),
+    ] {
+        let envelope = envelope(authority, to);
+        let request = Request {
+            method: b"GET",
+            authority: authority.as_bytes(),
+            path: b"/a",
+            envelope: Some(envelope.as_bytes()),
+        };
+        for mode in ["internal", "optional"] {
+            let got = gateway().subject(&config(mode, sinks), request, NOW, |_| Ok(()));
+            let want = want.then_some(TAINTED).ok_or(SubjectError::Destination);
+            assert_eq!(got, want, "{mode} {authority} {to} {sinks:?}");
+        }
     }
 }
 
