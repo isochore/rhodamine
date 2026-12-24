@@ -149,11 +149,15 @@ Use `kubernetesService` for a Service. It selects the cluster address and the en
 
 For a TCP connection to a Service with governed pods, the wire proxy selects the endpoint. It then applies the rules for both addresses.
 
+The proxy uses all ready endpoints of the Service, also those on other nodes, and starts at a random one. For such a connection, the fields `sessionAffinity`, `internalTrafficPolicy`, and `trafficDistribution` of the Service thus have no effect.
+
 An external address of a Service is an address in `externalIPs` or an address of its load balancer. Laminar assigns it to the Service if these conditions are true:
 
 * The address is not the cluster address of a Service, and it is not the address of a pod. The address of a node is permitted.
 * No older Service has the same address, port, and protocol. If one port of the Service does not satisfy this condition, the Service does not get the address for its other ports.
 * The Services of the namespace are below their [limits](#policies-and-services-of-one-namespace).
+
+`kube-proxy` does not have the first condition. If a Service has the address of a pod in `externalIPs`, `kube-proxy` sends the connections for this pod to the endpoints of that Service. The wire proxy finds that the endpoint is a different pod, and sends no data to it. An HTTP client gets the status 502. This stops the TCP connections between governed pods and this pod, also those to its own Service. [Do not permit users to set `externalIPs`](operations/security.md#checklist-for-production).
 
 The controller does not report a Service that loses an address because of the first two conditions. A source or a guard with `kubernetesService` applies to all external addresses of the Service, also if Laminar does not assign them to it.
 
@@ -246,6 +250,8 @@ The proxy cannot read these types of traffic. The label then applies to the conn
 * protocols that are not HTTP, Kafka, or NATS
 
 If a client opens a connection and does not send data, the proxy waits 500 milliseconds before it connects the server. A protocol in which the server speaks first, for example MySQL, has this delay at the start of each connection.
+
+If the first data of a client can be the start of an HTTP request, the proxy waits up to 10 seconds for the rest of the first line. An example is a message of 1 to 32 letters or digits without a space and without a line end. If your protocol starts with such a message and the client then waits for an answer, each connection has this delay.
 
 ## Kafka and NATS
 
