@@ -355,10 +355,14 @@ impl Inbound {
                         Gate::new(node, &subject, &self.remote, Traffic::Other, &about),
                         shared.clone(),
                     );
-                    new = cloudevents::detach(&mut head.headers, &data, &hooks).map_err(refused)?;
+                    new = web::parse(&data, || {
+                        cloudevents::detach(&mut head.headers, &data, &hooks)
+                    })
+                    .map_err(refused)?;
                     intake = lock(&shared).clone();
                 } else if is_rpc && !data.is_empty() {
-                    let (rest, found) = jsonrpc::detach(&data).map_err(refused)?;
+                    let (rest, found) =
+                        web::parse(&data, || jsonrpc::detach(&data)).map_err(refused)?;
                     has_calls = !found.is_empty();
                     let first = envelopes
                         .body(&mut intake, &found)
@@ -468,8 +472,8 @@ impl Inbound {
                 && web::is_json(&head.headers)
                 && let Ok(data) = &body
                 && !data.is_empty()
-                && let Some(new) =
-                    jsonrpc::attach(data, || Ok(text.clone())).map_err(|_| BAD_REPLY)?
+                && let Some(new) = web::parse(data, || jsonrpc::attach(data, || Ok(text.clone())))
+                    .map_err(|_| BAD_REPLY)?
             {
                 web::set_length(&mut head.headers, new.len());
                 body = Ok(web::held(node, pod, new).map_err(|_| BUSY)?);

@@ -37,6 +37,8 @@ use crate::tls::Channel;
 
 /// A body that an adapter must change stays in memory up to this size.
 pub const MAX_BODY: usize = 4 << 20;
+/// The parser of a larger body would stop the other tasks of its thread for more than a millisecond.
+const LARGE_BODY: usize = 64 << 10;
 const MAX_HEADERS: usize = 64 << 10;
 const MAX_STREAMS: u32 = 1024;
 /// The HTTP/2 flow-control windows, which limit the data that waits in the proxy.
@@ -167,6 +169,15 @@ impl AsRef<[u8]> for Held {
 pub fn held(node: &Arc<Node>, pod: &Pod, data: Vec<u8>) -> io::Result<Bytes> {
     let memory = pod.reserve(node, data.capacity())?;
     Ok(Bytes::from_owner(Held(data, memory)))
+}
+
+/// Runs a parser. If the body is large, a different thread continues with the other tasks.
+pub fn parse<T>(body: &[u8], parser: impl FnOnce() -> T) -> T {
+    if body.len() > LARGE_BODY {
+        tokio::task::block_in_place(parser)
+    } else {
+        parser()
+    }
 }
 
 /// Reads a body up to [`MAX_BODY`]. A larger body comes back as a stream with the same data.
@@ -1095,6 +1106,17 @@ mod tests {
                 assert_eq!(got, Ok(Label::BOTTOM));
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn other_tasks_run_during_the_parser_of_a_large_body() {
+        let (runs, wait) = std::sync::mpsc::channel();
+        let request = tokio::spawn(async move {
+            tokio::spawn(async move { runs.send(()).unwrap() });
+            let body = vec![b' '; LARGE_BODY + 1];
+            parse(&body, || wait.recv_timeout(Duration::from_secs(5)))
+        });
+        request.await.unwrap().unwrap();
     }
 
     #[tokio::test]

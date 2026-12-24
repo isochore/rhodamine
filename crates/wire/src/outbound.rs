@@ -479,7 +479,7 @@ impl Outbound {
         let traffic = |Message { head, body }: &Message| {
             let tools = match body {
                 Ok(data) if data.is_empty() => Some(Vec::new()),
-                Ok(data) if kind(head).1 => lattice::mcp_tools(data),
+                Ok(data) if kind(head).1 => web::parse(data, || lattice::mcp_tools(data)),
                 _ => None,
             };
             match relayed {
@@ -546,18 +546,21 @@ impl Outbound {
                 self.remote.send.raise(&read(&node.store), label);
             }
             if let Ok(data) = &body {
-                let new = if is_event {
-                    let hooks = Messages::new(gate.clone(), Arc::new(Mutex::new(intake.clone())));
-                    cloudevents::attach(&mut head.headers, data, &hooks)
-                } else if is_rpc && !data.is_empty() {
-                    // A gateway can send the body to a server without a change. That server must not
-                    // get an envelope that is valid for the gateway.
-                    jsonrpc::attach(data, || {
-                        Ok(encode_header(&node.sign_copy(envelope.clone())?))
-                    })
-                } else {
-                    Ok(None)
-                };
+                let new = web::parse(data, || {
+                    if is_event {
+                        let hooks =
+                            Messages::new(gate.clone(), Arc::new(Mutex::new(intake.clone())));
+                        cloudevents::attach(&mut head.headers, data, &hooks)
+                    } else if is_rpc && !data.is_empty() {
+                        // A gateway can send the body to a server without a change. That server must not
+                        // get an envelope that is valid for the gateway.
+                        jsonrpc::attach(data, || {
+                            Ok(encode_header(&node.sign_copy(envelope.clone())?))
+                        })
+                    } else {
+                        Ok(None)
+                    }
+                });
                 if let Some(new) = new.map_err(|e| BAD_MESSAGE.or_too_many(&e))? {
                     has_calls = is_rpc;
                     body = Ok(web::held(node, pod, new).map_err(|_| BUSY)?);
@@ -657,7 +660,8 @@ impl Outbound {
             match web::collect(node, pod, body).await.map_err(|_| BAD_REPLY)? {
                 Ok(data) if data.is_empty() => web::full(data),
                 Ok(data) => {
-                    let (data, found) = jsonrpc::detach(&data).map_err(|_| BAD_REPLY)?;
+                    let (data, found) =
+                        web::parse(&data, || jsonrpc::detach(&data)).map_err(|_| BAD_REPLY)?;
                     envelopes.body(&mut intake, &found).map_err(|_| BAD_REPLY)?;
                     intake.chunk().map_err(internal)?;
                     web::set_length(&mut head.headers, data.len());

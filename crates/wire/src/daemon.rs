@@ -84,6 +84,8 @@ pub fn main() -> Result<()> {
         .init();
     raise_file_limit().context("raising the limit of open files")?;
     tokio::runtime::Builder::new_multi_thread()
+        // More threads for large bodies would let one pod use the memory of the others.
+        .max_blocking_threads(16)
         .enable_all()
         .build()?
         .block_on(run(args))

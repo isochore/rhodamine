@@ -10,6 +10,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::web;
+
 const KEY: &str = "me.yukiku.laminar/flow";
 const MAX_EVENT: usize = 16 << 20;
 /// The most envelopes in one message. Each one needs a signature.
@@ -144,7 +146,8 @@ impl Events {
             let blank = end == self.line;
             (self.line, self.scanned) = (next, next);
             if blank {
-                event(&self.buffer[start..next], &mut output, &mut envelopes)?;
+                let raw = &self.buffer[start..next];
+                web::parse(raw, || event(raw, &mut output, &mut envelopes))?;
                 start = next;
             }
         };
@@ -161,7 +164,9 @@ impl Events {
     /// Gives the remaining bytes when the stream ends.
     pub fn finish(self) -> Result<(Vec<u8>, Vec<String>)> {
         let (mut output, mut envelopes) = (Vec::new(), Vec::new());
-        event(&self.buffer, &mut output, &mut envelopes)?;
+        web::parse(&self.buffer, || {
+            event(&self.buffer, &mut output, &mut envelopes)
+        })?;
         Ok((output, envelopes))
     }
 }

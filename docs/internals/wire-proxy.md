@@ -206,6 +206,7 @@ request(r from the application):
 ```
 
 * The proxy reads the body of a request into memory for a CloudEvent to the cluster, and for a declassifier. It also does this for JSON in a `POST` request to the cluster or for a guard with `mcpTools`. It reads the JSON answer to an MCP or A2A call in the same way. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches.
+* A parser needs about 0.1 s for a body of 3 MiB. If a body has more than 64 KiB, a different thread continues with the other tasks of the thread before the parser starts. Other requests on the same connection thus do not wait. The proxy has 16 more threads for this at most, for all pods together. If more parsers run at the same time, the other tasks of their threads wait.
 * The envelope has the address that the application selected, before the selection of the endpoint. The gateway behind this address thus finds its own address.
 * A connection to a server belongs to one connection of a client. Two clients never share one, because in a tunnel, one label applies to all data of a connection.
 * The proxy sends a request again only if a used or an early connection closed before it took the request. It does all checks again.
@@ -420,6 +421,7 @@ These limits prevent that one message uses all resources:
 | Body that the proxy reads into memory | 4 MiB |
 | Requests at the same time on one HTTP/2 connection | 1,024 |
 | Envelopes in one body | 4,096 |
+| More threads because of large bodies, for all pods together | 16 |
 | DNS queries at the same time, for each pod | 512 |
 | Nonces of one source workload in the replay cache | 131,072 in 10 to 20 seconds |
 
