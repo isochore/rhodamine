@@ -4,9 +4,9 @@ BUF ?= go run github.com/bufbuild/buf/cmd/buf@v1.68.4
 HELM ?= helm
 REGISTRY ?= ghcr.io/isoyuki/laminar
 VERSION ?= devel
-# The CNI of the kind cluster: default or cilium.
+# The CNI of the kind cluster. hack/kind.sh has the names.
 CNI ?= default
-ifeq ($(CNI),cilium)
+ifneq ($(filter cilium antrea ovn-kubernetes,$(CNI)),)
 HELM_ARGS ?= --set agent.geneve=true
 endif
 GENERATED := api deploy/helm/laminar/crds docs/reference pkg/datapath
@@ -78,7 +78,7 @@ images: ## Build the images for the architecture of this machine
 	$(LINUX) env REGISTRY=$(REGISTRY) VERSION=$(VERSION) docker buildx bake --load
 
 .PHONY: kind-up
-kind-up: ## Start a kind cluster with CNI=default or CNI=cilium
+kind-up: ## Start a kind cluster, for example with CNI=cilium
 	$(LINUX) hack/kind.sh up $(CNI)
 
 .PHONY: kind-load

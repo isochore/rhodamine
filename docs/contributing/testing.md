@@ -103,7 +103,7 @@ Run the matrix after each change in `bpf/` or in the loader. A skipped test is c
 These targets make a cluster with two nodes in Docker, and run the tests of `test/e2e` in it:
 
 ```sh
-make kind-up      # CNI=cilium starts Cilium in Geneve mode
+make kind-up      # with the default CNI of kind, or for example CNI=cilium
 make kind-load    # builds the images and copies them to the nodes
 make e2e          # with the same CNI as kind-up
 make kind-down
@@ -123,7 +123,17 @@ To use a different version of Kubernetes, set `NODE_IMAGE` for `hack/kind.sh up`
 hack/linux.sh env NODE_IMAGE=kindest/node:v1.29.14 hack/kind.sh up
 ```
 
-With Cilium, add `HELM_ARGS='--set agent.geneve=true'`, as `make e2e CNI=cilium` does.
+`CNI` selects the network of the cluster:
+
+| `CNI` | Network | Label option |
+| :--- | :--- | :--- |
+| `default` | The default CNI of kind, without tunnels | No |
+| `cilium` | Cilium with Geneve | Yes |
+| `antrea` | Antrea, with Open vSwitch and Geneve | Yes |
+| `ovn-kubernetes` | OVN-Kubernetes, with Open vSwitch and Geneve, and without `kube-proxy` | Yes |
+| `calico`, `flannel` | Calico or Flannel with VXLAN | No |
+
+For a network with the label option, `make e2e` adds `HELM_ARGS='--set agent.geneve=true'`. Add it also to `go test`. `MTU=1450 hack/kind.sh up antrea` replaces the MTU of the pods, for example to see the effect of a value that is too high.
 
 `test/gke/cluster.sh` makes a private cluster on GKE for the same tests. It costs money, so delete it when you finish. `PROJECT` is the ID of your Google Cloud project:
 

@@ -206,6 +206,9 @@ func TestService(t *testing.T) {
 			if geneve {
 				labeled.expect(t, "text", "udp", "server:9000", "text")
 				server.expectLabel(t, customerSecrecy, 255, customerPII)
+				// Its fragments fill the MTU of the pod, so the MTU must leave space for the option.
+				large := strings.Repeat("a", 8000)
+				labeled.expect(t, large, "udp", "server:9000", large)
 			} else {
 				labeled.expect(t, denied, "udp", "server:9000", "text")
 				server.expectLabel(t, 0, 255)
