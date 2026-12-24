@@ -276,7 +276,8 @@ func (x *FlowEnvelope) GetDestination() []byte {
 	return nil
 }
 
-// TunnelHello is the payload of the first frame in each direction of a tunnel.
+// TunnelHello is the payload of the first frame in each direction, for each
+// connection of an application that the tunnel carries.
 type TunnelHello struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	SourceWorkloadId string                 `protobuf:"bytes,1,opt,name=source_workload_id,json=sourceWorkloadId,proto3" json:"source_workload_id,omitempty"`

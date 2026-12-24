@@ -94,7 +94,7 @@ func resources() []*pb.Resource {
 			guard("no-binding", redirect("prod/deleted")),
 			guard("bad", func(g *pb.SinkGuard) { g.Bounds.MaxSecrecy = 256 }),
 		}}}}}},
-		// A different pod still has an older policy with a stricter version of this guard.
+		// The controller did not remove the old set of the policy yet.
 		{Name: "policyset/2", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
 			guard("two-versions", func(g *pb.SinkGuard) { g.Bounds = lattice.Unguarded.Proto() }),
 			guard("two-versions", nil),

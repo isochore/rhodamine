@@ -175,8 +175,9 @@ func isGatewayResource(r *pb.Resource) bool {
 	return false
 }
 
-// addGuard keeps each variant of a guard. While a policy changes, the policy sets
-// of different pods can have different versions, and a subject must satisfy all.
+// addGuard keeps each variant of a guard. If a large change needs more than one
+// message, the new set of a policy arrives before the removal of the old one, and a
+// subject must satisfy both.
 func (s *Store) addGuard(set *pb.PolicySet, g *pb.SinkGuard) error {
 	bounds, err := lattice.GuardFromProto(g.Bounds)
 	if err != nil {

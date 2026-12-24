@@ -230,8 +230,8 @@ impl Gateway {
         Ok((gateway, problems))
     }
 
-    /// Keeps each variant of a guard. While a policy changes, the policy sets of
-    /// different pods can have different versions, and a subject must satisfy all.
+    /// Keeps each variant of a guard. While a policy changes, the enforcer can have
+    /// its old set and its new set, and a subject must satisfy both.
     fn add_guard(&mut self, set: &Rc<PolicySet>, guard: &SinkGuard, problems: &mut Vec<String>) {
         match Guard::try_from(guard.bounds.as_ref()) {
             Err(e) => problems.push(format!("{}: {e}", guard.name)),
