@@ -76,7 +76,7 @@ The DaemonSet `node` has the containers `agent` and `wire`. Its pods tolerate al
 | Value | Default | Meaning |
 | :--- | :--- | :--- |
 | `wire.podMemoryMiB` | `512` | Memory limit for the buffers of each pod in MiB, 256 or more. See [Limits](../limits.md#wire-proxy). |
-| `wire.drainSeconds` | `25` | Time in seconds that open connections get to end [when the proxy stops](../operations/upgrade.md#drain-of-the-wire-proxy), from 0 to 3600. The pod `node` gets 10 seconds more to stop. |
+| `wire.drainSeconds` | `25` | Time in seconds that connections get to end [when the proxy stops](../operations/upgrade.md#drain-of-the-wire-proxy), from 0 to 3600. For 4/5 of it at most, the proxy accepts new connections. The pod `node` gets 10 seconds more to stop. |
 | `wire.rootsConfigMap` | `""` | ConfigMap with the certificates of [private CAs](../guides/tls-interception.md#add-a-private-ca). The proxy trusts them in addition to the public CAs. |
 | `wire.metricsPort` | `9465` | Port for `/metrics` on each node, from 1024 |
 | `wire.healthPort` | `9468` | Port for `/healthz` and `/readyz` on `127.0.0.1` of each node, from 1024 |

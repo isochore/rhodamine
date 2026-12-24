@@ -268,7 +268,7 @@ If Geneve is active, the newest key stays valid for its normal time of 24 hours 
 
 ### Restart of the wire proxy
 
-The proxy keeps its keys, leases, and connections only in memory. When it receives `SIGTERM`, it closes its listeners, and gives open connections 25 seconds to complete (`wire.drainSeconds`). The new process makes new keys, and is ready when the controller distributed them. A request in a lease that started before the restart carries the label of the pod, because the new process does not know the lease.
+The proxy keeps its keys, leases, and connections only in memory. When it receives `SIGTERM`, it lets the open connections complete, and accepts new ones during this time. It then closes its listeners. After 25 seconds (`wire.drainSeconds`), it closes all connections that are left. The new process makes new keys, and is ready when the controller distributed them. A request in a lease that started before the restart carries the label of the pod, because the new process does not know the lease.
 
 ### Restart and update of the agent
 

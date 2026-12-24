@@ -15,7 +15,8 @@ use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep_until, timeout};
-use tokio_util::sync::DropGuard;
+use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::config::Store;
 use crate::maps::{Flow, TCP};
@@ -526,6 +527,9 @@ pub struct Remote {
     /// The address of the pod, if the pod accepted the connection.
     accepted: Option<SocketAddr>,
     is_node: OnceLock<bool>,
+    /// Asks the connection to end.
+    pub drain: CancellationToken,
+    _open: TaskTrackerToken,
     /// The label of data to the other side.
     pub send: Mark,
     /// The label of data from the other side.
@@ -554,6 +558,7 @@ impl Remote {
         {
             names = policy.rules(flow.rules.into_iter().filter(|i| policy.is_fqdn(*i)))?;
         }
+        let (drain, open) = node.connection();
         Ok(Self {
             address,
             protocol,
@@ -564,6 +569,8 @@ impl Remote {
             }),
             accepted: None,
             is_node: OnceLock::new(),
+            drain,
+            _open: open,
             send: Mark::default(),
             receive: Mark::default(),
         })

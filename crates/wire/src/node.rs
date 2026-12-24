@@ -16,8 +16,9 @@ use lattice::proto::{
 use lattice::{CLOCK_SKEW_MS, Label, NonceCache, ReplayId, VerifyError};
 use tokio::net::TcpStream;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, mpsc};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
 use crate::config::Store;
 use crate::keys::{Keys, now_ms, random};
@@ -54,6 +55,22 @@ impl Nonces {
     }
 }
 
+/// The connections that a drain ends together.
+#[derive(Clone, Default)]
+struct Generation {
+    drain: CancellationToken,
+    open: TaskTracker,
+}
+
+impl Generation {
+    /// Asks the connections to end, and waits for them.
+    async fn end(&self) {
+        self.drain.cancel();
+        self.open.close();
+        self.open.wait().await;
+    }
+}
+
 /// The proxy of one node.
 pub struct Node {
     pub name: String,
@@ -67,8 +84,10 @@ pub struct Node {
     pub tls: Tls,
     pub names: Names,
     pub metrics: Metrics,
-    /// Stops the listeners. Open connections continue.
-    pub drain: CancellationToken,
+    /// Stops the listeners, the heartbeat, and the tunnels without a connection.
+    pub stop: CancellationToken,
+    /// The generation of new connections.
+    connections: Mutex<Generation>,
     /// Ends the stream to the agent after the last report.
     pub finish: CancellationToken,
     pub tasks: TaskTracker,
@@ -129,7 +148,8 @@ impl Node {
             keys,
             names: Names::default(),
             metrics: Metrics::default(),
-            drain: CancellationToken::new(),
+            stop: CancellationToken::new(),
+            connections: Mutex::default(),
             finish: CancellationToken::new(),
             tasks: TaskTracker::new(),
             host: OnceCell::new(),
@@ -547,31 +567,37 @@ impl Node {
                 .all(|usage| store.knows(&self.name, &self.keys.current(*usage).public))
     }
 
-    /// Stops new connections, waits for the open ones, and closes the rest after `grace`.
+    /// Counts a connection until the caller drops the second token. The first one asks it to end. One
+    /// lock gives both, so a drain waits for each connection that it asks.
+    pub fn connection(&self) -> (CancellationToken, TaskTrackerToken) {
+        let current = lock(&self.connections);
+        (current.drain.clone(), current.open.token())
+    }
+
+    /// Ends the proxy in `grace`. New connections get normal service while the open ones end. The pods
+    /// have no proxy after that, so the time for the new connections to end is short.
     pub async fn shutdown(self: &Arc<Self>, grace: Duration) {
-        self.drain.cancel();
-        let pods = Vec::from_iter(read(&self.store).pods.values().cloned());
+        let old = std::mem::take(&mut *lock(&self.connections));
+        let _ = timeout(grace * 4 / 5, old.end()).await;
+        self.stop.cancel();
         self.tasks.close();
-        let ended = async {
-            for pod in &pods {
-                pod.tasks.close();
-                pod.tasks.wait().await;
-            }
-            self.tasks.wait().await;
-        };
-        if tokio::time::timeout(grace, ended).await.is_err() {
+        let new = lock(&self.connections).clone();
+        let ended = async { tokio::join!(new.end(), self.tasks.wait()) };
+        let ended = timeout(grace / 5, ended).await;
+        if ended.is_err() || !old.open.is_empty() {
             tracing::info!("closing the connections that did not end");
         }
+        let pods = Vec::from_iter(read(&self.store).pods.values().cloned());
         for pod in &pods {
             pod.close().await;
         }
         self.finish.cancel();
     }
 
-    /// Writes the heartbeat until the drain starts.
+    /// Writes the heartbeat until the listeners stop.
     pub async fn beat(self: Arc<Self>) {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
-        while self.drain.run_until_cancelled(ticks.tick()).await.is_some() {
+        while self.stop.run_until_cancelled(ticks.tick()).await.is_some() {
             if let Ok(maps) = self.maps() {
                 maps.beat();
             }

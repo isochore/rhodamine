@@ -452,14 +452,18 @@ The process stores nothing on a disk. A restart has these effects:
 
 | State | After the restart |
 | :--- | :--- |
-| Connections | The old process completes open requests for 25 seconds (`wire.drainSeconds`), and then resets the rest. |
+| Connections | The old process completes the open requests while it accepts new connections. It then closes its listeners and completes the new requests. After 25 seconds (`wire.drainSeconds`), it resets the rest. |
 | Leases | They are gone. A request with an old ID has the label of the pod. |
 | Labels of the pods | They are in the maps of the kernel, so no label is lost. |
 | Node keys | The process makes new keys. It uses them when the other nodes can know them. |
 | Rules from DNS | They are in the map `fqdn_rules`, and the new process continues with them. |
 | Replay cache | It is empty. If the new process gets a copy of an envelope from a gateway in the 5 seconds of its validity, it accepts it. |
 
-The proxy writes the present time to the map `heartbeat` each second. If the value is old, the kernel denies the connections that need the proxy, or permits them with `FailOpenWithAlert`. See [Failure mode](../concepts/policies.md#failure-mode). While the process stops, it does not write this value.
+The proxy writes the present time to the map `heartbeat` each second. If the value is old, the kernel denies the connections that need the proxy, or permits them with `FailOpenWithAlert`. See [Failure mode](../concepts/policies.md#failure-mode). The process writes this value until it closes its listeners.
+
+Each connection belongs to a generation, which has a token that asks the connection to end and a counter. At `SIGTERM`, `Node::shutdown` replaces the generation, cancels the token of the old one, and waits until its counter is 0. New connections belong to the new generation, so they keep their tunnels and their HTTP connections. A connection gets the token and increases the counter under one lock. The drain thus waits for each connection that has the old token. The object `Remote` holds both, and it exists as long as the connection. A tunnel that waits for a connection thus does not delay the drain.
+
+Each DNS query also has a `Remote`. When the listeners stop, the UDP socket connects to its own address. The kernel then refuses new queries, but keeps the queries that wait in the socket. The proxy answers these and all open queries before it closes the socket. Many clients wait 5 seconds before they send a lost query again, so a lost query costs more than a refused one.
 
 The process is ready when it has the complete configuration and the key ring has its own keys. [Life of a node key](control-plane.md#life-of-a-node-key) describes the wait. [Drain of the wire proxy](../operations/upgrade.md#drain-of-the-wire-proxy) describes an update.
 

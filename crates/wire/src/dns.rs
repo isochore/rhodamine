@@ -8,10 +8,12 @@ use std::time::Duration;
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::svcb::SvcParamValue;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio_util::sync::CancellationToken;
 
 /// The limit for a UDP message, and for a query with TCP.
 const UDP_PAYLOAD: u16 = 4096;
@@ -71,11 +73,19 @@ impl<H: Hooks> Dns<H> {
         Arc::new(Self { hooks })
     }
 
-    /// Serves UDP queries until the socket fails.
-    pub async fn serve_udp(self: Arc<Self>, socket: Arc<UdpSocket>) -> io::Result<()> {
+    /// Serves UDP queries until `stop`, or until the socket fails. After `stop`, the kernel refuses new
+    /// queries, and the open ones get their answers. A client waits some seconds for a lost answer.
+    pub async fn serve_udp(
+        self: Arc<Self>,
+        socket: Arc<UdpSocket>,
+        stop: &CancellationToken,
+    ) -> io::Result<()> {
+        let own = socket.local_addr()?;
+        let mut stopped = false;
         let mut queries = JoinSet::new();
         let mut buffer = vec![0; UDP_PAYLOAD.into()];
-        loop {
+        let has_packet = || SockRef::from(&*socket).peek(&mut []).is_ok();
+        while !stopped || !queries.is_empty() || has_packet() {
             tokio::select! {
                 received = socket.recv_from(&mut buffer) => {
                     let (length, client) = received?;
@@ -84,23 +94,32 @@ impl<H: Hooks> Dns<H> {
                     }
                     let Ok(session) = self.hooks.session(client, None) else { continue };
                     let (dns, query) = (self.clone(), buffer[..length].to_vec());
+                    let socket = socket.clone();
                     queries.spawn(async move {
-                        (client, dns.answer(&session, &query, false).await)
+                        if let Some(reply) = dns.answer(&session, &query, false).await
+                            && let Err(error) = socket.send_to(&reply, client).await
+                        {
+                            tracing::debug!(%client, %error, "DNS reply not sent");
+                        }
                     });
                 }
-                Some(done) = queries.join_next() => {
-                    if let Ok((client, Some(reply))) = done
-                        && let Err(error) = socket.send_to(&reply, client).await
-                    {
-                        tracing::debug!(%client, %error, "DNS reply not sent");
-                    }
+                Some(_) = queries.join_next() => {}
+                () = stop.cancelled(), if !stopped => {
+                    // The kernel then accepts only packets that the socket sends to itself.
+                    socket.connect(own).await?;
+                    stopped = true;
                 }
             }
         }
+        Ok(())
     }
 
-    /// Serves TCP queries until the listener fails.
-    pub async fn serve_tcp(self: Arc<Self>, listener: Arc<TcpListener>) -> io::Result<()> {
+    /// Serves TCP queries until `stop`, or until the listener fails.
+    pub async fn serve_tcp(
+        self: Arc<Self>,
+        listener: Arc<TcpListener>,
+        stop: &CancellationToken,
+    ) -> io::Result<()> {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
@@ -114,6 +133,7 @@ impl<H: Hooks> Dns<H> {
                     connections.spawn(async move { dns.connection(&session, stream).await });
                 }
                 Some(_) = connections.join_next() => {}
+                () = stop.cancelled() => return Ok(()),
             }
         }
     }
@@ -778,8 +798,14 @@ mod tests {
         let dns = Dns::new(policy);
         let (udp, tcp) = sockets().await;
         let address = tcp.local_addr().unwrap();
-        tokio::spawn(dns.clone().serve_udp(udp.into()));
-        tokio::spawn(dns.clone().serve_tcp(tcp.into()));
+        let server = dns.clone();
+        tokio::spawn(async move {
+            let (other, stop) = (server.clone(), CancellationToken::new());
+            tokio::join!(
+                server.serve_udp(udp.into(), &stop),
+                other.serve_tcp(tcp.into(), &stop)
+            )
+        });
         (dns, address)
     }
 
@@ -891,6 +917,45 @@ mod tests {
             }
         }
         assert!(dns.hooks.learned.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queries_before_the_stop_get_their_answers() {
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dns = Dns::new(Policy {
+            resolver: upstream.local_addr().unwrap(),
+            governed: false,
+            learned: Mutex::default(),
+        });
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy = socket.local_addr().unwrap();
+        let request = query("ok.test.", RecordType::A).to_vec().unwrap();
+        let client = || async {
+            let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            client.connect(proxy).await.unwrap();
+            client.send(&request).await.unwrap();
+            client
+        };
+        let early = client().await;
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let clients = async {
+            let mut buffer = [0; 4096];
+            let (length, from) = upstream.recv_from(&mut buffer).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let refused = client().await.recv(&mut [0]).await.unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+            let query = Message::from_vec(&buffer[..length]).unwrap();
+            let reply = reply(&query, vec![a("ok.test.", 1)], vec![]);
+            let reply = reply.to_vec().unwrap();
+            upstream.send_to(&reply, from).await.unwrap();
+            let length = early.recv(&mut buffer).await.unwrap();
+            let answer = Message::from_vec(&buffer[..length]).unwrap();
+            assert_eq!(answer.answers.len(), 1);
+        };
+        let all = async { tokio::join!(dns.serve_udp(socket.into(), &stop), clients) };
+        let (served, ()) = timeout(Duration::from_secs(2), all).await.unwrap();
+        served.unwrap();
     }
 
     #[tokio::test]

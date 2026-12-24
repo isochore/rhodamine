@@ -341,7 +341,7 @@ fn serve(node: &Arc<Node>, owner: Option<&Arc<Pod>>, netns: &Netns) -> io::Resul
     maps.labels.check()?;
     let cookie = netns.cookie;
     let spawn = |task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>| match owner {
-        Some(pod) => pod.spawn_until_stop(task),
+        Some(pod) => pod.spawn_until_stop(node.tasks.track_future(task)),
         None => drop(node.tasks.spawn(task)),
     };
     for listener in tcp {
@@ -356,9 +356,8 @@ fn serve(node: &Arc<Node>, owner: Option<&Arc<Pod>>, netns: &Netns) -> io::Resul
         let forwarder = crate::dns::Dns::new(Resolver::new(node.clone(), owner.cloned(), cookie));
         let (node, other) = (node.clone(), forwarder.clone());
         spawn(Box::pin(async move {
-            let both =
-                async { tokio::try_join!(forwarder.serve_udp(udp), other.serve_tcp(listener)) };
-            if let Some(Err(error)) = node.drain.run_until_cancelled(both).await {
+            let udp = forwarder.serve_udp(udp, &node.stop);
+            if let Err(error) = tokio::try_join!(udp, other.serve_tcp(listener, &node.stop)) {
                 tracing::error!(%error, "DNS listener failed");
             }
         }));
@@ -380,7 +379,7 @@ async fn accept(
     listener: Arc<TcpListener>,
     handle: impl Fn(TcpStream, SocketAddr) -> io::Result<()> + Send + 'static,
 ) {
-    while let Some(accepted) = node.drain.run_until_cancelled(listener.accept()).await {
+    while let Some(accepted) = node.stop.run_until_cancelled(listener.accept()).await {
         let handled = match accepted {
             Ok((stream, client)) => netns::configure(&stream).and_then(|()| handle(stream, client)),
             Err(error) => {

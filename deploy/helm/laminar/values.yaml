@@ -90,9 +90,10 @@ agent:
 wire:
   # Memory limit for the buffers of each pod, in MiB.
   podMemoryMiB: 512
-  # Time that open connections get to end when the proxy stops. `helm uninstall` fails if a
-  # node needs more than 4 minutes, and its option `--timeout` does not change this limit.
-  # Start it again, or run `laminarctl cleanup --timeout` with a longer time before it.
+  # Time that connections get to end when the proxy stops. For 4/5 of it at most, the proxy
+  # accepts new connections. `helm uninstall` fails if a node needs more than 4 minutes, and
+  # its option `--timeout` does not change this limit. Start it again, or run
+  # `laminarctl cleanup --timeout` with a longer time before it.
   drainSeconds: 25
   # ConfigMap with the certificates of private CAs. The proxy trusts them in addition to the
   # public CAs.

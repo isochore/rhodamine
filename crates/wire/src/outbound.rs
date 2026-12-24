@@ -397,6 +397,7 @@ impl Outbound {
     /// Serves the requests of a connection. `security` has the upstream host if the client started TLS.
     async fn http(self: Arc<Self>, app: Io, security: Security) {
         let (node, pod) = (self.node.clone(), self.subject.pod.clone());
+        let drain = self.remote.drain.clone();
         let this = self.clone();
         let upstream = Upstream::new(node.clone(), pod.clone(), move |dial, start| {
             let this = this.clone();
@@ -407,7 +408,7 @@ impl Outbound {
             let (this, upstream, security) = (self.clone(), upstream.clone(), security.clone());
             async move { this.request(&upstream, security, request).await }
         };
-        web::serve(&node, &pod, app, &node.drain, handle).await;
+        web::serve(&node, &pod, app, &drain, handle).await;
     }
 
     async fn request(

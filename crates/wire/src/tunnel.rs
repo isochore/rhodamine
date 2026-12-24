@@ -448,7 +448,7 @@ impl AsyncWrite for Tunnel {
         if self.sent.is_none() {
             self.announce();
         }
-        if !self.ended && self.back.is_some() && !self.node.drain.is_cancelled() {
+        if !self.ended && self.back.is_some() && !self.node.stop.is_cancelled() {
             frame(&mut self.link.output, END, &[]);
             self.ended = true;
         }
@@ -542,7 +542,7 @@ pub async fn keep(node: Arc<Node>, pod: Arc<Pod>, to: SocketAddr, link: oneshot:
     if pod.links.push(new) {
         let owner = pod.clone();
         pod.spawn_until_stop(async move {
-            while node.drain.run_until_cancelled(sleep(IDLE)).await.is_some() {
+            while node.stop.run_until_cancelled(sleep(IDLE)).await.is_some() {
                 if !owner.links.sweep() {
                     return;
                 }

@@ -401,10 +401,14 @@ async fn resolve(client: &App, server: &App, name: &str, kind: RecordType) -> Me
     ask(&client.udp("dial", server.at(53)), name, kind).await
 }
 
-pub async fn ask(socket: &UdpSocket, name: &str, kind: RecordType) -> Message {
+pub fn query(name: &str, kind: RecordType) -> Vec<u8> {
     let mut query = Message::query();
     query.add_query(Query::query(Name::from_ascii(name).unwrap(), kind));
-    socket.send(&query.to_vec().unwrap()).await.unwrap();
+    query.to_vec().unwrap()
+}
+
+pub async fn ask(socket: &UdpSocket, name: &str, kind: RecordType) -> Message {
+    socket.send(&query(name, kind)).await.unwrap();
     let mut buffer = [0; 1500];
     let length = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut buffer))
         .await

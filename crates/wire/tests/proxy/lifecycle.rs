@@ -1,6 +1,6 @@
 //! The start, the replacement, and the end of the parts of a node.
 
-use super::messages::{ask, resolver};
+use super::messages::{ask, query, resolver};
 use super::*;
 use hickory_proto::rr::RecordType;
 use hyper_util::service::TowerToHyperService;
@@ -8,8 +8,11 @@ use lattice::proto::{ConfigDelta, Granularity, NodeReport, PodState, pod_state::
 use lattice::proto::{ListPodsRequest, ListPodsResponse, ObserveRequest};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use socket2::SockRef;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request as Call, Response as Reply, Status, Streaming};
 use wire::maps::{FlowLabel, FlowLabelKey, TCP};
@@ -208,40 +211,124 @@ async fn connection_of_a_process_has_labels_until_it_ends() {
     until_labels(&host, 0).await;
 }
 
+/// Waits until the proxy closed the connection.
+async fn ended(http: &http1::SendRequest<Body>) {
+    let end = async {
+        while !http.is_closed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let end = tokio::time::timeout(Duration::from_secs(2), end).await;
+    end.expect("the connection is open");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]
 async fn drain_waits_for_open_requests() {
     let host = TestNode::new().await;
+    let dns = host.internal("dns");
+    resolver(&dns);
     let external = host.external("external");
-    let client = host
-        .pod("client", sandbox(1, vec![target("0.0.0.0/0", 0)]))
-        .await;
-    let (sender, body) = channel();
-    let body = std::sync::Mutex::new(Some(body));
-    let body = Arc::new(body);
-    serve(external.listen(80), move |_| {
-        let body = body.lock().unwrap().take().unwrap();
-        async { Response::new(body) }
+    let mut any = target("0.0.0.0/0", 0);
+    any.rule.fail_open = true;
+    let client = host.pod("client", sandbox(1, vec![any])).await;
+    let ((old_data, old_body), (new_data, new_body)) = (channel(), channel());
+    let bodies = HashMap::from([("/old", old_body), ("/new", new_body)]);
+    let bodies = Arc::new(Mutex::new(bodies));
+    serve(external.listen(80), move |request| {
+        let body = bodies.lock().unwrap().remove(request.uri().path());
+        async { Response::new(body.unwrap_or_else(|| web::full("ok"))) }
     });
-    let mut http = http1(client.dial(external.at(80)).unwrap()).await;
-    let response = send(&mut http, get("/")).await;
+    let http = async || http1(client.dial(external.at(80)).unwrap()).await;
+    let ok = (StatusCode::OK, "ok".to_owned());
     let echo = external.listen(81);
-    let (mut open, _accepted) = open(client.dial(external.at(81)).unwrap(), &echo).await;
 
-    let node = host.node.clone();
-    let shutdown = tokio::spawn(async move { node.shutdown(Duration::from_secs(1)).await });
-    host.node.drain.cancelled().await;
+    let (mut old, mut idle) = (http().await, http().await);
+    let old_response = send(&mut old, get("/old")).await;
+    assert_eq!(text(send(&mut idle, get("/")).await).await, ok);
+    let opaque = open(client.dial(external.at(81)).unwrap(), &echo).await;
+    let (node, start) = (host.node.clone(), Instant::now());
+    let shutdown = tokio::spawn(async move { node.shutdown(Duration::from_secs(30)).await });
+    ended(&idle).await;
+
+    let mut new = http().await;
+    assert_eq!(text(send(&mut new, get("/")).await).await, ok);
+    let query = client.udp("dial", dns.at(53));
+    let answer = ask(&query, "db.svc.cluster.local.", RecordType::A).await;
+    assert_eq!(answer.answers.len(), 1);
+    old_data.send(Frame::data("late".into())).await.unwrap();
+    drop(old_data);
+    let late = (StatusCode::OK, "late".to_owned());
+    assert_eq!(text(old_response).await, late);
+    ended(&old).await;
+
+    // Without a heartbeat for 3 seconds, the kernel sends the flows of this policy directly.
+    tokio::time::sleep_until((start + Duration::from_millis(3500)).into()).await;
+    assert_eq!(text(send(&mut http().await, get("/")).await).await, ok);
+    let connections = "laminar_wire_outbound_connections_total 5\n";
+    assert!(host.node.metrics.text().contains(connections));
+
+    let new_response = send(&mut new, get("/new")).await;
+    drop(opaque);
+    let stop = tokio::time::timeout(Duration::from_secs(2), host.node.stop.cancelled()).await;
+    stop.expect("the connections that were open ended");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        client.dial(external.at(80)).is_err(),
-        "the listener is closed"
-    );
-    sender.send(Frame::data("late".into())).await.unwrap();
-    drop(sender);
-    assert_eq!(text(response).await, (StatusCode::OK, "late".into()));
-    assert!(!shutdown.is_finished(), "a connection is open");
-    shutdown.await.unwrap();
-    assert!(closed(&mut open).await);
+    assert!(client.dial(external.at(80)).is_err(), "no listener");
+    new_data.send(Frame::data("late".into())).await.unwrap();
+    drop(new_data);
+    assert_eq!(text(new_response).await, late);
+    let end = tokio::time::timeout(Duration::from_secs(2), shutdown).await;
+    end.expect("all connections ended").unwrap();
+}
+
+/// With one thread, the queries wait in the socket of the proxy when the drain starts.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn drain_loses_no_query() {
+    let host = TestNode::new().await;
+    let dns = host.internal("dns");
+    resolver(&dns);
+    let policy = sandbox(1, vec![target("0.0.0.0/0", 0)]);
+    let client = host.pod("client", policy).await;
+    let socket = client.udp("dial", dns.at(53));
+    let query = query("db.svc.cluster.local.", RecordType::A);
+    for _ in 0..20 {
+        SockRef::from(&socket).send(&query).unwrap();
+    }
+    host.node.shutdown(Duration::from_secs(5)).await;
+    for _ in 0..20 {
+        let mut buffer = [0; 1500];
+        let answer = tokio::time::timeout(Duration::from_secs(1), socket.recv(&mut buffer));
+        answer.await.expect("the query is lost").unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn drain_has_a_limit() {
+    for (old_ends, limit) in [(false, 2000), (true, 400)] {
+        let host = TestNode::new().await;
+        let external = host.external("external");
+        let client = host.pod("client", sandbox(1, only(&external))).await;
+        let echo = external.listen(80);
+        // The proxy opened the connection to the server, and waits for the client.
+        let silent = client.dial(external.at(80)).unwrap();
+        let mut old = vec![silent, echo.accept().await.unwrap().0];
+        let start = Instant::now();
+        let shutdown = host.node.shutdown(Duration::from_secs(2));
+        let ((), (mut new, _server)) = tokio::join!(shutdown, async {
+            let new = open(client.dial(external.at(80)).unwrap(), &echo).await;
+            if old_ends {
+                old.clear();
+            }
+            new
+        });
+        let time = start.elapsed().as_millis();
+        assert!((limit..limit + 1000).contains(&time), "{time} ms");
+        for stream in old.iter_mut().chain([&mut new]) {
+            assert!(closed(stream).await);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

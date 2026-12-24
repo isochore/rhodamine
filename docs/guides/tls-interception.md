@@ -243,7 +243,7 @@ If a server has a certificate from a private CA, give this CA to the wire proxy:
 
 The proxy trusts these certificates in addition to the public root certificates. It reads each key of the ConfigMap as a file.
 
-The proxy reads the files only at its start. After a change of the ConfigMap, start the DaemonSet again. This ends the connections through the proxy on each node after `wire.drainSeconds`:
+The proxy reads the files only at its start. After a change of the ConfigMap, start the DaemonSet again. This ends the connections through the proxy on each node, after `wire.drainSeconds` at most:
 
 ```sh
 kubectl rollout restart daemonset/node --namespace laminar-system

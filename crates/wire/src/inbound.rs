@@ -184,7 +184,7 @@ impl Inbound {
             permit.resize(IDLE_MEMORY)?;
             let Ok(ended) = next.await else { return Ok(()) };
             let idle = timeout(SERVER_IDLE, ended.next());
-            let Some(Ok(Ok(next))) = node.drain.run_until_cancelled(idle).await else {
+            let Some(Ok(Ok(next))) = node.stop.run_until_cancelled(idle).await else {
                 return Ok(());
             };
             permit.resize(CONNECTION)?;
@@ -260,7 +260,7 @@ impl Inbound {
     async fn http(self: Arc<Self>, client: Io) {
         let (node, pod) = (self.node.clone(), self.subject.pod.clone());
         // The application closed its connection, or the node drains.
-        let closed = node.drain.child_token();
+        let closed = self.remote.drain.child_token();
         let (this, token) = (self.clone(), closed.clone());
         let upstream = Arc::new(Upstream::new(node.clone(), pod.clone(), move |dial, _| {
             let (this, closed) = (this.clone(), token.clone());
