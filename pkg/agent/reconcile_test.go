@@ -1187,7 +1187,8 @@ func TestRestartWithoutPins(t *testing.T) {
 // No datagram can be lost.
 func (n *node) traffic(p *testPod) (stop func()) {
 	n.t.Helper()
-	script := `ip link add agenttest1 type veth peer name eth0 netns "$0"
+	// Without an address, udev changes the random one later, and the pod sends to the old one.
+	script := `ip link add agenttest1 address 02:00:00:00:00:01 type veth peer name eth0 netns "$0"
 		ip address add 192.0.2.1/30 dev agenttest1 && ip link set agenttest1 up
 		ip -n "$0" address add 192.0.2.2/30 dev eth0 && ip -n "$0" link set eth0 up`
 	if out, err := exec.CommandContext(n.t.Context(), "sh", "-ec", script, filepath.Base(p.netns)).CombinedOutput(); err != nil {
