@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
-use http::{HeaderMap, Method};
 use lattice::proto::{self, sink_guard::Action};
 use lattice::{Guard, Label, OutOfRange, guard_applies};
 
@@ -172,9 +171,9 @@ impl Sink {
         match traffic {
             Traffic::Opaque => true,
             Traffic::Other => self.guard.http_methods.is_empty() && self.guard.mcp_tools.is_empty(),
-            Traffic::Http { methods, tools } => methods
-                .iter()
-                .any(|m| guard_applies(&self.guard, m, tools.as_deref())),
+            Traffic::Http { methods, tools } => {
+                guard_applies(&self.guard, methods, tools.as_deref())
+            }
         }
     }
 
@@ -190,35 +189,13 @@ pub enum Traffic {
     /// The proxy cannot parse it. Each condition matches.
     Opaque,
     Http {
-        /// The method, and each method in an override header.
+        /// The result of [`lattice::request_methods`].
         methods: Vec<String>,
         /// The MCP tools that the request calls. `None` if the proxy cannot know them.
         tools: Option<Vec<String>>,
     },
     /// The proxy parsed it, and it is not a request: a response or a DNS query.
     Other,
-}
-
-impl Traffic {
-    /// Describes an HTTP request. Frameworks can take the method from a header, so a guard on a
-    /// method reads these headers too.
-    pub fn http(method: &Method, headers: &HeaderMap, tools: Option<Vec<String>>) -> Self {
-        let overrides = [
-            "x-http-method-override",
-            "x-http-method",
-            "x-method-override",
-        ]
-        .into_iter()
-        .flat_map(|name| headers.get_all(name))
-        .filter_map(|v| v.to_str().ok())
-        .map(|v| v.trim().to_owned());
-        Self::Http {
-            methods: std::iter::once(method.to_string())
-                .chain(overrides)
-                .collect(),
-            tools,
-        }
-    }
 }
 
 /// The rules for one destination, by index. Two policy sets can have different rules with one index.
@@ -396,22 +373,19 @@ mod tests {
             integrity: 0,
             ..Label::BOTTOM
         };
-        let mut overridden = HeaderMap::new();
-        overridden.insert("x-http-method-override", "post".parse().unwrap());
-        let (none, pay, read) = (
-            HeaderMap::new(),
-            vec!["pay_out".to_owned()],
-            vec!["read".to_owned()],
-        );
-        let http = Traffic::http;
+        let (pay, read) = (vec!["pay_out".to_owned()], vec!["read".to_owned()]);
+        let http = |methods: &[&str], tools| Traffic::Http {
+            methods: methods.iter().map(|m| (*m).to_owned()).collect(),
+            tools,
+        };
         for (traffic, want) in [
             (Traffic::Opaque, vec!["m", "t"]),
             (Traffic::Other, vec![]),
-            (http(&Method::GET, &none, None), vec![]),
-            (http(&Method::GET, &overridden, Some(vec![])), vec!["m"]),
-            (http(&Method::POST, &none, Some(read)), vec!["m"]),
-            (http(&Method::POST, &none, Some(pay)), vec!["m", "t"]),
-            (http(&Method::POST, &none, None), vec!["m", "t"]),
+            (http(&["GET"], None), vec![]),
+            (http(&["GET", "post"], Some(vec![])), vec!["m"]),
+            (http(&["POST"], Some(read)), vec!["m"]),
+            (http(&["POST"], Some(pay)), vec!["m", "t"]),
+            (http(&["POST"], None), vec!["m", "t"]),
         ] {
             let checks = rules.checks(&traffic);
             assert!(checks.violation(Label::BOTTOM).is_none());

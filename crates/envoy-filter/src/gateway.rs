@@ -297,17 +297,16 @@ impl Gateway {
             .any(|(guard, _)| !guard.mcp_tools.is_empty())
     }
 
-    /// Applies the guards of the plugin. `tools` is `None` if the filter cannot
-    /// know which MCP tools the request calls.
+    /// Applies the guards of the plugin. `methods` and `tools` are those of
+    /// [`lattice::guard_applies`].
     #[must_use]
     pub fn check(
         &self,
         config: &Config,
         label: Label,
-        method: &[u8],
+        methods: &[String],
         tools: Option<&[String]>,
     ) -> Outcome {
-        let method = String::from_utf8_lossy(method);
         let mut outcome = Outcome::default();
         for name in &config.sinks {
             let Some(named) = self.guards.get(name) else {
@@ -316,7 +315,7 @@ impl Gateway {
                 return outcome;
             };
             for (guard, bounds) in &named.variants {
-                if label.satisfies(*bounds) || !lattice::guard_applies(guard, &method, tools) {
+                if label.satisfies(*bounds) || !lattice::guard_applies(guard, methods, tools) {
                     continue;
                 }
                 if guard.audit {

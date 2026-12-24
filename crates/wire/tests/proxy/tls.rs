@@ -398,6 +398,16 @@ async fn proxy_reads_http_in_tls() {
             text(send(http, request("POST")).await).await.0,
             StatusCode::FORBIDDEN
         );
+        // Some frameworks use the method in this header, and remove a byte that is not text.
+        let mut overridden = request("GET");
+        let value = HeaderValue::from_bytes(b"POST\xa0").unwrap();
+        overridden
+            .headers_mut()
+            .insert("x-http-method-override", value);
+        assert_eq!(
+            text(send(http, overridden).await).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
 
     // The proxy cannot see the method, so each condition applies.

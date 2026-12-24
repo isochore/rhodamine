@@ -155,7 +155,7 @@ impl RootContext for Root {
 struct Pending {
     gateway: Rc<Gateway>,
     label: Label,
-    method: Vec<u8>,
+    methods: Vec<String>,
 }
 
 struct Stream {
@@ -181,7 +181,7 @@ impl Stream {
     fn decide(&self, request: &Pending, tools: Option<&[String]>) -> Action {
         let outcome = request
             .gateway
-            .check(&self.config, request.label, &request.method, tools);
+            .check(&self.config, request.label, &request.methods, tools);
         for guard in outcome.audit {
             count("audit");
             warn!(
@@ -261,10 +261,11 @@ impl HttpContext for Stream {
                 }
             };
         let needs_body = gateway.needs_body(&self.config);
+        let headers = headers.iter().map(|(n, v)| (n.as_str(), v.as_slice()));
         let request = Pending {
             gateway,
             label,
-            method,
+            methods: lattice::request_methods(&method, headers),
         };
         if end_of_stream || !needs_body {
             return self.decide(&request, Some(&[]));

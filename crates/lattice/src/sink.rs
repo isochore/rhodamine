@@ -5,16 +5,47 @@ use serde_json::value::RawValue;
 
 use crate::proto::{DeclassifierBinding, SinkGuard};
 
-/// Reports whether the L7 conditions of a guard match a request. `tools` has the
-/// names of the MCP tools that the request calls. It is `None` if the evaluator
-/// cannot know them, and then the condition matches.
+/// Returns each method that a server can use for a request: the method of the
+/// request, and the values of the headers with which some frameworks replace it.
+/// The result is empty if a value has a character that no guard can have in a
+/// method, because Envoy can change such a character and a framework can remove it.
 #[must_use]
-pub fn guard_applies(guard: &SinkGuard, method: &str, tools: Option<&[String]>) -> bool {
+pub fn request_methods<'a>(
+    method: &'a [u8],
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Vec<String> {
+    const OVERRIDES: [&str; 3] = [
+        "x-http-method-override",
+        "x-http-method",
+        "x-method-override",
+    ];
+    let overrides = headers.into_iter().filter(|(n, _)| OVERRIDES.contains(n));
+    let mut methods = Vec::new();
+    for value in std::iter::once(method).chain(overrides.map(|(_, value)| value)) {
+        for item in value.split(|b| b", \t".contains(b)) {
+            if !item.iter().all(|b| b.is_ascii_alphabetic() || *b == b'-') {
+                return Vec::new();
+            }
+            if !item.is_empty() {
+                methods.push(String::from_utf8_lossy(item).into_owned());
+            }
+        }
+    }
+    methods
+}
+
+/// Reports whether the L7 conditions of a guard match a request. `methods` is the
+/// result of [`request_methods`]. `tools` has the names of the MCP tools that the
+/// request calls, or `None` if the evaluator cannot know them. A condition matches
+/// if its values are not known.
+#[must_use]
+pub fn guard_applies(guard: &SinkGuard, methods: &[String], tools: Option<&[String]>) -> bool {
     let method_matches = guard.http_methods.is_empty()
-        || guard
-            .http_methods
-            .iter()
-            .any(|m| m.eq_ignore_ascii_case(method));
+        || methods.is_empty()
+        || methods.iter().any(|method| {
+            let same = |m: &String| m.eq_ignore_ascii_case(method);
+            guard.http_methods.iter().any(same)
+        });
     let tool_matches = guard.mcp_tools.is_empty()
         || tools.is_none_or(|tools| {
             tools

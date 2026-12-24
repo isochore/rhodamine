@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,11 +20,14 @@ import (
 const (
 	regoQuery      = "data.laminar.allow"
 	reloadInterval = 5 * time.Second
+	// A header can have thousands of methods, and each one needs an evaluation.
+	maxMethods = 8
 )
 
 // policyInput is what Cedar and OPA know about a request.
 type policyInput struct {
-	workload, method, route    string
+	workload, route            string
+	methods                    []string // the result of requestMethods
 	secrecyTier, integrityTier uint8
 	compartments               []string
 	declassified               bool
@@ -136,13 +140,26 @@ func (p *policies) compile(ctx context.Context, sources map[string][]byte) error
 	return errors.Join(errs...)
 }
 
-// permits returns nil if all policy languages permit the request. An error in a
+// permits returns nil if the policies permit each method that the server can use.
+// They compare the case of letters, and frameworks ignore it.
+func (d *PolicyDir) permits(ctx context.Context, in policyInput) error {
+	if n := len(in.methods); n == 0 || n > maxMethods {
+		return fmt.Errorf("the method or an override header is not valid, or the request has more than %d methods", maxMethods)
+	}
+	p := d.current.Load()
+	for _, method := range in.methods {
+		if err := p.permits(ctx, "http:"+strings.ToUpper(method), in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// permits returns nil if all policy languages permit the action. An error in a
 // policy denies the request, because Cedar ignores a forbid policy that fails.
 // The text of such an error can contain values from the request, so the result has
 // only the location.
-func (d *PolicyDir) permits(ctx context.Context, in policyInput) error {
-	p := d.current.Load()
-	action := "http:" + in.method
+func (p *policies) permits(ctx context.Context, action string, in policyInput) error {
 	if p.cedar != nil {
 		compartments := make([]cedar.Value, len(in.compartments))
 		for i, name := range in.compartments {

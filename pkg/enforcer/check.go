@@ -134,16 +134,17 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 		d.status, d.reason = http.StatusForbidden, "envelope rejected: destination. The envelope is for a different server, or the route names no guard with the Service of this gateway in its target"
 		return d, policyInput{}
 	}
-	tools, known := requestTools(r, headers)
+	methods := requestMethods(r.Method, headers)
+	tools, known := requestTools(r, headers, methods)
 	for _, guard := range guards {
 		for _, g := range guard.variants {
-			if guardApplies(g.SinkGuard, r.Method, tools, known) && !from.label.Satisfies(g.bounds) {
+			if guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
 				s.violation(&d, g.SinkGuard)
 			}
 		}
 	}
 	return d, policyInput{
-		workload: from.workload, method: r.Method, route: extensions[routeExtension],
+		workload: from.workload, methods: methods, route: extensions[routeExtension],
 		secrecyTier: from.label.Secrecy, integrityTier: from.label.Integrity, compartments: from.compartments,
 		declassified: from.label.Flags&lattice.FlagDeclassified != 0,
 	}
@@ -220,7 +221,7 @@ func requestHeaders(r *authv3.AttributeContext_HttpRequest) map[string]string {
 
 // requestTools returns the MCP tools that a request calls. known is false if the
 // request can have a body that Envoy did not send completely.
-func requestTools(r *authv3.AttributeContext_HttpRequest, headers map[string]string) (tools []string, known bool) {
+func requestTools(r *authv3.AttributeContext_HttpRequest, headers map[string]string, methods []string) (tools []string, known bool) {
 	body := r.RawBody
 	if len(body) == 0 {
 		body = []byte(r.Body)
@@ -231,21 +232,22 @@ func requestTools(r *authv3.AttributeContext_HttpRequest, headers map[string]str
 	if len(body) > 0 {
 		return mcpTools(body)
 	}
-	return nil, !canHaveBody(r, headers)
+	return nil, !canHaveBody(r, headers, methods)
 }
 
 // canHaveBody reports whether a request can have a body that the enforcer does
 // not have. Envoy removes transfer-encoding before the check, and HTTP/2 does not
 // announce a body, so an absent content-length is no proof. A GET without it opens
-// an MCP event stream. It has a body only if the client does not obey MCP.
-func canHaveBody(r *authv3.AttributeContext_HttpRequest, headers map[string]string) bool {
+// an MCP event stream. It has a body only if the client does not obey MCP, or if a
+// header replaces the method.
+func canHaveBody(r *authv3.AttributeContext_HttpRequest, headers map[string]string, methods []string) bool {
 	if r.Size > 0 {
 		return true
 	}
 	if length, ok := headers["content-length"]; ok {
 		return length != "0"
 	}
-	return r.Method != http.MethodGet && r.Method != http.MethodHead
+	return len(methods) != 1 || methods[0] != http.MethodGet && methods[0] != http.MethodHead
 }
 
 func (s *Server) permitted(headers map[string]string, from subject) *authv3.CheckResponse {

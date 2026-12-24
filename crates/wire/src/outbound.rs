@@ -404,7 +404,13 @@ impl Outbound {
             };
             match relayed {
                 true => Traffic::Opaque,
-                false => Traffic::http(&head.method, &head.headers, tools),
+                false => {
+                    let headers = head.headers.iter();
+                    let headers = headers.map(|(n, v)| (n.as_str(), v.as_bytes()));
+                    let methods =
+                        lattice::request_methods(head.method.as_str().as_bytes(), headers);
+                    Traffic::Http { methods, tools }
+                }
             }
         };
         let mut about = Description {

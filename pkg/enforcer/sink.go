@@ -14,11 +14,33 @@ import (
 // This file is the same code as crates/lattice/src/sink.rs, and
 // test/vectors/sink.json keeps the two equal.
 
-// guardApplies reports whether the L7 conditions of a guard match a request. If
-// the tools are not known, the tool condition matches.
-func guardApplies(g *pb.SinkGuard, method string, tools []string, known bool) bool {
-	methodMatches := len(g.HttpMethods) == 0 ||
-		slices.ContainsFunc(g.HttpMethods, func(m string) bool { return strings.EqualFold(m, method) })
+// requestMethods returns each method that a server can use for a request: the
+// method of the request, and the values of the headers with which some frameworks
+// replace it. The result is empty if a value has a character that no guard can have
+// in a method, because Envoy can change such a character and a framework can remove it.
+func requestMethods(method string, headers map[string]string) []string {
+	var methods []string
+	separator := func(r rune) bool { return strings.ContainsRune(", \t", r) }
+	other := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && r != '-' }
+	for _, value := range []string{method, headers["x-http-method-override"], headers["x-http-method"], headers["x-method-override"]} {
+		for _, item := range strings.FieldsFunc(value, separator) {
+			if strings.ContainsFunc(item, other) {
+				return nil
+			}
+			methods = append(methods, item)
+		}
+	}
+	return methods
+}
+
+// guardApplies reports whether the L7 conditions of a guard match a request.
+// methods is the result of requestMethods. A condition matches if its values are
+// not known.
+func guardApplies(g *pb.SinkGuard, methods, tools []string, known bool) bool {
+	methodMatches := len(g.HttpMethods) == 0 || len(methods) == 0 ||
+		slices.ContainsFunc(methods, func(method string) bool {
+			return slices.ContainsFunc(g.HttpMethods, func(m string) bool { return strings.EqualFold(m, method) })
+		})
 	toolMatches := len(g.McpTools) == 0 || !known ||
 		slices.ContainsFunc(tools, func(tool string) bool {
 			return slices.ContainsFunc(g.McpTools, func(glob string) bool { return globMatches([]rune(glob), []rune(tool)) })

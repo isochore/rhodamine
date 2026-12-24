@@ -279,6 +279,48 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// Some frameworks take the method from these headers.
+func TestCheckMethodOverride(t *testing.T) {
+	_, guards := newServer(t, nil)
+	clients := map[string]authv3.AuthorizationClient{}
+	for _, language := range []string{"cedar", "rego"} {
+		_, clients[language] = newServer(t, func(s *Server) {
+			var err error
+			if s.Policies, err = NewPolicyDir(t.Context(), "testdata/"+language); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, tt := range []struct {
+		name, header, value     string
+		wantGuard, wantPolicies int
+	}{
+		{"change", "x-http-method-override", "DELETE", 403, 403},
+		{"change_in_lower_case", "x-method-override", "delete", 403, 403},
+		{"change_in_a_list", "x-http-method", "GET, DELETE", 403, 403},
+		{"read", "x-http-method", "HEAD", 200, 200},
+		{"not_known", "x-http-method", "HEAD!", 403, 403},
+		{"too_many_for_the_policies", "x-http-method", strings.Repeat("GET,", maxMethods), 200, 403},
+	} {
+		send := func(client authv3.AuthorizationClient, guard string) int {
+			extensions := sink(guard)
+			extensions[routeExtension] = "ledger"
+			r := checkRequest("GET", envelope(t, tainted, "GET", nil), extensions)
+			r.Attributes.Request.Http.Headers[tt.header] = tt.value
+			got, _ := check(t, client, r)
+			return got
+		}
+		if got := send(guards, "changes"); got != tt.wantGuard {
+			t.Errorf("%s: Check() with a guard = %d, want %d", tt.name, got, tt.wantGuard)
+		}
+		for language, client := range clients {
+			if got := send(client, "audit"); got != tt.wantPolicies {
+				t.Errorf("%s: Check() with %s = %d, want %d", tt.name, language, got, tt.wantPolicies)
+			}
+		}
+	}
+}
+
 // A server can use the envelope of each request that it receives. The proxy signs the
 // authority that the application selects, so only the destination shows the server.
 func TestCheckRejectsAnEnvelopeForADifferentServer(t *testing.T) {
@@ -436,6 +478,7 @@ func TestCheckMCPTools(t *testing.T) {
 		{"get_without_body", "GET", func(*http) {}, 200},
 		{"get_without_body_http2", "GET", func(h *http) { h.Protocol = "HTTP/2" }, 200},
 		{"get_with_a_body_that_envoy_did_not_send", "GET", func(h *http) { h.Headers["content-length"] = "10" }, 403},
+		{"get_that_a_server_can_use_as_post", "GET", func(h *http) { h.Headers["x-http-method-override"] = "POST" }, 403},
 		{"get_with_a_body_that_envoy_received", "GET", func(h *http) { h.Protocol, h.Size = "HTTP/2", 10 }, 403},
 		{"post_without_body", "POST", func(h *http) { h.Headers["content-length"] = "0" }, 200},
 		{"post_with_a_body_that_envoy_did_not_send", "POST", func(h *http) { h.Headers["content-length"] = "10" }, 403},
@@ -614,7 +657,7 @@ func TestPolicyDir(t *testing.T) {
 	}
 	file := filepath.Join(dir, "p.cedar")
 	permits := func(d *PolicyDir) bool {
-		return d.permits(t.Context(), policyInput{method: "GET", route: "r", compartments: []string{"a"}}) == nil
+		return d.permits(t.Context(), policyInput{methods: []string{"GET"}, route: "r", compartments: []string{"a"}}) == nil
 	}
 	writeFile(t, file, `permit (principal, action, resource);`)
 	d, err := NewPolicyDir(t.Context(), dir)

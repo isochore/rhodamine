@@ -364,6 +364,10 @@ func TestGateway(t *testing.T) {
 		{"unknown_guard", "unknown", request{method: "GET", flow: good(clean, "GET")}, 403},
 		{"read", "changes", request{method: "GET", flow: good(tainted, "GET")}, 200},
 		{"change", "changes", request{method: "POST", body: "x", flow: good(tainted, "POST")}, 403},
+		{"override", "changes", request{method: "GET", headers: map[string]string{"x-http-method-override": "POST"}, flow: good(tainted, "GET")}, 403},
+		{"override_in_a_list", "changes", request{method: "GET", headers: map[string]string{"x-http-method": "GET, post"}, flow: good(tainted, "GET")}, 403},
+		{"override_that_is_not_text", "changes", request{method: "GET", headers: map[string]string{"x-method-override": "POST\xa0"}, flow: good(tainted, "GET")}, 403},
+		{"override_with_a_read", "changes", request{method: "GET", headers: map[string]string{"x-http-method-override": "HEAD"}, flow: good(tainted, "GET")}, 200},
 		{"declassifier", "async", request{method: "GET", flow: good(tainted, "GET")}, 428},
 
 		{"tool", "mcp", request{method: "POST", body: call("payout"), flow: good(tainted, "POST")}, 403},

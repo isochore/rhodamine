@@ -1,10 +1,10 @@
 // Package enforcer is the policy decision point for gateways. It implements the
 // Envoy ext_authz API, and it serves the bundle that the Envoy filter needs.
 //
-// Envoy must send all x-laminar-* headers to the enforcer, so do not exclude
-// them in allowed_headers or disallowed_headers. A guard with an MCP tool
-// condition also needs with_request_body. These per-route context_extensions
-// select the checks:
+// Envoy must send all x-laminar-* headers, and the headers that replace the
+// method, to the enforcer. Do not exclude them in allowed_headers or
+// disallowed_headers. A guard with an MCP tool condition also needs
+// with_request_body. These per-route context_extensions select the checks:
 //
 //   - laminar.sink: names of sink guards, <namespace>/<policy>/<guard>, with a
 //     comma between them. If a request has an envelope, the target of one guard must

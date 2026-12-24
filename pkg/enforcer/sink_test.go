@@ -15,11 +15,16 @@ func TestSinkVectors(t *testing.T) {
 			Name, Body string
 			Want       *[]string
 		} `json:"mcp_tools"`
+		RequestMethods []struct {
+			Name, Method string
+			Headers      map[string]string
+			Want         []string
+		} `json:"request_methods"`
 		GuardApplies []struct {
 			Name        string
 			HTTPMethods []string `json:"http_methods"`
 			MCPTools    []string `json:"mcp_tools"`
-			Method      string
+			Methods     []string
 			Tools       *[]string
 			Want        bool
 		} `json:"guard_applies"`
@@ -44,9 +49,15 @@ func TestSinkVectors(t *testing.T) {
 			t.Errorf("%s: mcpTools(%s) = %q, %v, want %q, %v", c.Name, c.Body, got, known, want, wantKnown)
 		}
 	}
+	for _, c := range v.RequestMethods {
+		got := requestMethods(c.Method, c.Headers)
+		if slices.Sort(got); !slices.Equal(got, c.Want) {
+			t.Errorf("%s: requestMethods(%q, %q) = %q, want %q", c.Name, c.Method, c.Headers, got, c.Want)
+		}
+	}
 	for _, c := range v.GuardApplies {
 		tools, known := optional(c.Tools)
-		if got := guardApplies(&pb.SinkGuard{HttpMethods: c.HTTPMethods, McpTools: c.MCPTools}, c.Method, tools, known); got != c.Want {
+		if got := guardApplies(&pb.SinkGuard{HttpMethods: c.HTTPMethods, McpTools: c.MCPTools}, c.Methods, tools, known); got != c.Want {
 			t.Errorf("%s: guardApplies() = %v, want %v", c.Name, got, c.Want)
 		}
 	}

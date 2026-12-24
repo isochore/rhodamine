@@ -274,7 +274,8 @@ fn guards_decide() {
         (&["payout"], TAINTED, "POST", None, 403),
         (&["payout"], Label::BOTTOM, "POST", None, 200),
     ] {
-        let outcome = gateway.check(&config("internal", sinks), label, method.as_bytes(), tools);
+        let methods = [method.to_owned()];
+        let outcome = gateway.check(&config("internal", sinks), label, &methods, tools);
         assert_eq!(
             outcome.denial.as_ref().map_or(200, |d| d.status),
             want,

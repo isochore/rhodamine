@@ -182,7 +182,7 @@ A destination that no guard selects accepts each label.
 
 If the proxy cannot read the traffic, all guards of the destination apply, as if each condition matched. This occurs for TLS with the mode `Passthrough`, for a protocol that the proxy does not know, and for UDP. A guard on `POST` thus also stops a `GET` request that uses HTTPS. To read HTTPS, set `tls.mode`.
 
-The proxy also reads the method in the headers `x-http-method-override`, `x-http-method`, and `x-method-override`, because some frameworks use them.
+Some frameworks take the method from the header `x-http-method-override`, `x-http-method`, or `x-method-override`. The wire proxy, the enforcer, and the Envoy filter thus compare `httpMethods` with the method of the request and with each method in these headers. A header can have a list with commas. If a value has a character that is not a letter, a hyphen, a comma, or white space, each condition `httpMethods` matches.
 
 ### Violations
 

@@ -28,7 +28,7 @@ Use the enforcer if you need custom policies, or if the routes of one listener n
 1. Envoy sends the request headers, and the body if the configuration requires it.
 2. The component verifies the envelope: the signature of the node, the time, the method, the authority, the path, and the nonce. The [mode](#modes-of-a-route) of the route can change this step.
 3. The component compares the address in the envelope with the `target` of the guards that the route names. See [Address of the gateway](#address-of-the-gateway).
-4. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests.
+4. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests. A header can [replace the method](../concepts/policies.md#conditions-on-the-request).
 5. The enforcer evaluates its Cedar and Rego policies, if it has a policy directory.
 6. The component removes all `x-laminar-*` headers, and Envoy sends the request to the upstream.
 
@@ -250,6 +250,7 @@ Obey these rules for the Envoy configuration:
 * Set `request_headers_to_remove: [x-laminar-flow-bin]` for each listener at an address of the gateway, as in the example. The router of Envoy removes the header after the check. A route without the check otherwise sends the envelope to its upstream, and the upstream can use it at a route with the check.
 * Do not select the pods of the gateway with a policy. Their inbound proxy removes the envelope, so the mode `internal` denies the requests of governed pods.
 * Do not remove the `x-laminar-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
+* Do not exclude the headers that [replace the method](../concepts/policies.md#conditions-on-the-request) with these fields. The enforcer then cannot see a method that the upstream can use.
 * Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change if a client sends a path or an authority that is not in the normal form.
 * Do not put a second gateway check behind the first. The first check removes the envelope.
 
@@ -335,6 +336,8 @@ forbidden if {
 
 The Cedar principal is empty for a request without an envelope. The enforcer gives no entity hierarchy to Cedar, so `in` finds only an equal entity. The Rego rule is `data.laminar.allow`, in Rego v1 syntax.
 
+The method is in upper case. If a header [replaces the method](../concepts/policies.md#conditions-on-the-request), the enforcer evaluates the policies for the method of the request and for each method in the header. The policies must permit all of them. The enforcer denies a request with more than 8 methods, or with a value that is not a method.
+
 If your nodes have different levels of trust, do not use the SPIFFE ID as the only condition. Root on one node is sufficient to sign an envelope with each SPIFFE ID. See [Root on a node](../operations/security.md#root-on-a-node).
 
 Cedar and Rego deny a request that no rule permits. An error in the evaluation of a policy also denies the request.
@@ -355,7 +358,7 @@ Set `max_request_bytes` to more than the largest correct MCP request. The wire p
 
 The guards also apply if the component cannot read the body as one JSON-RPC message or a batch.
 
-Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` counts as a request without a body, because an MCP client opens an event stream with it. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
+Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body, because an MCP client opens an event stream with it. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
 
 The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. The upstream can receive the headers of a request that the filter then denies, but it does not receive a byte of the body.
 
