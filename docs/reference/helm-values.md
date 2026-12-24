@@ -44,7 +44,7 @@ A time has the units `h`, `m`, and `s`, for example `1h30m`. After a change of a
 | :--- | :--- | :--- |
 | `controller.replicas` | `2` | Number of replicas, from 1 to 9 |
 | `controller.nodeKernelRuntimeClasses` | `[nvidia, nvidia-cdi, nvidia-legacy]` | Runtime classes whose containers use the kernel and the network stack of the node. The condition [`PodsConfined`](../concepts/policies.md#pods-with-privileges) is false for a pod with a different class. A list replaces the default. |
-| `controller.removeNodeTaint` | `false` | The controller removes the taint `laminar.yukiku.me/agent-not-ready` from a node after the start of the enforcement. It then has the permission to change all `Node` objects. |
+| `controller.removeNodeTaint` | `false` | The controller removes the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready` from a node after the start of the enforcement. It then has the permission to change all `Node` objects. |
 | `controller.nodeSelector` | `{}` | Labels of the nodes for the controller. The chart always adds `kubernetes.io/os: linux`. |
 | `controller.tolerations` | `[]` | Tolerations of the controller |
 | `controller.resources` | `{requests: {cpu: 100m, memory: 256Mi}}` | Resources of the container |

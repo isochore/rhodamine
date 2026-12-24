@@ -150,7 +150,7 @@ The condition [`PodsConfined`](concepts/policies.md#pods-without-enforcement) of
 
 ### Taint for new nodes
 
-The controller can remove the taint `laminar.yukiku.me/agent-not-ready` from a node when its agent has a connection and the node has enforcement in this boot of the machine:
+The controller can remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready` from a node when its agent has a connection and the node has enforcement in this boot of the machine:
 
 1. Set this value. It gives the controller the permission `patch` for nodes, so it is off by default:
 
@@ -159,7 +159,7 @@ The controller can remove the taint `laminar.yukiku.me/agent-not-ready` from a n
      removeNodeTaint: true
    ```
 
-2. Configure the node pool so that each new node starts with the taint `laminar.yukiku.me/agent-not-ready` and the effect `NoSchedule`.
+2. Configure the node pool so that each new node starts with this taint and the effect `NoSchedule`. Do not use a different prefix: the cluster autoscaler ignores a taint with this prefix when it decides if a new node helps a pending pod. With a different prefix, a pod that does not tolerate the taint starts no node.
 
 The pods `node` tolerate all taints, so they start on the new node before the governed pods. The controller removes the taint with each effect. If the value is `false`, a different tool must remove the taint.
 

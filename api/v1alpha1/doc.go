@@ -24,8 +24,9 @@ const (
 )
 
 // TaintAgentNotReady is the key of the taint that the controller can remove from a
-// node after the start of the enforcement.
-const TaintAgentNotReady = "laminar.yukiku.me/agent-not-ready"
+// node after the start of the enforcement. The cluster autoscaler ignores a taint with
+// this prefix. With a different key, a pending pod does not start a new node.
+const TaintAgentNotReady = "startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready"
 
 var schemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,
