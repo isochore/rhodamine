@@ -24,7 +24,7 @@ const (
 	podPrefix    = "pod/"
 	orphanPrefix = "orphan/"
 
-	// echoTimeout limits the wait for the wire proxy (RFC section 4.2).
+	// echoTimeout limits the wait for the wire proxy.
 	echoTimeout = 3 * time.Second
 	// policyGrace keeps a policy set after its last use, for connections that
 	// are between the kernel and the wire proxy.
@@ -212,9 +212,9 @@ func (a *Agent) reconcile(ctx context.Context, now time.Time) time.Duration {
 	return next
 }
 
-// syncDictionary adds the new bit of each moved compartment to the live labels
-// (RFC section 8.4). A pod can join old bits until it leaves its old policy set, so
-// apply does the same for the set of the pod.
+// syncDictionary adds the new bit of each moved compartment to the live labels.
+// A pod can join old bits until it leaves its old policy set, so apply does the
+// same for the set of the pod.
 func (a *Agent) syncDictionary() error {
 	r := &a.registry
 	d, old := r.config.dictionary, r.dictionary.GetBits()

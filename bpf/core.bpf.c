@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
-/* The programs of RFC section 4.3. */
+/* The programs of docs/internals/datapath.md. */
 #include "vmlinux.h"
 #include <linux/bpf.h>
 #include <bpf/bpf_core_read.h>

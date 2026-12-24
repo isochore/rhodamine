@@ -1,4 +1,4 @@
-// Package datapath loads the eBPF programs of RFC section 4, and reads and
+// Package datapath loads the eBPF programs of the directory bpf, and reads and
 // writes their maps. It works only on Linux. All programs and maps are pinned,
 // so enforcement continues when the process stops.
 //

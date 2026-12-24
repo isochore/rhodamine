@@ -1,4 +1,4 @@
-//! Declassification (RFC section 7): the request to a declassifier, and the label of its output.
+//! Declassification: the request to a declassifier, and the label of its output.
 
 use std::io;
 use std::sync::Arc;

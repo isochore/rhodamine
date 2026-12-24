@@ -211,7 +211,7 @@ pub struct Watched {
 
 impl Watched {
     /// A connection without a tunnel. It ends when `remote` is a governed address, also if there is
-    /// no data (RFC section 5.2).
+    /// no data.
     pub fn without_tunnel(io: Io, node: &Arc<Node>, pod: &Arc<Pod>, remote: SocketAddr) -> Io {
         let mut governed = Some(Box::pin(read(&node.store).governed(remote, TCP)));
         let (node, pod) = (node.clone(), pod.clone());
@@ -487,7 +487,7 @@ impl Remote {
     }
 
     /// Reports whether the pod accepted the connection from a process of the node, for example from
-    /// the kubelet. No guard applies to the replies (RFC section 4.3).
+    /// the kubelet. No guard applies to the replies.
     fn is_node(&self, node: &Node) -> bool {
         let Some(local) = self.accepted else {
             return false;

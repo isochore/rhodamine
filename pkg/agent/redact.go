@@ -29,8 +29,8 @@ const (
 	clusterShort = ".svc"
 )
 
-// redact removes the parts of an event that a pod can use to send data out
-// (RFC section 8.5). A blocked request must not leave the node as an event.
+// redact removes the parts of an event that a pod can use to send data out.
+// A blocked request must not leave the node as an event.
 func redact(e *pb.Event, s *pb.Settings) {
 	var internal bool
 	e.Destination, internal = redactDestination(e.Destination, s)

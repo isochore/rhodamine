@@ -1,4 +1,4 @@
-//! Connections to governed applications (RFC section 5.3).
+//! Connections to governed applications.
 
 use std::io;
 use std::net::SocketAddr;
@@ -122,7 +122,7 @@ impl Inbound {
     }
 
     async fn run(self, client: Io, permit: &mut Reservation) -> io::Result<()> {
-        // The label of the client does not arrive without a tunnel (RFC section 4.3).
+        // The label of the client does not arrive without a tunnel.
         let refuse = || no_tunnel(&self.node, &self.subject.pod, self.remote.address);
         // A client in a tunnel speaks first, so a silent client has a plain protocol.
         let must_tunnel = self.peer().is_some();

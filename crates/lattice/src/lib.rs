@@ -1,5 +1,5 @@
-//! Label algebra of RFC section 2, declassification clamp of section 7, signed
-//! envelope of section 5.4, and L7 conditions of guards. The Go package
+//! Label algebra, declassification clamp, signed envelope, and L7 conditions of
+//! guards. `docs/concepts/lattice.md` gives the theory. The Go package
 //! `pkg/lattice` is the same code, and `test/vectors` keeps the two equal.
 #![warn(missing_docs)]
 

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
-/* The rules of RFC section 4.2. */
+/* The rules for sources, destinations, and guards. */
 #pragma once
 
 #include "packet.h"

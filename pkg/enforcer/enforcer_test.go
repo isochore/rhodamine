@@ -537,7 +537,7 @@ func TestCheckHeaders(t *testing.T) {
 	}
 }
 
-// TestPolicyExamples has the examples of RFC section 6 and of the gateway guide.
+// TestPolicyExamples has the examples of the gateway guide.
 func TestPolicyExamples(t *testing.T) {
 	guide, err := os.ReadFile("../../docs/guides/gateways.md")
 	if err != nil {

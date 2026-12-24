@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
-/* The lattice of RFC section 2 and the atomic join of section 4.1. */
+/* The lattice of docs/concepts/lattice.md, and the atomic join. */
 #pragma once
 
 #include <linux/bpf.h>

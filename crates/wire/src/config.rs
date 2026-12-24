@@ -301,7 +301,7 @@ impl Store {
         }
     }
 
-    /// Adds the current bit of each compartment in a label from an earlier dictionary (RFC section 8.4).
+    /// Adds the current bit of each compartment in a label from an earlier dictionary.
     pub fn carry(&self, label: Label) -> Label {
         let is_from = |epoch: u32| label == label.with_epoch(epoch);
         if is_from(self.dictionary.epoch) {

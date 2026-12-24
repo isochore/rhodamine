@@ -1,4 +1,4 @@
-//! Request leases of `ContextLeaseScope`, with the high-water mark of RFC section 2.4.
+//! Request leases of `ContextLeaseScope`, with the high-water mark of each lease.
 
 use std::collections::HashMap;
 use std::io;

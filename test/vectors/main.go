@@ -398,7 +398,7 @@ func header(e *pb.FlowEnvelope) string {
 	return base64.RawStdEncoding.EncodeToString(b)
 }
 
-// signedBytes builds the byte string of RFC section 5.4 for the first case,
+// signedBytes builds the byte string of docs/internals/envelope.md for the first case,
 // without the code that it tests.
 func signedBytes(e *pb.FlowEnvelope) []byte {
 	var b bytes.Buffer

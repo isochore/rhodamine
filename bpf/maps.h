@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
-/* The maps of RFC section 4.1. The loader sets the sizes that depend on the node. */
+/* The maps of docs/internals/datapath.md. The loader sets the sizes that depend on the node. */
 #pragma once
 
 #include <linux/bpf.h>

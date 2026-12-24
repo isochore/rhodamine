@@ -1,6 +1,6 @@
-// Package lattice has the label algebra of RFC section 2, the declassification
-// clamp of section 7, and the signed envelope of section 5.4. crates/lattice is
-// the same code in Rust, and test/vectors keeps the two equal.
+// Package lattice has the label algebra of docs/concepts/lattice.md, the
+// declassification clamp, and the signed envelope. crates/lattice is the same
+// code in Rust, and test/vectors keeps the two equal.
 package lattice
 
 import (

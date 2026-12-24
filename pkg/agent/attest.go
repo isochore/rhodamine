@@ -24,7 +24,7 @@ func digests(refs []string) []string {
 	return out
 }
 
-// attest checks a declassifier pod against its binding (RFC section 7). It
+// attest checks a declassifier pod against its binding. It
 // returns the digest of each container image that the binding requires.
 func attest(binding *pb.DeclassifierBinding, pod *pb.Pod, trustDomain string, containers [][]string) ([]string, error) {
 	switch {

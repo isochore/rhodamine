@@ -34,8 +34,8 @@ func (h Hooks) String() string {
 	}
 }
 
-// Capabilities are the functions of the running kernel that select a tier of
-// RFC section 3.2.
+// Capabilities are the functions of the running kernel that select a tier
+// of the datapath.
 type Capabilities struct {
 	Hooks     Hooks
 	TaskScope bool

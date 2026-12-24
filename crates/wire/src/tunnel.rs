@@ -1,4 +1,4 @@
-//! Frames between two proxies (RFC section 5.3): a type byte, a 32-bit length, and the payload.
+//! Frames between two proxies: a type byte, a 32-bit length, and the payload.
 //! Each side sends `HELLO` first, and `LABEL` before the first data that follows a label change. After
 //! `END` from both sides, the client can send `HELLO` for its next connection.
 

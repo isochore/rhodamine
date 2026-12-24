@@ -1,4 +1,4 @@
-//! Connections from governed applications (RFC section 5.2).
+//! Connections from governed applications.
 
 use std::io;
 use std::net::SocketAddr;
@@ -566,7 +566,7 @@ impl Outbound {
         let (mut head, body) = response.into_parts();
         head.version = version;
         let [flow, uri] = web::take_reserved(&mut head.headers, [FLOW_HEADER, DECLASSIFIER_HEADER]);
-        // A gateway gives the declassifier to the application (RFC section 6).
+        // A gateway gives the declassifier to the application.
         if let Some(uri) = uri.filter(|_| head.status == StatusCode::PRECONDITION_REQUIRED) {
             head.headers.insert(DECLASSIFIER_HEADER, uri);
         }

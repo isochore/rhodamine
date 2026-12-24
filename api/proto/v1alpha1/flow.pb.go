@@ -71,7 +71,7 @@ func (Usage) EnumDescriptor() ([]byte, []int) {
 }
 
 // Label is a lattice element in configuration and event messages. Envelopes and
-// tunnel frames use the 16-byte big-endian form from RFC section 2.3.
+// tunnel frames use the 16-byte big-endian form of docs/internals/wire-formats.md.
 type Label struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Secrecy       uint32                 `protobuf:"varint,1,opt,name=secrecy,proto3" json:"secrecy,omitempty"`
@@ -149,7 +149,7 @@ func (x *Label) GetCompartments() uint64 {
 }
 
 // FlowEnvelope carries a label across a component that is not a wire proxy.
-// The signature covers the byte string in RFC section 5.4, not this encoding.
+// The signature covers the byte string in docs/internals/envelope.md, not this encoding.
 type FlowEnvelope struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Version          uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"` // 1
