@@ -253,7 +253,7 @@ The proxy cannot read these types of traffic. The label then applies to the conn
 * WebSocket and `CONNECT`, after the first request
 * protocols that are not HTTP, Kafka, or NATS
 
-If a client opens a connection and does not send data, the proxy waits 500 milliseconds before it connects the server. A protocol in which the server speaks first, for example MySQL, has this delay at the start of each connection.
+If a client opens a connection to a governed pod and does not send data, the proxy waits 10 milliseconds before it connects the server. A protocol in which the server speaks first, for example MySQL, has this delay at the start of each connection. A connection to a different server does not have it. If the client sends HTTP after this time, the server also sees one connection without data.
 
 The first data of a client can be the start of an HTTP request. The proxy then waits up to 10 seconds for the rest of the first line. An example is a message of 1 to 32 letters or digits without a space and without a line end. If your protocol starts with such a message and the client then waits for an answer, each connection has this delay.
 

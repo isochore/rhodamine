@@ -226,7 +226,7 @@ sequenceDiagram
 ### Outbound
 
 1. The proxy accepts the connection and reads the original destination from its socket. It resets a connection that has none.
-2. It finds the protocol from the first bytes: HTTP/1, HTTP/2, TLS, or a protocol that it does not know. If the client sends nothing for 500 milliseconds, the proxy opens the connection to the server, because the server can speak first.
+2. It finds the protocol from the first bytes: HTTP/1, HTTP/2, TLS, or a protocol that it does not know. A server can speak first, so the proxy opens the connection to the server before it knows the protocol. The guards of the destination must accept the label for each type of traffic. The proxy does this immediately for a server that is not a governed pod, and after 10 milliseconds without data for a governed pod.
 3. For each HTTP request, it removes all `x-laminar-*` headers of the application. It keeps the value of `x-laminar-lease`, which selects the [lease](../guides/context-leases.md).
 4. It reads the label and compares it with each guard of the destination. If a guard does not accept the label, the proxy answers with HTTP 403, or sends the request to a [declassifier](../guides/declassification.md).
 5. It selects an endpoint of the Service and connects to it from the network namespace of the pod. The server thus sees the address of the pod, and a NetworkPolicy continues to apply. If the pod is new, the node of the server possibly does not know its address, and the application answers in place of the proxy. The proxy sends no data in this condition, and tries again for about 3 seconds.

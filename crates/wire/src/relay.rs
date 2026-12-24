@@ -12,13 +12,15 @@ use bytes::{Buf, Bytes, BytesMut};
 use lattice::proto::TlsMode;
 use lattice::{Guard, Label};
 use socket2::SockRef;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::DropGuard;
 
 use crate::config::Store;
 use crate::maps::{Flow, TCP};
 use crate::node::{Description, Node};
+use crate::outbound::SILENCE;
 use crate::pod::{Connection, Pod, Subject};
 use crate::policy::{Checks, Policy, Rules, Traffic, Violation};
 use crate::sync::{lock, read};
@@ -267,6 +269,8 @@ pub enum Protocol {
     /// TLS with the ALPN value of the tunnel.
     Tunnel,
     Opaque,
+    /// The server speaks first, or the client ended its side without data.
+    Server,
 }
 
 /// Finds the protocol from the first bytes. Returns `None` if it needs more bytes. A client that
@@ -329,68 +333,155 @@ fn classify(bytes: &[u8]) -> Option<Protocol> {
     })
 }
 
-/// The first bytes of a connection.
+/// Reports whether an HTTP server can send these bytes before its client speaks: `SETTINGS` of
+/// HTTP/2, or the answer of a server that is too busy.
+fn is_from_http(bytes: &[u8]) -> bool {
+    matches!(bytes, [0, 0, _, 4, ..]) || bytes.starts_with(b"HTTP/")
+}
+
+/// A stream that opens.
+pub type Opening = Pin<Box<dyn Future<Output = io::Result<Io>> + Send>>;
+
+/// A connection to a server that the proxy opens before the client speaks.
+pub struct Early {
+    /// The address, and its position among the endpoints of the destination. A connection without this
+    /// is only for a server that speaks first.
+    pub endpoint: Option<(SocketAddr, usize)>,
+    stream: Result<Io, Opening>,
+}
+
+impl Early {
+    /// Makes a connection that starts with the first poll of `opening`.
+    pub fn new(address: SocketAddr, position: usize, opening: Opening) -> Self {
+        Self {
+            endpoint: Some((address, position)),
+            stream: Err(opening),
+        }
+    }
+
+    /// Waits for the connection.
+    pub async fn open(self) -> io::Result<Io> {
+        match self.stream {
+            Ok(io) => Ok(io),
+            Err(opening) => opening.await,
+        }
+    }
+
+    /// Waits for data of the server. The caller can drop the future and call this again.
+    async fn read(&mut self, reply: &mut BytesMut) -> io::Result<usize> {
+        loop {
+            match &mut self.stream {
+                Ok(io) => return io.read_buf(reply).await,
+                Err(opening) => self.stream = Ok(opening.await?),
+            }
+        }
+    }
+}
+
+/// The start of a connection.
 pub struct First {
     pub protocol: Protocol,
-    pub io: Io,
+    pub client: Io,
+    /// The stream of a server that speaks first, if `dial` opened it.
+    pub server: Option<Io>,
 }
 
-/// Reads the first bytes of a client that already sent `buffer`.
-async fn complete(mut io: Io, mut buffer: BytesMut) -> io::Result<First> {
-    let read = async {
-        loop {
-            if let Some(protocol) = classify(&buffer) {
-                return Ok(protocol);
+/// Finds the protocol of a client that sent `buffer`. Reads more bytes if it needs them.
+async fn detect(client: &mut Io, buffer: &mut BytesMut) -> io::Result<Protocol> {
+    loop {
+        if let Some(protocol) = classify(buffer) {
+            return Ok(protocol);
+        }
+        if client.read_buf(buffer).await? == 0 {
+            return Ok(Protocol::Opaque);
+        }
+    }
+}
+
+/// Finds the protocol of `client`. If the server speaks first on `early`, that connection stays there.
+/// Without `early`, this opens the server side with `dial` when the client is silent for `wait`. If
+/// `dial` returns `None`, only the client can start.
+///
+/// A slow HTTP client must get its answer, also if the server failed or sent `SETTINGS` before. Such an
+/// event thus decides only after [`SILENCE`], and `dial` gets true after this time.
+pub async fn first_bytes<T: Future<Output = io::Result<Option<Io>>>>(
+    mut client: Io,
+    early: &mut Option<Early>,
+    wait: Duration,
+    dial: impl Fn(bool) -> T,
+) -> io::Result<First> {
+    let start = Instant::now();
+    let (mut next, late) = (start + wait, start + SILENCE);
+    let mut buffer = BytesMut::with_capacity(4096);
+    let mut reply = BytesMut::new();
+    let is_server = loop {
+        let end = if early.is_some() { late } else { next };
+        let is_waiting = early.is_none() || !reply.is_empty();
+        let server = async {
+            match early {
+                Some(early) if reply.is_empty() => early.read(&mut reply).await,
+                _ => std::future::pending().await,
             }
-            if io.read_buf(&mut buffer).await? == 0 {
-                return Ok::<_, io::Error>(Protocol::Opaque);
+        };
+        let read = tokio::select! {
+            biased;
+            n = client.read_buf(&mut buffer) => {
+                break n? == 0 && early.as_ref().is_some_and(|e| e.endpoint.is_none());
             }
+            read = server => read,
+            () = sleep_until(end), if is_waiting => {
+                if early.is_some() {
+                    break true;
+                }
+                let is_late = Instant::now() >= late;
+                match dial(is_late).await {
+                    Ok(Some(io)) => *early = Some(Early { endpoint: None, stream: Ok(io) }),
+                    Ok(None) => {
+                        client.read_buf(&mut buffer).await?;
+                        break false;
+                    }
+                    Err(_) if !is_late => next = late,
+                    Err(error) => {
+                        client.abort();
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
+        };
+        let is_late = Instant::now() >= late;
+        match read {
+            Ok(1..) if !is_late && is_from_http(&reply) => {}
+            Ok(n) if n > 0 || is_late => break true,
+            Err(error) if is_late => {
+                client.abort();
+                return Err(error);
+            }
+            _ => (*early, next) = (None, late),
         }
     };
-    let protocol = match tokio::time::timeout(FIRST_BYTES_TIMEOUT, read).await {
-        Ok(protocol) => protocol?,
-        Err(_) => Protocol::Opaque,
+    if !reply.is_empty()
+        && let Some(Early { stream: Ok(io), .. }) = early
+    {
+        let server = std::mem::replace(io, Box::new(tokio::io::empty()));
+        *io = Prefixed::boxed(reply, server);
+    }
+    let mut dialed = early.take_if(|e| e.endpoint.is_none());
+    let protocol = if is_server {
+        Protocol::Server
+    } else {
+        if let Some(Early { stream: Ok(io), .. }) = &mut dialed {
+            // A tunnel that ends in this way can carry the next connection.
+            drop(io.shutdown().await);
+        }
+        let protocol = timeout(FIRST_BYTES_TIMEOUT, detect(&mut client, &mut buffer)).await;
+        protocol.unwrap_or(Ok(Protocol::Opaque))?
     };
     Ok(First {
+        server: dialed.filter(|_| is_server).and_then(|e| e.stream.ok()),
         protocol,
-        io: Prefixed::boxed(buffer.freeze(), io),
+        client: Prefixed::boxed(buffer, client),
     })
-}
-
-/// Finds the protocol of `client`. If the client is silent for `wait`, this opens the server side
-/// with `dial` and waits for the side that speaks first. A server that speaks first has an opaque
-/// protocol, and the result then has its stream. If `dial` returns `None`, only the client can start.
-pub async fn first_bytes(
-    mut client: Io,
-    wait: Duration,
-    dial: impl AsyncFnOnce() -> io::Result<Option<Io>>,
-) -> io::Result<(First, Option<Io>)> {
-    let mut buffer = BytesMut::with_capacity(4096);
-    if let Ok(read) = tokio::time::timeout(wait, client.read_buf(&mut buffer)).await {
-        read?;
-        return Ok((complete(client, buffer).await?, None));
-    }
-    let server = dial().await.inspect_err(|_| client.abort())?;
-    let Some(mut server) = server else {
-        client.read_buf(&mut buffer).await?;
-        return Ok((complete(client, buffer).await?, None));
-    };
-    let mut reply = BytesMut::with_capacity(4096);
-    tokio::select! {
-        biased;
-        n = client.read_buf(&mut buffer) => {
-            if n? == 0 {
-                let first = First { protocol: Protocol::Opaque, io: client };
-                return Ok((first, Some(server)));
-            }
-            Ok((complete(client, buffer).await?, None))
-        }
-        n = server.read_buf(&mut reply) => {
-            n.inspect_err(|_| client.abort())?;
-            let first = First { protocol: Protocol::Opaque, io: client };
-            Ok((first, Some(Prefixed::boxed(reply.freeze(), server))))
-        }
-    }
 }
 
 /// The label of one direction of a connection, for the tunnel frames.
@@ -640,6 +731,14 @@ impl Gate {
         Ok(violation.filter(|v| v.blocked))
     }
 
+    /// Fails if a guard does not accept a label. Does not report the violation.
+    pub fn accept(&mut self, label: Label) -> io::Result<()> {
+        match self.evaluate(label)? {
+            Some(violation) if violation.blocked => Err(denied("a guard of the endpoint")),
+            _ => Ok(()),
+        }
+    }
+
     /// Fails if a guard does not accept the label of the subject. Returns the label.
     pub fn permit(&mut self) -> io::Result<Label> {
         let label = self.label()?;
@@ -816,8 +915,6 @@ pub async fn relay(app: Io, mut network: Io, mut gate: Gate, intake: Intake) -> 
 #[cfg(test)]
 mod tests {
     use std::io::IoSlice;
-
-    use tokio::io::AsyncWriteExt;
 
     use super::*;
 

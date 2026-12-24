@@ -570,6 +570,8 @@ pub struct Server {
     pub h2: bool,
     /// The tunnel that carries the stream. Its label can rise after the envelope of a message.
     pub channel: Option<Arc<Channel>>,
+    /// The stream opened for this request. The server can close an older one at any time.
+    pub fresh: bool,
 }
 
 /// The check before an endpoint gets data of the pod. It learns whether a tunnel carries the data.
@@ -681,7 +683,12 @@ impl Upstream {
 
     async fn connect(&self, dial: &Dial, start: Start<'_>) -> io::Result<Connection> {
         let memory = self.pod.admit(&self.node)?;
-        let Server { io, h2, channel } = (self.dialer)(dial, start).await?;
+        let Server {
+            io,
+            h2,
+            channel,
+            fresh,
+        } = (self.dialer)(dial, start).await?;
         let io = TokioIo::new(io);
         let unused = CancellationToken::new();
         let user = Arc::new(unused.clone().drop_guard());
@@ -714,7 +721,7 @@ impl Upstream {
             sender,
             user,
             channel,
-            fresh: true,
+            fresh,
         })
     }
 
@@ -982,6 +989,7 @@ mod tests {
                     io: Box::new(client),
                     h2: false,
                     channel,
+                    fresh: true,
                 })
             })
         });
@@ -1051,6 +1059,7 @@ mod tests {
                         io: Box::new(client),
                         h2: false,
                         channel,
+                        fresh: true,
                     })
                 })
             });

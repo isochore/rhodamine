@@ -141,7 +141,21 @@ The proxy finds the protocol from the first bytes of the client:
 
 If a rule declares `protocol: NATS`, the server speaks first, and the proxy does not wait for the client. If a rule declares `protocol: Kafka`, data that is not TLS goes to the Kafka adapter.
 
-A server can speak first in other protocols too, for example in SMTP. If the client is silent for a short time, the proxy opens the connection to the server and waits for the first side that speaks. A connection can carry information, so the proxy opens it only if the rules for opaque data permit it. [Wire proxy](../limits.md#wire-proxy) has the effect on such a protocol.
+A server can speak first in other protocols too, for example in SMTP. The proxy thus opens the connection to the server before it knows the protocol:
+
+| Server | Start of the connection |
+| :--- | :--- |
+| Not a governed pod | Immediately |
+| Governed pod | After 10 ms without data from the client, because `HELLO` tells if the data is opaque |
+| Rule with the TLS mode `Originate` | After the first bytes of the client, because the client speaks HTTP |
+
+This also decreases the time for a client that speaks first. An inbound connection without a tunnel has the same limit of 10 ms before the proxy connects the application.
+
+* A connection is visible to the server and can thus carry information. The proxy opens it early only if the rules for opaque data permit the label. All guards apply to opaque data, so the rules for a request are never stricter. If they do not permit it, the proxy waits for the client.
+* An HTTP client can be slow, and a server can fail or send the `SETTINGS` of HTTP/2 before the client speaks. The proxy then waits for the client until 500 ms after the start. Only then does it use the result of the server.
+* If the client sends HTTP, the first request can use the early connection to a server that is not a governed pod. In a tunnel, the proxy ends the early connection without data, and the tunnel stays for the next one.
+
+[Wire proxy](../limits.md#wire-proxy) has the effect on a protocol in which the server speaks first.
 
 ### Endpoint
 
@@ -194,7 +208,7 @@ request(r from the application):
 * The proxy reads the body of a request into memory for a CloudEvent to the cluster, and for a declassifier. It also does this for JSON in a `POST` request to the cluster or for a guard with `mcpTools`. It reads the JSON answer to an MCP or A2A call in the same way. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches.
 * The envelope has the address that the application selected, before the selection of the endpoint. The gateway behind this address thus finds its own address.
 * A connection to a server belongs to one connection of a client. Two clients never share one, because in a tunnel, one label applies to all data of a connection.
-* The proxy sends a request again only if a used connection closed before it took the request. It does all checks again.
+* The proxy sends a request again only if a used or an early connection closed before it took the request. It does all checks again.
 * If the proxy starts TLS to the server inside the tunnel, the proxy at the other end sees no headers. The frame `LABEL` carries the label in this case, and the envelope for the server has a signature.
 
 An application can send two envelopes or two values of `Host` to confuse a receiver. The proxy removes all envelopes of the application. It permits one `Host`, which must be equal to the target of the request.

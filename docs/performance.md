@@ -88,18 +88,26 @@ This benchmark runs the client, the server, and the proxies on one machine, so t
 
 ## New connections
 
-This test starts each connection when the one before it ended. The time starts with the call `connect` of the client, and ends with the first byte of the answer. For DNS over UDP, it starts with the query. The client, the servers, and the proxies run on one machine in different network namespaces, with a round trip of 0.2 ms between the two nodes. The machines are `c4-standard-8` (Intel Xeon Platinum 8581C) and `c4a-standard-8` (Google Axion), with Linux 7.0. Each value is the median of 7 runs with 600 connections.
+This test starts each connection when the one before it ended. The time starts with the call `connect` of the client, and ends with the first byte of the answer. For DNS over UDP, it starts with the query. The client, the servers, and the proxies run on one machine in different network namespaces. The round trip between the two nodes is 0.2 ms. The machines are `c4-standard-8` (Intel Xeon Platinum 8581C) and `c4a-standard-8` (Google Axion), with Linux 7.0. Each value is the median of 7 runs with 600 connections, or 5 connections if the server speaks first.
 
 | p50 | Direct | One proxy | Two proxies |
 | :--- | ---: | ---: | ---: |
 | amd64, HTTP | 522 µs | 582 µs | 464 µs |
 | amd64, opaque data | 515 µs | 565 µs | 383 µs |
 | amd64, DNS over UDP | 260 µs | 296 µs | 377 µs |
+| amd64, TLS of the application | 1.35 ms | 1.26 ms | Not measured |
+| amd64, server speaks first | 0.51 ms | 0.57 ms | 11.5 ms |
 | arm64, HTTP | 484 µs | 572 µs | 481 µs |
 | arm64, opaque data | 478 µs | 547 µs | 389 µs |
 | arm64, DNS over UDP | 236 µs | 289 µs | 377 µs |
+| arm64, TLS of the application | 1.41 ms | 1.29 ms | Not measured |
+| arm64, server speaks first | 0.47 ms | 0.56 ms | 11.5 ms |
 
 With two proxies, a connection uses the [tunnel](internals/wire-proxy.md#one-connection-after-the-other) of an earlier one, so it needs no new TCP connection between the nodes. The first connection of a pod to an endpoint makes the tunnel. For HTTP, it needs 1.3 ms.
+
+The proxy opens the connection to a server that is not a governed pod before the client speaks. TLS of the application is thus faster with one proxy. To a governed pod, the proxy waits 10 ms for the client before it does this.
+
+With the TLS mode `Intercept`, a new connection needs 2.02 ms on amd64 and 2.28 ms on arm64. With `Originate`, the client sends HTTP, and the time is 1.29 ms and 1.30 ms.
 
 A new HTTP connection uses 0.11 ms of CPU time on amd64 and 0.14 ms on arm64 with one proxy. With two proxies, both together use 0.29 ms and 0.33 ms. With 64 clients at the same time, one proxy opens 26,100 HTTP connections per second on amd64 and 21,700 on arm64. Two proxies open 18,500 and 15,700.
 

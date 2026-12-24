@@ -2,6 +2,7 @@
 
 use super::*;
 use http::{Method, Version};
+use hyper_util::server::conn::auto;
 use lattice::proto::TlsMode;
 use lattice::proto::service::Endpoints;
 use std::io;
@@ -429,6 +430,122 @@ async fn server_can_speak_first() {
     );
     a.write_all(b"HELO\r\n").await.unwrap();
     assert!(closed(&mut a).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn server_that_speaks_first_does_not_wait() {
+    let host = TestNode::new().await;
+    let (external, internal) = (host.external("external"), host.internal("internal"));
+    let governed = host.pod("governed", sandbox(1, vec![])).await;
+    // The proxy gets each client of a pod in lease scope.
+    let lease = host.pod("lease", leases(2, vec![])).await;
+    let client = host
+        .pod("client", sandbox(3, vec![target("0.0.0.0/0", 0)]))
+        .await;
+    for (from, to) in [
+        (&client, &external),
+        (&client, &governed),
+        (&internal, &lease),
+    ] {
+        let listener = to.listen(25);
+        let start = Instant::now();
+        let mut a = from.dial(to.at(25)).unwrap();
+        let (mut b, _) = listener.accept().await.unwrap();
+        exchange(&mut b, &mut a, "220 ready\r\n").await;
+        assert!(start.elapsed() < SILENCE / 2, "{}", to.name);
+        exchange(&mut a, &mut b, "HELO\r\n").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn slow_http_client_is_not_a_violation() {
+    let host = TestNode::new().await;
+    let external = host.external("external");
+    let server = host.pod("server", sandbox(1, vec![])).await;
+    let guard = target("0.0.0.0/0", 0).guard(64, &["POST"], &[]);
+    let client = host.pod("client", sandbox(2, vec![guard])).await;
+    client.taint(SECRET);
+    for to in [&external, &server] {
+        serve(to.listen(80), |_| async { Response::new(web::full("ok")) });
+    }
+    let slow = async |to: &App| {
+        let a = client.dial(to.at(80)).unwrap();
+        tokio::time::sleep(SILENCE / 10).await;
+        let response = send(&mut http1(a).await, get("/")).await;
+        assert_eq!(response.status(), StatusCode::OK, "{}", to.name);
+        assert!(blocked(&host, 0), "{}", to.name);
+        client.connections(server.at(80))
+    };
+    slow(&external).await;
+    slow(&server).await;
+    let open = sandbox(3, vec![target("0.0.0.0/0", 0)]);
+    client.set_policy(open).await;
+    let first = slow(&server).await;
+    let next = slow(&server).await;
+    // The proxy did not use a tunnel for HTTP that it opened for a server that speaks first.
+    assert!(first.iter().all(|tunnel| next.contains(tunnel)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn connection_opens_before_its_client_speaks() {
+    let host = TestNode::new().await;
+    let external = host.external("external");
+    let guard = target("0.0.0.0/0", 0).guard(0, &["POST"], &[]);
+    let client = host.pod("client", sandbox(1, vec![guard])).await;
+    let listener = external.listen(80);
+    let dial = || client.dial(external.at(80)).unwrap();
+    let accept = async || {
+        let accepted = tokio::time::timeout(Duration::from_secs(1), listener.accept()).await;
+        accepted.expect("the server has no connection").unwrap().0
+    };
+    let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+    let answer = |stream, builder: auto::Builder<TokioExecutor>| {
+        let service = service_fn(|_| async { Ok::<_, Infallible>(Response::new(web::full(""))) });
+        tokio::spawn(async move {
+            drop(
+                builder
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await,
+            );
+        });
+    };
+    let pause = || tokio::time::sleep(SILENCE / 10);
+
+    // The server closes the connection before the client speaks, and then during the request line.
+    for start in ["", "GET /"] {
+        let mut a = dial();
+        let b = accept().await;
+        a.write_all(start.as_bytes()).await.unwrap();
+        pause().await;
+        drop(b);
+        pause().await;
+        let rest = &"GET / HTTP/1.1\r\nhost: a\r\n\r\n"[start.len()..];
+        a.write_all(rest.as_bytes()).await.unwrap();
+        answer(accept().await, builder.clone());
+        let mut status = [0; 12];
+        a.read_exact(&mut status).await.unwrap();
+        assert_eq!(&status, b"HTTP/1.1 200", "{start}");
+    }
+    let refused = client.dial(external.at(81)).unwrap();
+    pause().await;
+    let response = send(&mut http1(refused).await, get("/")).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(closed(&mut client.dial(external.at(81)).unwrap()).await);
+
+    // The server sends SETTINGS before the client speaks, and the protocol is HTTP all the same.
+    let a = dial();
+    answer(accept().await, builder.http2_only());
+    pause().await;
+    let mut http = http2(a).await;
+    client.taint(SECRET);
+    for (method, status) in [("GET", StatusCode::OK), ("POST", StatusCode::FORBIDDEN)] {
+        let request = Request::builder().method(method).uri("http://server.test/");
+        let request = request.body(web::full("")).unwrap();
+        assert_eq!(http.send_request(request).await.unwrap().status(), status);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

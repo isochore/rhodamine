@@ -25,10 +25,10 @@ use crate::node::{Description, Node};
 use crate::pod::{Connection, Pod, Subject, Task};
 use crate::policy::{Traffic, Violation};
 use crate::relay::{
-    Gate, Guarded, Intake, Io, Prefixed, Protocol, Remote, Stream, Tracked, Watched, denied,
+    Early, Gate, Guarded, Intake, Io, Prefixed, Protocol, Remote, Stream, Tracked, Watched, denied,
     first_bytes, relay, supervise,
 };
-use crate::sync::read;
+use crate::sync::{lock, read};
 use crate::tls::Channel;
 use crate::tunnel::{Link, Tunnel, keep};
 use crate::web::{
@@ -37,8 +37,11 @@ use crate::web::{
 };
 use crate::{cloudevents, declassify, jsonrpc, kafka, nats, tls};
 
-/// The time that a client has to speak before the proxy waits for the server too.
+/// The time that an HTTP client has to speak after its server failed or sent data.
 pub const SILENCE: Duration = Duration::from_millis(500);
+/// The time that a client has to speak before the proxy opens a connection that is only for a server
+/// that speaks first.
+pub const SHORT_SILENCE: Duration = Duration::from_millis(10);
 /// The limit for a TCP connection and its TLS handshake.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ATTEMPTS: usize = 3;
@@ -82,6 +85,7 @@ pub struct Outbound {
     node: Arc<Node>,
     pub subject: Subject,
     pub remote: Arc<Remote>,
+    early: Mutex<Option<Early>>,
 }
 
 /// A request in the proxy. The body is in memory if a guard or an adapter must read it.
@@ -97,6 +101,7 @@ impl Outbound {
             node,
             subject,
             remote: Arc::new(remote),
+            early: Mutex::default(),
         }
     }
 
@@ -114,39 +119,59 @@ impl Outbound {
         if rules.protocol() == proto::Protocol::Nats {
             return self.broker(app, proto::Protocol::Nats, dial).await;
         }
+        let mut early = self.begin().ok();
         loop {
-            let (first, server) =
-                first_bytes(app, SILENCE, async || self.speak(&dial).await).await?;
+            let speak = |late| self.speak(&dial, late);
+            let first = first_bytes(app, &mut early, SHORT_SILENCE, speak).await?;
+            if early.is_some() {
+                *lock(&self.early) = early.take();
+            }
             // A client can be silent for a long time.
             let rules = self.remote.rules(&self.node, &self.subject.pod.policy()?)?;
-            match (first.protocol, server) {
-                (Protocol::Tls, None)
-                    if dial.tls().is_none() && rules.has_tls(TlsMode::Intercept) =>
-                {
-                    let (io, name) = timeout(CONNECT_TIMEOUT, self.intercept(first.io)).await??;
+            match first.protocol {
+                Protocol::Tls if dial.tls().is_none() && rules.has_tls(TlsMode::Intercept) => {
+                    let (io, name) =
+                        timeout(CONNECT_TIMEOUT, self.intercept(first.client)).await??;
                     (app, dial.security) = (io, Security::Proxy(name));
                 }
-                (protocol, None)
-                    if protocol != Protocol::Tls && rules.protocol() == proto::Protocol::Kafka =>
-                {
-                    return self.broker(first.io, proto::Protocol::Kafka, dial).await;
+                Protocol::Http | Protocol::Opaque if rules.protocol() == proto::Protocol::Kafka => {
+                    let broker = self.broker(first.client, proto::Protocol::Kafka, dial);
+                    return broker.await;
                 }
-                (Protocol::Http, None) => {
-                    self.http(first.io, dial.security).await;
+                Protocol::Http => {
+                    self.http(first.client, dial.security).await;
                     return Ok(());
                 }
-                (protocol, server) => {
+                protocol => {
                     if protocol == Protocol::Tls && dial.security == Security::Plain {
                         dial.security = Security::Client;
                     }
-                    return self.opaque(first.io, server, dial).await;
+                    return self.opaque(first.client, first.server, dial).await;
                 }
             }
         }
     }
 
-    /// Opens the server side for a silent client, if the rules for opaque traffic permit it.
-    async fn speak(&self, dial: &Dial) -> io::Result<Option<Io>> {
+    /// Makes the connection that starts before the client speaks. Fails if the server is a governed pod,
+    /// or if the rules for opaque traffic stop it. The rules for other traffic are not stricter.
+    fn begin(&self) -> io::Result<Early> {
+        let (node, pod) = (self.node.clone(), self.subject.pod.clone());
+        let position = usize::from_ne_bytes(random()?);
+        let routes = read(&node.store).route(self.remote.address, position, 1);
+        let server = routes.first().filter(|r| r.node.is_none());
+        let to = server.ok_or(io::ErrorKind::HostUnreachable)?.address;
+        self.remote.add_endpoint(to);
+        self.remote.permit_plain(&node, &pod)?;
+        let about = Arc::new(self.remote.describe("tcp"));
+        let mut gate = self.gate(Traffic::Opaque, &about);
+        gate.accept(gate.label()?)?;
+        let opening = async move { reach(&node, &pod, to).await };
+        Ok(Early::new(to, position, Box::pin(opening)))
+    }
+
+    /// Opens the server side for a silent client, if the rules for opaque traffic permit it. If they do
+    /// not, a client that is not `late` can still send HTTP, so this is then an error without an event.
+    async fn speak(&self, dial: &Dial, late: bool) -> io::Result<Option<Io>> {
         let about = Arc::new(self.remote.describe("tcp"));
         let mut gate = self.gate(Traffic::Opaque, &about);
         let policy = self.subject.pod.policy()?;
@@ -155,7 +180,14 @@ impl Outbound {
                 .remote
                 .rules(&self.node, &policy)?
                 .has_tls(TlsMode::Originate);
-        if needs_tls || gate.check(gate.label()?)?.is_some() {
+        if needs_tls {
+            return Ok(None);
+        }
+        if !late {
+            let start = &mut |_| gate.accept(gate.label()?);
+            return Ok(Some(self.dial(dial, start).await?.io));
+        }
+        if gate.check(gate.label()?)?.is_some() {
             return Ok(None);
         }
         self.open(dial, &mut gate).await.map(Some)
@@ -173,16 +205,23 @@ impl Outbound {
     /// The kernel of a different node gives the connection of a governed pod to the proxy only if it
     /// knows the address of the pod. For a new pod, the application gets the first message of TLS.
     pub async fn dial(&self, dial: &Dial, start: Start<'_>) -> io::Result<Server> {
+        let mut early = lock(&self.early).take();
         let [mut wait, last] = NEW_CLIENT;
         loop {
-            let first = usize::from_ne_bytes(random()?);
-            let routes = read(&self.node.store).route(self.remote.address, first, MAX_ATTEMPTS);
+            let position = match early.as_ref().and_then(|e| e.endpoint) {
+                Some((_, position)) => position,
+                None => usize::from_ne_bytes(random()?),
+            };
+            let routes = read(&self.node.store).route(self.remote.address, position, MAX_ATTEMPTS);
             let mut result = Err(io::ErrorKind::HostUnreachable.into());
             let mut is_new = false;
             for route in &routes {
                 self.remote.add_endpoint(route.address);
                 start(route.node.is_some())?;
-                let attempt = timeout(CONNECT_TIMEOUT, self.connect(route, dial)).await;
+                let early = early.take().filter(|e| {
+                    route.node.is_none() && e.endpoint.is_some_and(|(to, _)| to == route.address)
+                });
+                let attempt = timeout(CONNECT_TIMEOUT, self.connect(route, early, dial)).await;
                 result = attempt.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
                 match &result {
                     Ok(_) => return result,
@@ -197,7 +236,13 @@ impl Outbound {
         }
     }
 
-    async fn connect(&self, route: &Route, dial: &Dial) -> io::Result<Server> {
+    async fn connect(
+        &self,
+        route: &Route,
+        early: Option<Early>,
+        dial: &Dial,
+    ) -> io::Result<Server> {
+        let fresh = early.is_none();
         let pod = &self.subject.pod;
         match dial.security {
             Security::Plain => self.remote.permit_plain(&self.node, pod)?,
@@ -208,10 +253,10 @@ impl Outbound {
         }
         let (io, channel): (Io, _) = match &route.node {
             None => {
-                let stream = pod.netns()?.connect(route.address).await?;
-                // The node of a new governed pod does not have each such connection in its proxy.
-                let stream = Box::new(stream);
-                let io = Watched::without_tunnel(stream, &self.node, pod, route.address);
+                let io = match early {
+                    Some(early) => early.open().await?,
+                    None => reach(&self.node, pod, route.address).await?,
+                };
                 (io, None)
             }
             Some(name) => {
@@ -252,7 +297,12 @@ impl Outbound {
             ),
             Security::Client | Security::Tunnel(_) => (io, dial.h2),
         };
-        Ok(Server { io, h2, channel })
+        Ok(Server {
+            io,
+            h2,
+            channel,
+            fresh,
+        })
     }
 
     /// Starts a connection in a tunnel that waits, or in a new one.
@@ -468,10 +518,7 @@ impl Outbound {
         let (is_event, is_rpc) = kind(&message.head);
         let label = |gate: &Gate| declassified.map_or_else(|| gate.label(), Ok);
         let mut first = gate.clone();
-        let mut start = |_| match first.evaluate(label(&first)?)? {
-            Some(violation) if violation.blocked => Err(denied("a guard of the endpoint")),
-            _ => Ok(()),
-        };
+        let mut start = |_| first.accept(label(&first)?);
         let connection = upstream.prepare(&dial, &mut start).await;
         // The endpoint can have more rules, and the label can be higher after the wait.
         let label = label(&gate).map_err(internal)?;
@@ -699,6 +746,13 @@ impl Outbound {
             }
         }
     }
+}
+
+/// Connects a server that is not a governed pod.
+async fn reach(node: &Arc<Node>, pod: &Arc<Pod>, to: SocketAddr) -> io::Result<Io> {
+    let stream = pod.netns()?.connect(to).await?;
+    // The node of a new governed pod does not have each such connection in its proxy.
+    Ok(Watched::without_tunnel(Box::new(stream), node, pod, to))
 }
 
 const NO_HOST: Problem = Problem::new(

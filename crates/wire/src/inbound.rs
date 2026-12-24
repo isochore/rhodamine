@@ -23,7 +23,7 @@ use crate::lease::{LEASE_HEADER, Lease};
 use crate::maps::{Flow, FlowKey, TCP};
 use crate::messages::{Envelopes, Messages};
 use crate::node::{Description, Node};
-use crate::outbound::{CONNECT_TIMEOUT, SILENCE};
+use crate::outbound::{CONNECT_TIMEOUT, SHORT_SILENCE};
 use crate::pod::{CONNECTION, Connection, Pod, Reservation, Subject, Task};
 use crate::policy::Traffic;
 use crate::relay::{
@@ -126,13 +126,19 @@ impl Inbound {
         let refuse = || no_tunnel(&self.node, &self.subject.pod, self.remote.address);
         // A client in a tunnel speaks first, so a silent client has a plain protocol.
         let must_tunnel = self.peer().is_some();
-        let wait = if must_tunnel { TUNNEL_START } else { SILENCE };
-        let dial = async || match must_tunnel {
-            true => Err(refuse()),
-            false => self.dial(None).await.map(Some),
+        let wait = if must_tunnel {
+            TUNNEL_START
+        } else {
+            SHORT_SILENCE
         };
-        let (first, server) = first_bytes(client, wait, dial).await?;
-        let mut client = first.io;
+        let dial = |_| async {
+            match must_tunnel {
+                true => Err(refuse()),
+                false => self.dial(None).await.map(Some),
+            }
+        };
+        let first = first_bytes(client, &mut None, wait, dial).await?;
+        let mut client = first.client;
         if first.protocol == Protocol::Tunnel {
             return self.tunnel(client, permit).await;
         }
@@ -143,8 +149,8 @@ impl Inbound {
         }
         let (pod, remote) = (&self.subject.pod, self.remote.address);
         let client = Watched::without_tunnel(client, &self.node, pod, remote);
-        let is_http = first.protocol == Protocol::Http && server.is_none();
-        self.serve(client, server, is_http).await
+        self.serve(client, first.server, first.protocol == Protocol::Http)
+            .await
     }
 
     /// Serves the connections that the proxy of the client sends in one tunnel, one after the other.
@@ -263,6 +269,7 @@ impl Inbound {
                     io: this.dial(Some(&closed)).await?,
                     h2: dial.h2,
                     channel: None,
+                    fresh: true,
                 })
             })
         }));
