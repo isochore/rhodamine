@@ -116,7 +116,7 @@ The defaults are correct for a cluster with private addresses, containerd, and t
 
 Helm installs the CustomResourceDefinitions first. A pod `node` waits until the controller makes the ConfigMap `ca`.
 
-The pods that run keep their network during the installation. A pod that starts after the agent loaded its programs has no network until the agent gets its first configuration. The exceptions are the pods in the network of the node and in the [bootstrap namespaces](operations/security.md#namespaces-without-governed-pods).
+The pods that run keep their network during the installation. A pod that starts while the agent loads its programs, or later, has no network until the agent gets its first configuration. The same applies to a pod of which no container runs at that time. The exceptions are the pods in the network of the node and in the [bootstrap namespaces](operations/security.md#namespaces-without-governed-pods).
 
 If the controller never started, the ConfigMap `ca` does not exist and the agents do not start. The nodes then have [no enforcement](#nodes-without-the-agent), and all pods have a network.
 

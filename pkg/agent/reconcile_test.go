@@ -1101,14 +1101,16 @@ func TestWakeDoesNotDelayScan(t *testing.T) {
 // A pod that ran before the programs keeps its network until the first configuration.
 func TestOlderPod(t *testing.T) {
 	n := nodeWithoutAgent(t)
-	running, exited, gone := n.pod("running", "192.0.2.2"), n.pod("exited", "10.0.0.3"), n.pod("gone", "10.0.0.4")
-	created := n.pod("created", "10.0.0.5")
+	running, second, gone := n.pod("running", "192.0.2.2"), n.pod("second", "10.0.0.3"), n.pod("gone", "10.0.0.4")
+	created, exited := n.pod("created", "10.0.0.5"), n.pod("exited", "10.0.0.6")
 	n.volume(running)
 	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING)
 	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING)
-	n.runtime.addContainer(exited, cri.ContainerState_CONTAINER_EXITED)
+	n.runtime.addContainer(second, cri.ContainerState_CONTAINER_EXITED)
+	n.runtime.addContainer(second, cri.ContainerState_CONTAINER_RUNNING)
 	n.runtime.addContainer(gone, cri.ContainerState_CONTAINER_RUNNING)
 	n.runtime.addContainer(created, cri.ContainerState_CONTAINER_CREATED)
+	n.runtime.addContainer(exited, cri.ContainerState_CONTAINER_EXITED)
 	stop := n.traffic(running)
 
 	noRuntime := errors.New("no runtime")
@@ -1127,24 +1129,25 @@ func TestOlderPod(t *testing.T) {
 	}
 	n.remove(gone)
 	n.boot(n.opts)
-	want := map[uint64]datapath.Pod{running.id: {Slot: 1}, exited.id: {Slot: 2}}
+	want := map[uint64]datapath.Pod{running.id: {Slot: 1}, second.id: {Slot: 2}}
 	if pods, err := n.datapath.Pods(); err != nil || !maps.Equal(pods, want) {
 		t.Errorf("the kernel has the pods %v, %v, want %v", pods, err, want)
 	}
 
-	later := n.pod("later", "10.0.0.6")
+	later := n.pod("later", "10.0.0.7")
 	n.runtime.addContainer(later, cri.ContainerState_CONTAINER_RUNNING)
 	n.runtime.err = noRuntime
 	for _, step := range []string{"after the first start", "after a restart"} {
 		n.step(time.Minute)
-		for _, p := range []*testPod{running, exited} {
+		for _, p := range []*testPod{running, second} {
 			e := n.registered(step, p, true)
 			if got := n.datapath.Label(e.Slot); e.Policy != 0 || got != lattice.Bottom {
 				t.Errorf("%s: the entry of %s is %+v with the label %v, want no policy set and no label", step, p.uid, e, got)
 			}
 		}
-		n.registered(step, created, false)
-		n.registered(step, later, false)
+		for _, p := range []*testPod{created, exited, later} {
+			n.registered(step, p, false)
+		}
 		n.restart()
 	}
 

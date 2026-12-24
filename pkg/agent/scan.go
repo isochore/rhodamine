@@ -73,8 +73,9 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 	return errors.Join(errs...)
 }
 
-// olderPods returns the cgroup IDs of the pods that can have a network already, because
-// a container started.
+// olderPods returns the cgroup IDs of the pods that have a container that runs. A pod
+// without one has no connection to keep, and its next container must wait for the guards.
+// After a restart of the machine, the runtime still has the containers from before it.
 func (a *Agent) olderPods(ctx context.Context) ([]uint64, error) {
 	cgroups, _, err := scanPods(a.kubepods)
 	if err != nil {
@@ -87,7 +88,7 @@ func (a *Agent) olderPods(ctx context.Context) ([]uint64, error) {
 	var older []uint64
 	for _, c := range containers {
 		uid := c.Labels[podUIDLabel]
-		if p, ok := cgroups[uid]; ok && c.State != cri.ContainerState_CONTAINER_CREATED {
+		if p, ok := cgroups[uid]; ok && c.State == cri.ContainerState_CONTAINER_RUNNING {
 			older = append(older, p.id)
 			delete(cgroups, uid) // one slot for each pod
 		}

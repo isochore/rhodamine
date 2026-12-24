@@ -272,7 +272,7 @@ After a restart of a node, the directory `/run` is empty, and the agent has no s
 
 * the pods of the namespaces in `agent.bootstrapNamespaces`. The default is `kube-system`. The namespace of Laminar is always included.
 * the pods in the network of the node
-* the pods that ran before the programs were in the kernel
+* the pods that have a running container when the agent loads the programs into the kernel
 
 Add each namespace that has a pod which the controller or the pod network needs, for example the namespace of the SPIRE server.
 

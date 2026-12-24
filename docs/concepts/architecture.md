@@ -125,7 +125,7 @@ The agent finds the configuration in this order:
 An agent that never had a configuration registers only these pods, without a policy set:
 
 * the pods in the namespace of Laminar and in the namespaces of `agent.bootstrapNamespaces`. The default is `kube-system`. The controller, the CNI, and the cluster DNS can thus start on a new cluster.
-* the pods that ran before the programs were in the kernel. An installation thus does not stop them. They get their policy set after the first configuration arrives.
+* the pods that have a running container when the agent loads the programs into the kernel. An installation thus does not stop them. They get their policy set after the first configuration arrives.
 
 The container runtime can give the address of a stopped pod to a new pod while the stopped pod still exists in the API. If two pods have the same address, the kernel uses the label of the pod that runs.
 
