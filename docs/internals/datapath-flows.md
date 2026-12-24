@@ -1,0 +1,349 @@
+# Kernel datapath: programs and flows
+
+This document continues [Kernel datapath](datapath.md), which has the maps, the rules, and the decision. It describes the hooks, the connections to the wire proxy, and `TaskScope`. It also describes the labels of volumes, the Geneve option, and the life of the programs.
+
+## Hooks
+
+The programs for cgroups are attached to the root of cgroup v2, so they also see pods that nobody registered.
+
+| Hook | Function | Reason for this hook |
+| :--- | :--- | :--- |
+| `cgroup_skb/egress` | Applies the guards to each packet that leaves a pod. | It is the last step that still knows the socket and thus the pod. It sees each protocol, and also raw sockets and old connections. |
+| `cgroup_skb/ingress` | Joins the source label before the socket gets the packet. | It runs before the data is in the queue of the socket. |
+| `cgroup/connect4`, `connect6` | Applies the guards, and redirects a connection to the wire proxy. | It can return `EPERM` to the application, and it can change the destination before the first packet. |
+| `cgroup/sendmsg4`, `sendmsg6` | The same for a UDP socket without `connect`. | Such a socket has a destination for each message. |
+| `cgroup/recvmsg4`, `recvmsg6` | Shows the original address of the DNS server as the source of an answer. | A resolver rejects an answer from a different address. |
+| `cgroup/getpeername4`, `getpeername6` | Shows the original destination of a redirected connection. | Some libraries compare this address with the one that they used. |
+| `sockops` | Makes, copies, and deletes the entries in `flows`. | It is the first step that knows the source port, and it runs before the `SYN` packet. |
+| `cgroup/sock_release` | Deletes the entry of a UDP socket, and of a TCP socket if `sockops` did not. | A UDP socket has no states. |
+| `sk_lookup` in the network namespace of a pod | Gives inbound connections to the wire proxy. | The destination port does not change, so a NetworkPolicy continues to apply. |
+| `socket_create` (LSM) | Denies socket families that the other programs do not see, such as `AF_PACKET`. | No later hook sees the packets of such a socket. |
+| `socket_sendmsg` (LSM) | Returns `EPERM` for a violation on an open socket. Records the label of the process in `TaskScope`. | It runs in the context of the process that sends. |
+| `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. |
+| `sock_splice_read` (fentry) | The same for `splice`. | No LSM hook sees this call. |
+| `file_open` (LSM) | Joins the label of a volume at the first open. | It runs before the process can read or map the file. |
+| `sched_process_fork`, `sched_process_exit` (tracepoints) | Copy the label to a child, and delete it at the end. | A child has a copy of the memory of its parent. |
+| `inet_sock_destruct` (fentry) | Deletes the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
+| `tcx/egress`, `tcx/ingress` at the Geneve device | Add and read the [Geneve option](#geneve-option). | Only this device has the outer header. |
+
+`sock_splice_read` cannot return an error to the caller. If the label cannot join the process, the program stops the process with `SIGKILL`.
+
+These programs are attached to no hook. The agent or the wire proxy starts them with `BPF_PROG_TEST_RUN`:
+
+| Program | Function | Reason |
+| :--- | :--- | :--- |
+| `change_pod`, `change_peer` | Change words of an entry in place. | See [Replacement of an entry](datapath.md#replacement-of-an-entry) |
+| `move_compartments` | Adds the new bit of each moved compartment to all labels in the kernel. | See [Epochs of the dictionary](control-plane.md#epochs-of-the-dictionary) |
+| `node_client` | Tells the wire proxy if a client is a process of the node. | See [Replies to the node](#replies-to-the-node) |
+
+### Protocols and addresses
+
+| Traffic | Treatment |
+| :--- | :--- |
+| IPv4-mapped IPv6 address | The same as the IPv4 address. All keys use the mapped form. |
+| MPTCP | The same as TCP, because Go and other runtimes open MPTCP sockets by default. In `TaskScope`, the application gets `ENOPROTOOPT` and uses TCP. The packets of MPTCP belong to subflows, and the kernel cannot find their process. |
+| UDP, UDP-Lite, SCTP, DCCP | The rules for the port apply. |
+| ICMP and other protocols | Only the rules for all ports apply. |
+| Raw IP socket | The same as each other packet. |
+| Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. |
+| Packet that leaves with IPv4 options, except IGMP, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. |
+| IPv6 packet with more than six extension headers, or a packet that is not IP | Dropped |
+| Loopback | It stays in the subject, and no guard applies. |
+
+## Connection to the wire proxy
+
+The connect hook redirects a flow if the wire proxy must read it or must carry its label:
+
+* A rule for the destination needs the content of the request.
+* The destination is TCP to a governed pod or to its Service.
+* The destination port is 53, with TCP or UDP.
+
+The hook writes the original destination into the storage of the socket. It then changes the destination to a loopback address with the port 15480, or 15481 for DNS. [Architecture](../concepts/architecture.md#connections) describes the result for the application.
+
+The wire proxy must find the original destination of each connection that it accepts. A connection is known by its addresses and ports, but the source port does not exist before `connect`. The programs thus use these steps:
+
+```text
+connect hook:        socks[socket] = {destination, rules, redirected}
+sockops, connect:    key = (network namespace, source address and port, proxy port)
+                     add flows[key] = socks[socket] + socket cookie; fail if key exists
+egress, loopback:    if the packet goes to a proxy port and flows has no entry: drop
+                     write the stamp "to the proxy"
+sockops, accepted:   proxied[accepted socket] = copy of flows[key]
+wire proxy:          read proxied[accepted socket]; if it is empty: close
+sockops, close:      delete flows[key]
+```
+
+The copy is in the storage of the accepted socket. The wire proxy reads it with the file descriptor of the socket, and not with an address. The application can close its socket, and a different process can then get the same source port. The wire proxy still sees the first pod and the first destination.
+
+The entry also has the policy set, the cgroup ID of the pod, and the cookie of the initiator. It has the numbers of the rules that matched. The wire proxy uses the numbers to apply the same rules for a DNS name, also if the entry in `fqdn_rules` ended.
+
+The wire proxy opens its own connections in the network namespace of the pod. The programs see the cgroup of the wire proxy, and not the pod, so the guards of the pod do not apply to these packets. The wire proxy applies them itself.
+
+For a DNS query over UDP, no `accept` exists. The egress program makes the entry when the query leaves, and the wire proxy reads it with the source address and port of the query.
+
+### Stamp of a packet
+
+The listeners of the wire proxy are in the network namespace of the pod. If the wire proxy does not run, a process of the pod can open the same port. It would then receive the data of a different process in place of the wire proxy.
+
+The wire proxy marks its listeners with an entry in `proxied`, which only a process with access to the pinned maps can write. The programs then write a value into the field `priority` of each loopback packet, because the loopback device keeps this field:
+
+| Stamp | Written by | Checked by the receiver |
+| :--- | :--- | :--- |
+| To the proxy | The egress program, for a redirected socket with an entry in `flows` | The socket that gets the packet must be marked. |
+| From the proxy | The egress program, for a marked socket | A redirected socket gets data only with this stamp. |
+
+A process with `CAP_NET_RAW` can set the same field with `SO_PRIORITY`. The egress program thus drops a packet that already has one of these values and is not from a marked socket. A TCP packet without data passes without a stamp, because the kernel sends some of them without a socket.
+
+### Inbound connections
+
+A connection from a governed pod must arrive at the wire proxy of the receiver, which gets the label. A `sk_lookup` program in the network namespace of the pod runs when the kernel looks for the listener of a `SYN` packet:
+
+```text
+if the protocol is not TCP: continue
+if the source address is the destination address: continue
+if the source is not in peers and the pod does not use ContextLeaseScope: continue
+if listeners has an entry for the destination address:
+    give the connection to this listener
+```
+
+The application does not see a difference, and its port stays closed for governed pods. In `ContextLeaseScope`, the connections of all clients go to the wire proxy, because each request needs a lease.
+
+If the entry in `listeners` is absent, the connection goes to the application. No label is lost: the client side of a governed pod sends TLS with the key of its node, and the application cannot complete this handshake. The same occurs if this node does not have the address of a new client in `peers`. The wire proxy of the client then tries again. See [Client that is new](wire-proxy.md#client-that-is-new).
+
+### Services and replies
+
+`kube-proxy` or the CNI selects the endpoint of a Service after the packet left the pod. The programs in the pod thus see only the address of the Service. The controller sends the addresses of a Service as governed addresses when its selector matches a governed pod, also if no endpoint is ready.
+
+Without this rule, a client can connect to the first endpoint before its node knows that the Service is governed. If the node of the server does not know the address of the client at this time, no wire proxy sees the connection.
+
+For TCP, the wire proxy selects the endpoint itself, and nothing more is necessary. For other protocols, two rules apply:
+
+* A subject with a label can send a packet only to a cluster IP. Each endpoint of it must be a governed pod on a node with Geneve. The CNI can select an endpoint that the node does not know yet. The program at the Geneve device thus drops a labeled packet for a governed pod on a node without Geneve.
+* A reply also has the address of the Service as its source. Before the source address changes, the node stores the label of each packet at the destination address in `peers`. The ingress program joins this stored label if the source is a Service or an address that is not governed.
+
+A receiver can thus get the label of a different packet to the same pod. The result can be too high, but not too low.
+
+### Replies to the node
+
+The kubelet sends probes to the pods. The answer is TCP to the address of the node, and a guard on `0.0.0.0/0` could stop it. The container would then start again without end.
+
+The programs thus do not apply the guards to a TCP packet if all of these conditions are true:
+
+1. The pod accepted the connection.
+2. The socket of the client is in the network namespace of the node.
+3. The cgroup of this socket is not below `kubepods`.
+
+The address of the node is not a sufficient condition, because a client of a node port also has it. A pod in the host network is not a process of the node because of the third condition. The map `clients` keeps the result for each connection.
+
+For a connection that the wire proxy accepted, the program `node_client` does the same search.
+
+## TaskScope
+
+In `TaskScope`, the subject is a process with all its threads. The label of a process is the join of its entry in `tasks` and the label of the pod in `labels`.
+
+Network data arrives without a process: the kernel puts it into the queue of a socket, and a process reads it later. The programs thus keep a label for each socket:
+
+```text
+ingress packet for a socket s:
+    received[s] = received[s] join source label
+    if s is shared:              label of the pod     = label of the pod     join source label
+    else if s has a reader p:    label of p           = label of p           join source label
+
+process p calls recvmsg on s:
+    record p as the reader of s, or mark s as shared if a different process reads it
+    label of p = label of p join received[s]
+
+process p calls sendmsg on s:
+    sent[s] = sent[s] join label of p join label of the pod
+    apply the guards to this label; if a guard rejects it: EPERM
+
+egress packet of s:
+    apply the guards to sent[s] join label of the pod
+```
+
+Three cases need the parts of this algorithm that look redundant:
+
+* A process can wait in `recvmsg`. The hook ran before the data arrived. The ingress program thus joins the label also into the recorded reader.
+* Two processes can read the same socket after a fork. No hook tells which one gets the next packet, so the label joins the pod.
+* TCP sends old data again, and it can send the data of two processes in one packet. The egress program thus uses the join of all labels that the socket sent, and not the label of the present process.
+
+The reader is recorded with an atomic operation before the label of the socket is read. The ingress program writes the label of the socket before it reads the reader. In each sequence, at least one of the two sees the other.
+
+These rules apply to processes:
+
+| Event | Rule |
+| :--- | :--- |
+| `fork` | The child starts with the label of the parent. If `tasks` has no space, the label joins the pod. |
+| `exec` | The label stays. The process keeps its open files and its environment. |
+| End of a process | The entry is deleted. The label of the pod does not get it. |
+| Files, shared memory, Unix sockets, loopback connections between processes | Laminar does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
+
+If a pod changes from `TaskScope` to a different scope, the labels of its processes and of its open flows join the pod. During the change, each new label joins the process and also the pod.
+
+### Accepted connections
+
+A connection that an application accepts has no entry in `task_socks` when its first data arrives. For a direct connection, the first read thus evaluates the rules for the client again. It joins the source label before the process gets the data. If this fails, the read returns `EPERM`, and the next read tries the same step again.
+
+A connection from the wire proxy can have the label of a different pod or of a request. The wire proxy and the programs exchange it in `flow_labels`, with one label for each direction of a flow:
+
+| Direction | Written by | Read by |
+| :--- | :--- | :--- |
+| From the process | The programs, before each `sendmsg` | The wire proxy, after it received the data |
+| To the process | The wire proxy, before it sends the data | The programs, when the packet arrives |
+
+The client can close before the application accepts. If the label is lost by this, the entry of the socket denies each use of it. If `task_socks` has no space, the pod gets the label of the data, or the highest label $\top$ if the label is lost. The kernel then also deletes the label in the direction from the process, so the wire proxy closes the connection at the next data.
+
+## Labels of Secrets and volumes
+
+A mounted Secret or PersistentVolumeClaim gives its label at the first `open` of a file in it. The map `volumes` has a label for each pair of pod and device number.
+
+The kubelet mounts each Secret as a separate `tmpfs`, and a PersistentVolumeClaim usually has its own file system. Each of them thus has its own device number. The program compares only this number, and not a path:
+
+* A path can change by a mount, by a symbolic link, or by a rename.
+* A file descriptor from a different process still has the same device.
+
+`mmap` and `read` need an open file, so the check at `open` includes them. An environment variable from a Secret exists at the start of a process, so its label is part of the initial label of the pod.
+
+A volume that has the same device as the node, for example a directory of the local disk, cannot be found in this way. Its label joins the pod at the registration. The same applies if the pod has a running container before the entries exist, or if the node has no process hooks.
+
+[Secrets and volumes](../guides/secrets-and-volumes.md) has the annotations and the limits.
+
+## Pods that are not registered
+
+The programs find a pod by its cgroup below `kubepods`, also if `pods` has no entry for it. This is a pod that the agent does not know yet. With `agent.unregisteredPods: Block`, these rules apply until the registration:
+
+| Operation | Result |
+| :--- | :--- |
+| Packet on loopback | Passes |
+| Packet of a pod in the host network | Passes. A stopped agent could otherwise stop the CNI or a static API server. |
+| All other packets, in both directions | Dropped, and reported as `UNREGISTERED` |
+| `connect`, `sendmsg` | No error. TCP and DNS clients send the lost packets again. |
+| `socket` with a family that the programs do not see | `EPERM`. Such a socket would stay open after the registration. |
+
+With `Allow`, the packets pass, and the agent reports them.
+
+The agent writes an entry with the flag `PENDING` as soon as the cgroup of the pod exists. The network continues to treat the pod as not registered, but its processes already get labels. A container that starts early and opens a Secret thus has the label when the network opens.
+
+A pod can have a network without the programs in three cases: the DaemonSet does not run yet on a new node, the machine starts again, or the agent cannot run. The label of such a pod does not contain the data of that time, and no later step can find it. The agent thus reports the boot ID of the machine and the start of the enforcement. The controller compares them with the start of each container. [Pods without enforcement](../concepts/policies.md#pods-without-enforcement) describes the condition, and [Taint for new nodes](../installation.md#taint-for-new-nodes) prevents the first case.
+
+When the agent loads the programs for the first time, it registers all pods that have a running container, without a policy set. An installation thus does not stop the pods of a cluster. After a restart of the machine, the runtime still lists the containers of the previous boot. They do not run, so this exception does not apply to them.
+
+## Geneve option
+
+A direct packet between two governed pods has no space for a label. If the CNI uses Geneve, the node can add the label as an option of the outer header. [Architecture](../concepts/architecture.md#direct-path-and-geneve) has the conditions, and [Wire formats](wire-formats.md#geneve-option) has the bytes.
+
+The option is only for packets that are not TCP. The wire proxy carries the labels of TCP, so a full TCP segment does not become larger than the MTU.
+
+```text
+tcx/egress, packet p in a tunnel:
+    if p is TCP, or its inner source is not a governed pod of this node: continue
+    label = present label of the pod
+    if p already has an option of Laminar: label = label join its label
+    if the destination is a governed pod on a node without Geneve and label is not bottom: drop
+    add the option (epoch, label, tag); if there is no space for it: drop
+
+tcx/ingress, packet p in a tunnel:
+    if p is TCP: continue
+    if p has no option:
+        if its inner source is a pod of a node that adds the option, or of this node: drop
+        continue
+    if the tag is not correct, or the key ended: drop and report
+    peers[inner source].label      = join with the label;  seen = now
+    peers[inner destination].label = join with the label;  seen = now
+```
+
+The programs are the first ones at the device, before those of the CNI. They keep the options of the CNI.
+
+The ingress program for the pod runs later and does not see the outer header. It reads the label from `peers`. It accepts a packet from a node with Geneve only if a correct option from the same address arrived in the last second. If the CNI makes its device again, the programs are lost until the agent attaches them to the new device. Without this limit, the ingress program would use an old label for the data of that time.
+
+### Tag, keys, and replay
+
+The tag is SipHash-2-4 ([Aumasson and Bernstein, 2012](https://doi.org/10.1007/978-3-642-34931-7_28)) with a key of 128 bits. It covers the key epoch, the VNI, the label, and the two inner addresses. SipHash is made for short messages, and it needs only operations that an eBPF program has. The tag has 64 bits. A tag of 32 bits is weak against an attacker who can send packets on the underlay.
+
+All nodes share the key. The option thus shows that a node of the cluster made it, but not which one. For TCP, the tunnel gives a stronger proof.
+
+The map `geneve_keys` has two keys, at the index epoch modulo 2. A sender uses the older key until 30 seconds before its end, because the other nodes can get the new key later. A receiver accepts each key that has not ended and whose epoch is equal to that in the option.
+
+The option has no protection against replay. An attacker on the underlay who sends an old packet again also sends its old data, and its label is correct for this data. The label can only rise at the receiver, so a replay cannot lower it. The tag does not cover the payload. An attacker who can change packets on the underlay can thus combine old options with new data. Use the encryption of the CNI if the underlay is not trusted.
+
+### Nodes with different settings
+
+During an update, some nodes have Geneve and others do not. Each node reports whether its programs are active, and the controller adds this property to the address of each pod. A node permits a direct packet with a label only if the node of the receiver reads the option.
+
+If the value `agent.geneve` changes to `false`, the node reports this and stops only the program that adds the option. The program that reads it stays until the machine starts again, because other nodes can send labels until they know the change.
+
+## Survival of the programs
+
+An eBPF program stays in the kernel while something refers to it. The agent pins the maps, the links, and the programs in `/sys/fs/bpf/laminar`. The guards thus continue if the agent stops, if its container restarts, and if the DaemonSet is deleted.
+
+| Event | State in the kernel |
+| :--- | :--- |
+| The agent stops | All programs continue with the last rules. New pods have no network. |
+| The agent starts | It opens the pins, replaces the program of each link in one step, and reads the pods and the policy sets from the maps. |
+| The wire proxy stops | Its heartbeat ends. Rules with `FailOpenWithAlert` change after 3 seconds. Redirected connections fail. |
+| The wire proxy starts | It opens the pins, deletes the old labels of flows, and makes its listeners again. |
+| The machine starts again | The BPF file system is empty. All labels in memory are lost. See [Labels and scopes](../limits.md#labels-and-scopes). |
+| Removal | A job removes the links and the maps from each node. See [Remove Laminar](../operations/upgrade.md#remove-laminar). |
+
+Labels are never reset by a restart or an update of Laminar.
+
+### Change of a memory layout
+
+A new version can have a different layout of a value. The agent then makes a new map and copies the entries. The programs must join labels during the copy, so the old and the new programs run at the same time:
+
+```text
+make the new maps with a temporary name
+load the new programs with the new maps
+copy all entries
+attach the new programs, together with the old ones
+set the mark "retired" in slot 0 of the old label array
+repeat:
+    wait until each program that started before this step ends
+    copy the entries again; join each label into the label in the new map
+until this pass wrote nothing that a program could change at the same time
+remove the old programs
+rename the pins of the new maps, the label array last
+```
+
+Two rules make this safe:
+
+* The agent copies a label with a read and a write, so it can overwrite a join that a new program did in between. The old programs join the same packet into the old map. The next pass thus finds this label and adds it again.
+* The wire proxy reads the mark after each access and a full memory barrier. If the mark is set, the access failed, and the wire proxy opens the pins again. A join that the wire proxy did before the mark is in the old array when the last pass starts.
+
+The maps of the flows are not copied, because the storage of a socket cannot move to a new map. If one of them changed, the open connections through the wire proxy end. [Upgrade](../operations/upgrade.md#change-of-a-memory-layout) describes the effect for the pods.
+
+If the agent stops during the change, the next one finds the temporary names. It completes the change if the label array has its new name, and removes the new maps if not.
+
+A new version can add fields only at the end of a value, and it must not change the size of a key. For each other change, the agent needs a conversion in `pkg/datapath`, or it does not start. No version needs one yet.
+
+On a kernel with full preemption, the copy can [lose one label](../limits.md#upgrade-of-laminar).
+
+## Capabilities
+
+The agent tests each function of the kernel at its start. It does not compare versions, because distributions add functions to old kernels, and because a function can be present but not active.
+
+| Capability | Test |
+| :--- | :--- |
+| Atomic operations that return a value | Loads a program with such an operation. If this fails, the agent cannot run. |
+| LSM programs | Attaches a program to `socket_create`, opens a socket, and reads if the program counted it. The kernel accepts an LSM program also if `bpf` is not in the list of active security modules, but never calls it. |
+| `fmod_ret` programs | The same test, if the LSM test fails. The two types use the same bytecode. |
+| `TaskScope` | One of the two, and the functions of the kernel for `splice` in the type information of the kernel. |
+| `tcx` | Asks for the programs of the loopback device. |
+
+| Tier | Difference |
+| :--- | :--- |
+| LSM programs | None |
+| `fmod_ret` programs | None. This tier needs no boot parameter. |
+| No process hooks | Secrets and volumes join the pod at the registration. `AF_PACKET` sockets are not blocked, and the agent reports this. A violation on an open socket drops the packet, and `sendmsg` returns no error. `TaskScope` becomes `SandboxScope`. |
+| No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. |
+
+Without process hooks, all network guards are still in effect, because the cgroup programs apply them. The controller shows the result in the status of the `FlowNode`. [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node) has the kernel versions.
+
+## Related documents
+
+* [Kernel datapath](datapath.md)
+* [Wire proxy](wire-proxy.md)
+* [Wire formats](wire-formats.md)
+* [Threat model](threat-model.md)
+* [Architecture](../concepts/architecture.md)
+* [Limits](../limits.md)
