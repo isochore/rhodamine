@@ -203,6 +203,10 @@ The repository has test environments for these networks:
 | :--- | :--- |
 | The default CNI of kind | `hack/kind.sh up` |
 | Cilium 1.20.6 with Geneve | `hack/kind.sh up cilium` |
+| Antrea 2.8.0 with Geneve | `hack/kind.sh up antrea` |
+| OVN-Kubernetes 1.4 with Geneve | `hack/kind.sh up ovn-kubernetes` |
+| Calico 3.33.1 with VXLAN | `hack/kind.sh up calico` |
+| Flannel 0.29.0 with VXLAN | `hack/kind.sh up flannel` |
 | GKE with Dataplane V2, with nodes for amd64 and arm64 | `test/gke/cluster.sh up` |
 
 Do not write a policy that selects the pods of the CNI. [Namespaces without governed pods](operations/security.md#namespaces-without-governed-pods) has the reason.
@@ -221,14 +225,17 @@ Without Geneve, a pod with a label cannot send UDP to a governed pod. TCP needs 
 
 * Each node has Linux 6.6 or later. The column `TCX` of `laminarctl check` is then `true`.
 * The CNI uses Geneve tunnels, with one device for all peers.
-* The MTU of the pods is 32 bytes lower than the CNI sets it for Geneve. [Traffic between governed pods](limits.md#traffic-between-governed-pods) describes the effect of a larger value.
+* The packets have 32 bytes of free space for the label option. The MTU of the pods, the headers of the tunnel, and these 32 bytes together must not be larger than the MTU of the network between the nodes. [Traffic between governed pods](limits.md#traffic-between-governed-pods) describes the effect of a larger value.
 
-With Cilium and a network that has the MTU 1500, these are the values of the Cilium chart:
+The headers of the tunnel have 50 bytes if the nodes use IPv4, and 70 bytes if they use IPv6. OVN-Kubernetes adds 8 bytes. These are the settings for a network between the nodes that uses IPv4 and has the MTU 1500:
 
-```yaml
-tunnelProtocol: geneve
-MTU: 1468
-```
+| CNI | Highest MTU of the pods | Setting |
+| :--- | ---: | :--- |
+| Cilium | 1418 | `tunnelProtocol: geneve` and `MTU: 1468` in the Helm values. Cilium subtracts the headers of the tunnel. |
+| Antrea | 1418 | `defaultMTU: 1418` in `antrea-agent.conf`. Without this setting, Antrea uses 1450. |
+| OVN-Kubernetes | 1410 | `mtu` in the Helm values. Its default is 1400, so no change is necessary. |
+
+A pod gets the MTU at its start. After you change the setting, start the pods again.
 
 Then set this value of Laminar:
 
