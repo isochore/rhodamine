@@ -741,6 +741,15 @@ func (a *Agent) apply(p *pod, entry datapath.Pod, steer steering) error {
 			return err
 		}
 	}
+	// The kernel finds the labels of direct packets with the address of the pod, so a new
+	// pod gets no network without it. A pod that has a network must get its guards.
+	var addressErr error
+	if entry.Policy != 0 && !p.sandbox.hostNetwork && !p.stopped {
+		addressErr = a.setAddresses(p)
+	}
+	if addressErr != nil && !p.registered {
+		return addressErr
+	}
 	if err := a.datapath.SetPod(p.cgroup.id, entry); err != nil {
 		return err
 	}
@@ -750,9 +759,10 @@ func (a *Agent) apply(p *pod, entry datapath.Pod, steer steering) error {
 		}
 	}
 	p.registered, p.entry = true, entry
-	if entry.Policy == 0 || p.sandbox.hostNetwork || p.stopped {
-		return nil
-	}
+	return addressErr
+}
+
+func (a *Agent) setAddresses(p *pod) error {
 	for _, ip := range p.sandbox.ips {
 		addr, err := netip.ParseAddr(ip)
 		if err != nil {

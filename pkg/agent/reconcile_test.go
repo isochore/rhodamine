@@ -506,6 +506,27 @@ func TestGovernedPodDoesNotWaitWithAllow(t *testing.T) {
 	}
 }
 
+// Without the address of a pod, the kernel can lose the label of a packet.
+func TestPodWithoutAddress(t *testing.T) {
+	n := newNode(t)
+	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), podConfig("a", "set/1", secret), podConfig("b", "", lattice.Bottom))
+	n.attach()
+	p, open := n.pod("a", "10.0.0.2", "not an address"), n.pod("b", "not an address")
+	n.step(0)
+	n.confirm(p)
+	n.step(0)
+	n.registered("without its second address", p, false)
+
+	n.registered("without a policy", open, true)
+	n.set(podConfig("b", "set/1", secret))
+	n.step(0)
+	n.confirm(open)
+	n.step(0)
+	if e := n.registered("with its first policy", open, true); e.Policy != n.policy("set/1") {
+		t.Errorf("the entry of a pod with a network is %+v, want the policy set", e)
+	}
+}
+
 // The addresses of a pod in the host network belong to the node.
 func TestHostNetworkPod(t *testing.T) {
 	n := newNode(t)
