@@ -152,16 +152,18 @@ func TestReplacedEntry(t *testing.T) {
 	}
 	remote := netip.MustParseAddr("10.101.7.9")
 
-	t.Run("pod", func(t *testing.T) {
-		n := newNode(t)
-		p := n.pod(t, "ungoverned", "burstable")
-		n.register(t, p, Pod{Slot: 100})
-		m, value := n.core.Maps[coreMapPods], corePod{Slot: 100}
-		other := neighbor(t, m, p.id, value, func(n uint32) uint64 { return uint64(n) })
-		data := packet(p.v4, remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
-		race(t, n.runner(t, p, coreProgEgress), data, replace(m, value, other, p.id))
-		mustNotHave(t, n, func(e Event) bool { return e.Kind == EventUnregistered })
-	})
+	for name, class := range map[string]string{"pod": "burstable", "guaranteed pod": ""} {
+		t.Run(name, func(t *testing.T) {
+			n := newNode(t)
+			p := n.pod(t, "ungoverned", class)
+			n.register(t, p, Pod{Slot: 100})
+			m, value := n.core.Maps[coreMapPods], corePod{Slot: 100}
+			other := neighbor(t, m, p.id, value, func(n uint32) uint64 { return uint64(n) })
+			data := packet(p.v4, remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
+			race(t, n.runner(t, p, coreProgEgress), data, replace(m, value, other, p.id))
+			mustNotHave(t, n, func(e Event) bool { return e.Kind == EventUnregistered })
+		})
+	}
 
 	t.Run("FQDN rule", func(t *testing.T) {
 		n := newNode(t)
