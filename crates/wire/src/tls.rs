@@ -8,6 +8,7 @@ use aws_lc_rs::hmac;
 use lattice::proto::{FlowEnvelope, Usage};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ResolvesClientCert, Resumption};
+use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
 use rustls::crypto::{
     CryptoProvider, WebPkiSupportedAlgorithms, verify_tls13_signature_with_raw_key,
 };
@@ -114,7 +115,12 @@ impl Tls {
         });
         let own = Arc::new(OwnKey(keys));
 
-        let mut server = ServerConfig::builder_with_provider(provider.clone())
+        // With more groups, a client also makes a key for a group that no tunnel uses.
+        let tunnel = Arc::new(CryptoProvider {
+            kx_groups: vec![X25519MLKEM768],
+            ..(*provider).clone()
+        });
+        let mut server = ServerConfig::builder_with_provider(tunnel.clone())
             .with_protocol_versions(&[&TLS13])
             .map_err(io::Error::other)?
             .with_client_cert_verifier(ring.clone())
@@ -124,7 +130,7 @@ impl Tls {
         server.session_storage = Arc::new(NoServerSessionStorage {});
         server.send_tls13_tickets = 0;
 
-        let mut client = ClientConfig::builder_with_provider(provider.clone())
+        let mut client = ClientConfig::builder_with_provider(tunnel)
             .with_protocol_versions(&[&TLS13])
             .map_err(io::Error::other)?
             .dangerous()
@@ -415,6 +421,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use lattice::proto::{ConfigDelta, PublicKey, Resource, resource::Kind};
+    use rustls::NamedGroup;
 
     use super::*;
     use crate::node::Node;
@@ -506,5 +513,18 @@ mod tests {
         let tls = &Node::for_test(0).tls;
         assert_eq!(tls.acceptor.config().max_early_data_size, 0);
         assert!(!tls.connector.config().enable_early_data);
+    }
+
+    // A recorded tunnel must stay secret when a quantum computer can break X25519.
+    #[test]
+    fn tunnel_has_only_the_hybrid_key_exchange() {
+        let tls = &Node::for_test(0).tls;
+        for provider in [
+            tls.acceptor.config().crypto_provider(),
+            tls.connector.config().crypto_provider(),
+        ] {
+            let groups = provider.kx_groups.iter().map(|group| group.name());
+            assert_eq!(Vec::from_iter(groups), [NamedGroup::X25519MLKEM768]);
+        }
     }
 }
