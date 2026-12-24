@@ -42,6 +42,7 @@ Start with [Getting started](getting-started.md) if you want to see Laminar stop
 | [Helm values](reference/helm-values.md) | Values of the chart |
 | [Metrics](reference/metrics.md) | Metrics of each component |
 | [Events](reference/events.md) | Types and fields of the events |
+| [Performance](performance.md) | Measured latency, throughput, CPU, and memory |
 | [RFC](../RFC.md) | Design, threat model, memory layouts, and wire formats |
 
 ## Contribute
