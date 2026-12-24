@@ -5,7 +5,7 @@ vmType: vz
 nestedVirtualization: true
 cpus: 8
 memory: 12GiB
-disk: 50GiB
+disk: 100GiB
 mounts:
   - location: "{{.Param.repo}}"
     writable: true
@@ -19,14 +19,15 @@ provision:
     script: |
       #!/bin/bash
       set -euxo pipefail
+      # Lima sets the clock from the Mac. A second time source makes the clock go back every 10 s.
+      systemctl disable --now systemd-timesyncd
       command -v docker >/dev/null && exit 0
       export DEBIAN_FRONTEND=noninteractive
       apt-get update
       apt-get install -y --no-install-recommends \
-        docker.io docker-buildx make git jq curl unzip ca-certificates \
-        clang llvm lld libbpf-dev linux-tools-common linux-tools-generic \
-        linux-headers-generic qemu-system-arm qemu-system-x86 qemu-utils zstd \
-        build-essential pkg-config golang-go rustup python3-venv iperf3
+        docker.io docker-buildx make git jq curl ca-certificates \
+        clang llvm libbpf-dev linux-tools-common linux-tools-generic \
+        qemu-system-arm qemu-system-x86 build-essential pkg-config golang-go rustup
       # The SSH session of Lima starts before this script and does not get a new group.
       mkdir -p /etc/systemd/system/docker.socket.d
       printf '[Socket]\nSocketUser=%s\n' "{{.User}}" > /etc/systemd/system/docker.socket.d/user.conf

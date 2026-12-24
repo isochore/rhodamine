@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -32,6 +31,8 @@ import (
 )
 
 const shutdownTimeout = 10 * time.Second
+
+var version = "devel" // set by the linker
 
 type options struct {
 	listen, bundleListen, metricsListen          string
@@ -104,10 +105,6 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		if server.Policies, err = enforcer.NewPolicyDir(ctx, o.policyDir); err != nil {
 			return err
 		}
-	}
-	version := "devel"
-	if info, ok := debug.ReadBuildInfo(); ok {
-		version = info.Main.Version
 	}
 	controller := enforcer.ControllerClient(o.controller, version, store, metrics, log)
 

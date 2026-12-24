@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+# With this name, the shell also stops when the first command of a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: Checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yaml
+
+  # The build scripts of the filter do not run in the job that has the tokens.
+  filter:
+    name: Build the Envoy filter
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-wasip1
+      - run: cargo build --locked --release --package envoy-filter --target wasm32-wasip1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: filter
+          path: target/wasm32-wasip1/release/envoy_filter.wasm
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: filter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # the draft of the release
+      packages: write # the images and the chart
+      id-token: write # the signatures
+    env:
+      REGISTRY: ghcr.io/isoyuki/laminar
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version in the files
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          hack/versions.sh
+          grep -xF "version = \"$version\"" Cargo.toml
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: filter
+      - name: Build laminarctl
+        run: |
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION" -o "laminarctl-${platform/\//-}" ./cmd/laminarctl
+          done
+          sha256sum laminarctl-* envoy_filter.wasm > checksums.txt
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+      - name: Push the images
+        run: |
+          docker buildx bake --push --sbom=true --provenance=mode=max \
+            --set '*.platform=linux/amd64,linux/arm64' --metadata-file images.json
+          jq -r --arg registry "$REGISTRY" \
+            'to_entries[] | select(.value | objects | has("containerimage.digest")) | "\($registry)/\(.key)@\(.value["containerimage.digest"])"' \
+            images.json | tee digests
+      - name: Push the chart
+        run: |
+          helm package deploy/helm/laminar
+          helm push "laminar-$VERSION.tgz" "oci://$REGISTRY/charts" 2>&1 | tee chart
+          sed -n "s|^Digest: |$REGISTRY/charts/laminar@|p" chart >> digests
+      - name: Sign
+        run: |
+          [ "$(wc -l < digests)" -eq 5 ]
+          xargs -n 1 cosign sign --yes < digests
+          for file in laminarctl-* envoy_filter.wasm checksums.txt; do
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+          done
+      - name: Make a draft of the release
+        run: |
+          case $VERSION in *-*) set -- --prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" "$@" --verify-tag --draft --generate-notes \
+            laminarctl-* envoy_filter.wasm* checksums.txt*

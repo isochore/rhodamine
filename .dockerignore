@@ -1,0 +1,16 @@
+*
+!LICENSE
+!bpf/LICENSES
+!go.mod
+!go.sum
+!Cargo.toml
+!Cargo.lock
+!api
+!cmd
+!pkg
+!crates
+!sdk
+!test/e2e
+**/target
+**/*_test.go
+**/testdata
