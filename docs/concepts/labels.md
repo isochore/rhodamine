@@ -16,6 +16,8 @@ Only secrecy, compartments, and integrity have an effect on enforcement.
 
 A subject that received no data has the lowest label: secrecy 0, no compartments, and integrity 255.
 
+This document is for the author of a policy. [Information flow control](information-flow-control.md) explains the problem that labels solve, and [Lattice](lattice.md) has the formal model.
+
 ## Secrecy
 
 Laminar compares only the numbers. These values are a convention:
@@ -92,7 +94,7 @@ For example, an agent reads a claim from a database and then reads a web page:
 | Read the claim | secrecy 192, `CustomerPII`, integrity 128 | secrecy 192, `CustomerPII`, integrity 128 |
 | Read the web page | secrecy 0, no compartments, integrity 0 | secrecy 192, `CustomerPII`, integrity 0 |
 
-The order of the two steps does not change the result. If the agent reads the same data again, its label does not change.
+The order of the two steps does not change the result. If the agent reads the same data again, its label does not change. [Lattice](lattice.md#join) has the proof.
 
 ## Guard
 
@@ -196,7 +198,7 @@ Lineage helps an operator find the cause of a label. Each source sets two of the
 | An annotated Secret | `secret/<namespace>/<name>` |
 | An annotated PersistentVolumeClaim | `persistentvolumeclaim/<namespace>/<name>` |
 
-If a bit of a source is not in the lineage, the source did not cause the label. If both bits are in the lineage, the source is possible but not certain, because different sources can share bits.
+If a bit of a source is not in the lineage, the source did not cause the label. If both bits are in the lineage, the source is possible but not certain, because different sources can share bits. [Label algorithms](label-algorithms.md#lineage) has the probability.
 
 ## Flags
 
@@ -220,6 +222,9 @@ The output has one line for each governed pod. A label has the form `S=192 C={Cu
 
 ## Related documents
 
+* [Information flow control](information-flow-control.md)
+* [Lattice](lattice.md)
+* [Label algorithms](label-algorithms.md)
 * [Policies](policies.md)
 * [Limits](../limits.md)
 * [Architecture](architecture.md)

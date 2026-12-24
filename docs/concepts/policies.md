@@ -212,6 +212,12 @@ laminarctl flows --namespace claims-prod --follow
 
 An event with the type `AUDIT` is a flow that `Enforce` would stop. After the change to `Enforce`, the pods that run keep the labels that they have.
 
+Add Laminar to a cluster with applications in this sequence:
+
+1. Use `Audit`. Give a label to the stores with sensitive data, and examine the events.
+2. Use `Enforce` for the traffic to external addresses, and for the internal APIs that can delete or change data.
+3. Add policies for the traffic between services and for the message brokers.
+
 ## Failure mode
 
 `failureMode` selects the behavior of a guard while the wire proxy of the node does not operate.

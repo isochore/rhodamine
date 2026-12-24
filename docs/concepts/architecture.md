@@ -2,7 +2,7 @@
 
 Laminar has a control plane in one namespace and two programs on each node. The control plane compiles policies. The node programs give a [label](labels.md) to the data that each pod receives, and stop the flows that a guard does not accept.
 
-This document describes the components, the start of a pod, the path of a packet and of an HTTP request, and the behavior when a component stops. The [RFC](../../RFC.md) has the reasons for the design, the memory layouts, and the wire formats.
+This document describes the components, the start of a pod, the path of a packet and of an HTTP request, and the behavior when a component stops. [Design decisions](../internals/design-decisions.md) has the reasons for the design. [Kernel datapath](../internals/datapath.md), [Wire proxy](../internals/wire-proxy.md), and [Control plane](../internals/control-plane.md) describe each part in detail, and [Wire formats](../internals/wire-formats.md) has the layouts.
 
 ## Components
 
@@ -293,4 +293,5 @@ All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF. T
 * [Security](../operations/security.md)
 * [Limits](../limits.md)
 * [Observability](../operations/observability.md)
-* [RFC](../../RFC.md)
+* [Threat model](../internals/threat-model.md)
+* [Design decisions](../internals/design-decisions.md)
