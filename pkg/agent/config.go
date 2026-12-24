@@ -137,20 +137,35 @@ func movedBits(old, current map[string]uint32) map[uint32]uint32 {
 }
 
 // saveConfig writes the configuration to a file that only root can read,
-// because it contains the interception and Geneve keys.
-func saveConfig(dir string, resources []*pb.Resource) error {
-	b, err := proto.Marshal(&pb.ConfigDelta{Upserts: resources, Synced: true})
-	if err != nil {
-		return fmt.Errorf("saving the configuration: %w", err)
+// because it contains the interception and Geneve keys. The result has the encoding of
+// each resource, for the next call. Almost all resources of a large cluster stay the same.
+func saveConfig(dir string, resources []*pb.Resource, last map[*pb.Resource][]byte) (map[*pb.Resource][]byte, error) {
+	encoded := make(map[*pb.Resource][]byte, len(resources))
+	size := 0
+	for _, r := range resources {
+		b, ok := last[r]
+		if !ok {
+			var err error
+			if b, err = proto.Marshal(&pb.ConfigDelta{Upserts: []*pb.Resource{r}}); err != nil {
+				return nil, fmt.Errorf("saving the configuration: %w", err)
+			}
+		}
+		encoded[r] = b
+		size += len(b)
+	}
+	// Protobuf joins the lists of messages that follow each other.
+	all := make([]byte, 0, size)
+	for _, r := range resources {
+		all = append(all, encoded[r]...)
 	}
 	path := filepath.Join(dir, configFile)
-	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
-		return fmt.Errorf("saving the configuration: %w", err)
+	if err := os.WriteFile(path+".tmp", all, 0o600); err != nil {
+		return nil, fmt.Errorf("saving the configuration: %w", err)
 	}
 	if err := os.Rename(path+".tmp", path); err != nil {
-		return fmt.Errorf("saving the configuration: %w", err)
+		return nil, fmt.Errorf("saving the configuration: %w", err)
 	}
-	return nil
+	return encoded, nil
 }
 
 // loadConfig reads the saved configuration. It returns nil if there is none.

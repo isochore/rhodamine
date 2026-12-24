@@ -51,6 +51,7 @@ type registry struct {
 	nextPolicy   uint32
 	view         map[string]*pb.Resource // for the wire proxy; nil before the first configuration
 	dirty        bool                    // the saved configuration is old
+	encoded      map[*pb.Resource][]byte // of the saved configuration
 }
 
 type policy struct {

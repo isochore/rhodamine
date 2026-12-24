@@ -207,5 +207,10 @@ func (a *Agent) save() error {
 		}
 		resources = append(resources, &pb.Resource{Name: localPrefix + p.uid, Kind: &pb.Resource_Pod{Pod: local}})
 	}
-	return saveConfig(a.opts.StateDir, resources)
+	encoded, err := saveConfig(a.opts.StateDir, resources, r.encoded)
+	if err != nil {
+		return err
+	}
+	r.encoded = encoded
+	return nil
 }

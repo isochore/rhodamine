@@ -205,9 +205,17 @@ func TestSaveConfig(t *testing.T) {
 	if got, err := loadConfig(dir); got != nil || err != nil {
 		t.Fatalf("loadConfig() = %v, %v, want nothing", got, err)
 	}
-	want := []*pb.Resource{{Name: "peer/1", Kind: &pb.Resource_Peer{Peer: &pb.Peer{Ip: "10.0.0.1"}}}}
-	if err := saveConfig(dir, want); err != nil {
+	peer := func(ip string) *pb.Resource {
+		return &pb.Resource{Name: "peer/" + ip, Kind: &pb.Resource_Peer{Peer: &pb.Peer{Ip: ip}}}
+	}
+	kept := peer("10.0.0.1")
+	encoded, err := saveConfig(dir, []*pb.Resource{kept, peer("10.0.0.2")}, nil)
+	if err != nil {
 		t.Fatal(err)
+	}
+	want := []*pb.Resource{peer("10.0.0.3"), kept}
+	if encoded, err = saveConfig(dir, want, encoded); err != nil || len(encoded) != len(want) {
+		t.Fatalf("saveConfig() = %d encodings, %v, want %d", len(encoded), err, len(want))
 	}
 	info, err := os.Stat(filepath.Join(dir, configFile))
 	if err != nil || info.Mode().Perm() != 0o600 {
