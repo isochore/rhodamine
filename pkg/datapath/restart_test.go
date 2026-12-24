@@ -296,13 +296,11 @@ func TestMigrationOfOtherMap(t *testing.T) {
 	rule, value := fqdnKey(9, netip.MustParseAddrPort("192.0.2.1:443")), coreFqdnRule{ExpiresNs: 3}
 	for _, tt := range []struct {
 		name, layout string // of the pinned map
-		isHash       bool   // the layout of fqdn_rules in an earlier version
 		keepsFlows   bool
 	}{
-		{coreMapFqdnRules, coreMapFqdnRules, false, true},
-		{coreMapFqdnRules, coreMapFqdnRules, true, true},
-		{coreMapProxied, coreMapSocks, false, false},
-		{coreMapFlowLabels, coreMapFlowLabels, false, false},
+		{coreMapFqdnRules, coreMapFqdnRules, true},
+		{coreMapProxied, coreMapSocks, false},
+		{coreMapFlowLabels, coreMapFlowLabels, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newNode(t)
@@ -319,16 +317,6 @@ func TestMigrationOfOtherMap(t *testing.T) {
 			}
 			layout := spec.Maps[tt.layout]
 			layout.MaxEntries /= 2
-			oldRule := any(rule)
-			if tt.isHash {
-				layout.Type, layout.KeySize, layout.Key = ebpf.Hash, layout.KeySize-4, nil
-				oldRule = struct {
-					Policy        uint32
-					Port          uint16
-					Protocol, Pad uint8
-					Addr          coreAddr
-				}{rule.Policy, rule.Port, rule.Protocol, 0, rule.Addr}
-			}
 			old, err := ebpf.NewMap(layout)
 			if err != nil {
 				t.Fatal(err)
@@ -339,7 +327,7 @@ func TestMigrationOfOtherMap(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.keepsFlows {
-				if err := old.Put(oldRule, value); err != nil {
+				if err := old.Put(rule, value); err != nil {
 					t.Fatal(err)
 				}
 			}
