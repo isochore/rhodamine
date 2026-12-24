@@ -35,6 +35,10 @@ up() {
       --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
   exists gcloud artifacts repositories describe "$NAME" --location="$REGION" ||
     gcloud artifacts repositories create "$NAME" --location="$REGION" --repository-format=docker
+  # The nodes use the default service account, which can have no role in the project.
+  gcloud artifacts repositories add-iam-policy-binding "$NAME" --location="$REGION" \
+    --member="serviceAccount:$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')-compute@developer.gserviceaccount.com" \
+    --role=roles/artifactregistry.reader >/dev/null
 
   exists gcloud compute instances describe "$NAME-bastion" --zone="$ZONE" ||
     gcloud compute instances create "$NAME-bastion" --zone="$ZONE" --machine-type=e2-micro \
