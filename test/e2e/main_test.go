@@ -149,7 +149,7 @@ func install(ctx context.Context) error {
 		return err
 	}
 	dictionary := &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DictionaryName}}
-	_, err = controllerutil.CreateOrUpdate(ctx, kube, dictionary, func() error { return section9(dictionary) })
+	_, err = controllerutil.CreateOrUpdate(ctx, kube, dictionary, func() error { return example(dictionary) })
 	return err
 }
 
@@ -178,25 +178,23 @@ func traffic(ctx context.Context) (stop func() error) {
 	}
 }
 
-// section9 reads an object from section 9 of the RFC.
-func section9(o client.Object) error {
-	rfc, err := os.ReadFile("../../RFC.md")
+// example reads an object of the example in docs/concepts/information-flow-control.md.
+func example(o client.Object) error {
+	const path = "../../docs/concepts/claims-triage-agent.yaml"
+	text, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	_, text, _ := strings.Cut(string(rfc), "\n## 9. ")
-	_, text, _ = strings.Cut(text, "```yaml\n")
-	text, _, _ = strings.Cut(text, "```")
 	gvk, err := apiutil.GVKForObject(o, kube.Scheme())
 	if err != nil {
 		return err
 	}
-	for doc := range strings.SplitSeq(text, "\n---\n") {
+	for doc := range strings.SplitSeq(string(text), "\n---\n") {
 		if strings.Contains(doc, "\nkind: "+gvk.Kind+"\n") {
 			return yaml.UnmarshalStrict([]byte(doc), o)
 		}
 	}
-	return fmt.Errorf("section 9 of the RFC has no %s", gvk.Kind)
+	return fmt.Errorf("%s has no %s", path, gvk.Kind)
 }
 
 // uninstall also tests the removal: the chart must remove the programs from each node.

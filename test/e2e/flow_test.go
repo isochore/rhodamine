@@ -30,7 +30,7 @@ const (
 
 var customerData = map[string]string{v1alpha1.AnnotationSecrecy: fmt.Sprint(customerSecrecy), v1alpha1.AnnotationCompartments: customerPII}
 
-// TestExample is the attack in section 10 of the RFC, with the objects of section 9.
+// TestExample is the attack in docs/concepts/information-flow-control.md.
 func TestExample(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t, "claims-prod", "baseline")
@@ -47,7 +47,7 @@ func TestExample(t *testing.T) {
 	_, digest, _ := strings.Cut(peer.Status.ContainerStatuses[0].ImageID, "sha256:")
 
 	binding := &v1alpha1.DeclassifierBinding{}
-	if err := section9(binding); err != nil {
+	if err := example(binding); err != nil {
 		t.Fatal(err)
 	}
 	account := binding.Spec.WorkloadSelector.ServiceAccountName
@@ -73,7 +73,7 @@ sinkGuards:
 	}
 	mustPod(t, ns, "settlement-validator", onNode(nodes[1]), func(p *corev1.Pod) { p.Spec.ServiceAccountName = account })
 	protection := &v1alpha1.FlowLatticePolicy{}
-	if err := section9(protection); err != nil {
+	if err := example(protection); err != nil {
 		t.Fatal(err)
 	}
 	if err := kube.Create(t.Context(), protection); err != nil {

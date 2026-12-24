@@ -1,0 +1,89 @@
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: CompartmentDictionary
+metadata:
+  name: default                       # the only accepted name
+spec:
+  epoch: 1
+  compartments:
+    - name: CustomerPII
+      bitIndex: 0
+      description: Regulated customer data
+    - name: PaymentCard
+      bitIndex: 1
+    - name: ProductionSecrets
+      bitIndex: 2
+  declassifierGrants:
+    - namespace: claims-prod
+      maxIntegrityUpgradeTo: 128
+      minSecrecyFloor: 64
+      removableCompartments: []
+---
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: DeclassifierBinding
+metadata:
+  name: settlement-webhook-validator
+  namespace: claims-prod
+spec:
+  workloadSelector:
+    serviceAccountName: strict-webhook-schema-verifier
+    requiredImageDigests:
+      - sha256:8e2a9c4d1f3b5a7c9e0d2f4a6b8c0e1d3f5a7b9c1d3e5f7a9b0c2d4e6f8a0b1c
+  endpoint:                           # omit for the asynchronous procedure
+    serviceName: settlement-validator
+    port: 8080
+  permittedTransforms:
+    maxIntegrityUpgradeTo: 128
+    minSecrecyFloor: 64
+    removableCompartments: []
+---
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: claims-agent-protection
+  namespace: claims-prod
+spec:
+  enforcementMode: Enforce            # Audit | Enforce
+  granularityMode: SandboxScope       # SandboxScope | TaskScope | ContextLeaseScope
+  workloadSelector:
+    matchLabels:
+      app.kubernetes.io/component: claims-triage-agent
+  defaultExternalLabel:               # peers outside the cluster
+    secrecyTier: 0
+    integrityTier: 0
+  sources:
+    - name: untrusted-external-inputs
+      match:
+        dnsPatterns: ["*.external-mail-ingest.io", "api.github.com"]
+        mcpServers: ["mcp://web-browser-scraper.tools.svc"]
+      applyLabel:
+        secrecyTier: 0
+        integrityTier: 0
+    - name: customer-claims-db
+      match:
+        kubernetesService: {name: claims-postgres, namespace: data-prod}
+      applyLabel:
+        secrecyTier: 192
+        integrityTier: 128
+        compartments: [CustomerPII]
+  sinkGuards:
+    - name: sever-pii-internet-egress
+      target:
+        cidrBlocks: ["0.0.0.0/0", "::/0"]
+        excludeCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+      bounds:
+        maxSecrecyTier: 64
+        allowedCompartments: []
+        minIntegrityTier: 0
+      onViolation: {action: Deny}
+    - name: guard-payment-settlement-mutations
+      target:
+        kubernetesService: {name: settlement-ledger-api, namespace: finance-prod}
+        httpMethods: [POST, PUT, PATCH, DELETE]
+      bounds:
+        maxSecrecyTier: 192
+        allowedCompartments: [CustomerPII, PaymentCard]
+        minIntegrityTier: 128
+      onViolation:
+        action: RedirectToDeclassifier
+        declassifierBindingRef: settlement-webhook-validator
+      failureMode: FailClosed         # FailClosed | FailOpenWithAlert
