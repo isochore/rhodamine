@@ -151,6 +151,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # The job with Cilium needs 16 GiB of disk space, and the runner has only that much.
+      - run: sudo rm -rf "$ANDROID_HOME"
       - run: make kind-up kind-load e2e CNI=${{ matrix.cni }}
         env:
           NODE_IMAGE: ${{ matrix.node_image }}
