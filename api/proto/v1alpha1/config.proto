@@ -249,7 +249,8 @@ message Peer {
   bool geneve = 4;
 }
 
-// Service is a Service with at least one governed endpoint.
+// Service is a Service with at least one governed endpoint. If it is above a limit, it has
+// only cluster_ips.
 message Service {
   // Each pair of an address and a port belongs to only one Service.
   repeated string cluster_ips = 1;

@@ -32,7 +32,7 @@ type frontend struct {
 func (s *pass) addServices() {
 	permitted := s.externalIPs()
 	owned := map[frontend]struct{}{}
-	pairs, external := map[string]int{}, map[string]int{} // by namespace
+	pairs, external, blocked := map[string]int{}, map[string]int{}, map[string]int{} // by namespace
 	rejected := 0
 	for _, svc := range s.in.services {
 		endpointSlices := s.in.slices[client.ObjectKeyFromObject(svc)]
@@ -44,14 +44,23 @@ func (s *pass) addServices() {
 		if !governed && len(ips) == 0 {
 			continue
 		}
+		clusterIPs := policy.ClusterIPs(svc)
+		resource := "service/" + svc.Namespace + "/" + svc.Name
 		reject := func(reason string) {
-			if governed {
-				rejected++
-				name := "service/" + svc.Namespace + "/" + svc.Name
-				s.faults[name] = "governed pods cannot send labels to " + name + ": " + reason
+			if !governed {
+				return
+			}
+			rejected++
+			s.faults[resource] = "governed pods cannot send labels to " + resource + ": " + reason
+			// The kernel needs the cluster addresses to stop a packet that would lose its label.
+			if blocked[svc.Namespace]++; blocked[svc.Namespace] <= policy.MaxExternalIPs {
+				out := &pb.Service{}
+				for _, addr := range clusterIPs {
+					out.ClusterIps = append(out.ClusterIps, addr.String())
+				}
+				s.global[resource] = &pb.Resource{Name: resource, Kind: &pb.Resource_Service{Service: out}}
 			}
 		}
-		clusterIPs := policy.ClusterIPs(svc)
 		n := (len(clusterIPs) + len(ips)) * len(svc.Spec.Ports)
 		if pairs[svc.Namespace]+n > policy.MaxServicePorts || external[svc.Namespace]+len(ips) > policy.MaxExternalIPs {
 			reject(fmt.Sprintf("the Services of the namespace have more than %d pairs of an address and a port, or more than %d external addresses", policy.MaxServicePorts, policy.MaxExternalIPs))
@@ -84,7 +93,6 @@ func (s *pass) addServices() {
 			reject(fmt.Sprintf("it has endpoints and ports with more than %d MiB", policy.MaxSize>>20))
 			continue
 		}
-		resource := "service/" + svc.Namespace + "/" + svc.Name
 		s.global[resource] = &pb.Resource{Name: resource, Kind: &pb.Resource_Service{Service: out}}
 	}
 	rejectedServices.Set(float64(rejected))

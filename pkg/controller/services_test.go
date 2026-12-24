@@ -154,13 +154,14 @@ func TestServiceLimits(t *testing.T) {
 			s.Spec.ExternalIPs, s.Spec.Ports = externalIPs(external), portRange(ports)
 		}
 	}
+	clusterIP := func(i int) string { return fmt.Sprintf("10.1.0.%d", i+1) }
 	tests := []struct {
 		name string
 		// from the oldest to the newest
 		services []func(*corev1.Service)
 		want     []string
 	}{
-		{"all_pairs", []func(*corev1.Service){ports(1024, 64)}, []string{"service/a/z0"}},
+		{"all_pairs", []func(*corev1.Service){ports(1023, 64)}, []string{"service/a/z0"}},
 		{"too_many_pairs", []func(*corev1.Service){ports(1, 1), ports(1024, 64), ports(1, 65)}, []string{"service/a/z0", "service/a/x2"}},
 		{"pairs_together", []func(*corev1.Service){ports(1000, 40), ports(1000, 40), ports(1, 1)}, []string{"service/a/z0", "service/a/x2"}},
 		{"all_addresses", []func(*corev1.Service){ports(4096, 1)}, []string{"service/a/z0"}},
@@ -174,6 +175,7 @@ func TestServiceLimits(t *testing.T) {
 			m.put(t, egressPolicy("ns", "p", "app", nil), testPod("pod", "1", nil))
 			for i, change := range slices.Backward(tt.services) { // not in the order of the age
 				s, slice := governedService("a", fmt.Sprintf("%c%d", 'z'-i, i), int64(10-i), pod, change)
+				s.Spec.ClusterIP = clusterIP(i)
 				for j := range s.Spec.ExternalIPs { // no address of a different Service
 					s.Spec.ExternalIPs[j] = fmt.Sprintf("192.%d.%d.%d", i, j>>8, j&255)
 				}
@@ -183,10 +185,23 @@ func TestServiceLimits(t *testing.T) {
 			s.Spec.ExternalIPs[0] = "203.0.113.1"
 			m.put(t, s, slice)
 			b := newBuilder(m)
-			want := append(slices.Clone(tt.want), "service/b/other")
-			slices.Sort(want)
-			if got := names(build(t, b).global.all(), "service/"); !slices.Equal(got, want) {
-				t.Errorf("services = %v, want %v", got, want)
+			resources := build(t, b).global.resources
+			if resources["service/b/other"] == nil {
+				t.Error("the Service of the other namespace is absent")
+			}
+			var got []string
+			for i := range tt.services {
+				name := fmt.Sprintf("service/a/%c%d", 'z'-i, i)
+				s := resources[name].GetService()
+				if len(s.GetClusterIps()) > 1 {
+					got = append(got, name)
+				} else if want := (&pb.Service{ClusterIps: []string{clusterIP(i)}}); !proto.Equal(s, want) {
+					// The kernel needs this address to stop a packet that would lose its label.
+					t.Errorf("%s = %v, want %v", name, s, want)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("complete services = %v, want %v", got, tt.want)
 			}
 			if got, want := len(b.faults), len(tt.services)-len(tt.want); got != want {
 				t.Errorf("faults = %v, want %d", b.faults, want)
@@ -199,6 +214,23 @@ func TestServiceLimits(t *testing.T) {
 				return nil
 			})
 		})
+	}
+}
+
+// The addresses of rejected Services must not use the space of the other namespaces.
+func TestRejectedServicesLimit(t *testing.T) {
+	const pod = "10.0.0.1"
+	m := newMemoryCache(t)
+	m.put(t, egressPolicy("ns", "p", "app", nil), testPod("pod", "1", nil))
+	for i := range policy.MaxExternalIPs + 2 {
+		s, slice := governedService("a", fmt.Sprintf("s%d", i), int64(-i), pod, func(s *corev1.Service) { s.Spec.ClusterIP = fmt.Sprintf("10.1.%d.%d", i>>8, i&255) })
+		if i == 0 {
+			s.Spec.Ports = portRange(policy.MaxServicePorts)
+		}
+		m.put(t, s, slice)
+	}
+	if got, want := len(names(build(t, newBuilder(m)).global.all(), "service/a/")), policy.MaxExternalIPs+1; got != want {
+		t.Errorf("nodes get %d Services, want %d", got, want)
 	}
 }
 
@@ -228,8 +260,9 @@ func TestServiceWithManyPortsAndEndpoints(t *testing.T) {
 		m.put(t, more)
 	}
 	b := newBuilder(m)
-	if got := build(t, b).global.resources["service/a/s"]; got != nil || len(b.faults) != 1 {
-		t.Errorf("a Service above %d MiB is in the configuration, or it has no fault: %v", policy.MaxSize>>20, b.faults)
+	want := &pb.Service{ClusterIps: []string{"10.1.0.1"}}
+	if got := build(t, b).global.resources["service/a/s"].GetService(); !proto.Equal(got, want) || len(b.faults) != 1 {
+		t.Errorf("a Service above %d MiB has %d endpoints and the faults %v, want only its address and one fault", policy.MaxSize>>20, len(got.GetEndpoints()), b.faults)
 	}
 }
 

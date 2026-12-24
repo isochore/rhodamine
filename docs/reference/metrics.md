@@ -26,7 +26,7 @@ Each replica has these metrics. All replicas compute the same configuration, so 
 | `laminar_controller_sent_resources_total` | Counter | | Changed and removed resources in all messages to clients. |
 | `laminar_controller_policy_sets` | Gauge | | Compiled policy sets. There is one for each policy, for each namespace, and for each different combination of policies that pods have. |
 | `laminar_controller_rejected_policies` | Gauge | | Policies with the condition `Accepted` = False. |
-| `laminar_controller_rejected_services` | Gauge | | Services with a governed pod that nodes do not get, because of a [limit](../limits.md#policies-and-services-of-one-namespace). |
+| `laminar_controller_rejected_services` | Gauge | | Services with a governed pod that are above a [limit](../limits.md#policies-and-services-of-one-namespace). Nodes get only their cluster addresses. |
 | `laminar_controller_unconfined_pods` | Gauge | | Governed pods that [can avoid the guards](../concepts/policies.md#pods-with-privileges), because of a privilege, a runtime class, or a node without enforcement. |
 | `laminar_controller_compile_seconds` | Histogram | | Time to compile one combination of policies. |
 | `laminar_controller_build_seconds` | Histogram | | Time to compute the configuration of the cluster. |

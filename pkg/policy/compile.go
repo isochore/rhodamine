@@ -35,8 +35,9 @@ const (
 	MaxEntries = 1 << 16
 	// MaxServicePorts is the limit for the pairs of an address and a port of all Services.
 	MaxServicePorts = 1 << 16
-	// MaxExternalIPs is the limit for the external addresses of all Services. The peers
-	// map of a node has 262,144 addresses.
+	// MaxExternalIPs is the limit for the external addresses of all Services, and for the
+	// rejected Services of which nodes get the cluster addresses. The peers map of a node
+	// has 262,144 addresses.
 	MaxExternalIPs = 1 << 12
 	// MaxSize is the limit for the policy sets that MaxEntries counts together, and for
 	// one Service, in bytes.

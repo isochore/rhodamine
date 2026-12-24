@@ -2008,7 +2008,8 @@ func (x *Peer) GetGeneve() bool {
 	return false
 }
 
-// Service is a Service with at least one governed endpoint.
+// Service is a Service with at least one governed endpoint. If it is above a limit, it has
+// only cluster_ips.
 type Service struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Each pair of an address and a port belongs to only one Service.

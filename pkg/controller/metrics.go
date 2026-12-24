@@ -30,7 +30,7 @@ var (
 	})
 	rejectedServices = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "laminar_controller_rejected_services",
-		Help: "Services with a governed endpoint that nodes do not get, because of a limit.",
+		Help: "Services with a governed endpoint that are above a limit. Nodes get only their cluster addresses.",
 	})
 	unconfinedPods = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "laminar_controller_unconfined_pods",
