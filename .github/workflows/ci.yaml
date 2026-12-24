@@ -129,11 +129,17 @@ jobs:
       - run: make test-envoy
 
   e2e:
-    name: Cluster with the CNI ${{ matrix.cni }}
+    name: Kubernetes ${{ matrix.kubernetes }} with the CNI ${{ matrix.cni }}
     strategy:
       fail-fast: false
       matrix:
-        cni: [default, cilium]
+        include:
+          - {kubernetes: "1.37", cni: default}
+          - {kubernetes: "1.37", cni: cilium}
+          # The oldest version that the chart accepts.
+          - kubernetes: "1.29"
+            cni: default
+            node_image: kindest/node:v1.29.14@sha256:8703bd94ee24e51b778d5556ae310c6c0fa67d761fae6379c8e0bb480e6fea29
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -146,6 +152,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make kind-up kind-load e2e CNI=${{ matrix.cni }}
+        env:
+          NODE_IMAGE: ${{ matrix.node_image }}
 
   images:
     name: Images

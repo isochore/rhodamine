@@ -117,6 +117,12 @@ The kubeconfig of the cluster is `_output/kubeconfig`. The targets don't change 
 KUBECONFIG=$PWD/_output/kubeconfig go test -count=1 -tags e2e -v -run TestService ./test/e2e
 ```
 
+To use a different version of Kubernetes, set `NODE_IMAGE` for `hack/kind.sh up`. The CI also runs the tests on 1.29, the oldest version that the chart accepts:
+
+```sh
+hack/linux.sh env NODE_IMAGE=kindest/node:v1.29.14 hack/kind.sh up
+```
+
 With Cilium, add `HELM_ARGS='--set agent.geneve=true'`, as `make e2e CNI=cilium` does.
 
 `test/gke/cluster.sh` makes a private cluster on GKE for the same tests. It costs money, so delete it when you finish. `PROJECT` is the ID of your Google Cloud project:
