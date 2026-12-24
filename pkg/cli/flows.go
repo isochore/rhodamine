@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/streaming/pkg/httpstream"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
@@ -73,18 +74,32 @@ func agentRuns(p *corev1.Pod) bool {
 	})
 }
 
-func (a *agents) exec(ctx context.Context, pod *corev1.Pod, stdout io.Writer, args ...string) error {
-	req := a.kube.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: agentContainer, Command: append([]string{agentBinary}, args...), Stdout: true, Stderr: true,
-		}, scheme.ParameterCodec)
-	exec, err := remotecommand.NewWebSocketExecutor(a.config, "GET", req.URL().String())
-	if err != nil {
-		return fmt.Errorf("opening a command stream to %s: %w", pod.Name, err)
-	}
+// Exec runs a command in a pod. The WebSocket protocol of a command needs Kubernetes 1.30, so an
+// older API server gets SPDY.
+func Exec(ctx context.Context, cfg *rest.Config, kube kubernetes.Interface, namespace, pod string, o *corev1.PodExecOptions, stdin io.Reader, stdout io.Writer) error {
 	var stderr bytes.Buffer
-	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: stdout, Stderr: &stderr}); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("running a command on node %s: %w: %s", pod.Spec.NodeName, err, strings.TrimSpace(stderr.String()))
+	o.Stdin, o.Stdout, o.Stderr = stdin != nil, true, true
+	url := kube.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("exec").
+		VersionedParams(o, scheme.ParameterCodec).URL()
+	websocket, err1 := remotecommand.NewWebSocketExecutor(cfg, "GET", url.String())
+	spdy, err2 := remotecommand.NewSPDYExecutor(cfg, "POST", url)
+	exec, err3 := remotecommand.NewFallbackExecutor(websocket, spdy, func(err error) bool {
+		return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
+	})
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return fmt.Errorf("opening a command stream to %s: %w", pod, err)
+	}
+	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: &stderr}); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func (a *agents) exec(ctx context.Context, pod *corev1.Pod, stdout io.Writer, args ...string) error {
+	err := Exec(ctx, a.config, a.kube, pod.Namespace, pod.Name,
+		&corev1.PodExecOptions{Container: agentContainer, Command: append([]string{agentBinary}, args...)}, nil, stdout)
+	if err != nil && ctx.Err() == nil {
+		return fmt.Errorf("running a command on node %s: %w", pod.Spec.NodeName, err)
 	}
 	return nil
 }

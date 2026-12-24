@@ -20,8 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/remotecommand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
@@ -135,18 +133,8 @@ func createService(ctx context.Context, namespace, name string, ports ...corev1.
 func steps(args ...string) []string { return append([]string{"/e2e"}, args...) }
 
 func (p pod) exec(ctx context.Context, stdin io.Reader, stdout io.Writer, command []string) error {
-	req := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(p.namespace).Name(p.name).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Command: command, Stdin: stdin != nil, Stdout: true, Stderr: true,
-		}, scheme.ParameterCodec)
-	e, err := remotecommand.NewWebSocketExecutor(config, "GET", req.URL().String())
-	if err != nil {
-		return err
-	}
-	var stderr bytes.Buffer
-	err = e.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: &stderr})
-	if err != nil {
-		return fmt.Errorf("%s: %w: %s", p.name, err, strings.TrimSpace(stderr.String()))
+	if err := cli.Exec(ctx, config, clientset, p.namespace, p.name, &corev1.PodExecOptions{Command: command}, stdin, stdout); err != nil {
+		return fmt.Errorf("%s: %w", p.name, err)
 	}
 	return nil
 }
