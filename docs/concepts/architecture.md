@@ -2,7 +2,7 @@
 
 Laminar has a control plane in one namespace and two programs on each node. The control plane compiles policies. The node programs give a [label](labels.md) to the data that each pod receives, and stop the flows that a guard does not accept.
 
-This document describes the components, the start of a pod, the path of a packet and of an HTTP request, and the behavior when a component stops. [Design decisions](../internals/design-decisions.md) has the reasons for the design. [Kernel datapath](../internals/datapath.md), [Wire proxy](../internals/wire-proxy.md), and [Control plane](../internals/control-plane.md) describe each part in detail, and [Wire formats](../internals/wire-formats.md) has the layouts.
+This document describes the components, the start of a pod, and the path of a packet and of an HTTP request. It also gives the behavior when a component stops. [Design decisions](../internals/design-decisions.md) has the reasons for the design. [Kernel datapath](../internals/datapath.md), [Wire proxy](../internals/wire-proxy.md), and [Control plane](../internals/control-plane.md) describe each part in detail, and [Wire formats](../internals/wire-formats.md) has the layouts.
 
 ## Components
 
@@ -227,7 +227,7 @@ sequenceDiagram
 2. It finds the protocol from the first bytes: HTTP/1, HTTP/2, TLS, or a protocol that it does not know. If the client sends nothing for 500 milliseconds, the proxy opens the connection to the server, because the server can speak first.
 3. For each HTTP request, it removes all `x-laminar-*` headers of the application. It keeps the value of `x-laminar-lease`, which selects the [lease](../guides/context-leases.md).
 4. It reads the label and compares it with each guard of the destination. If a guard does not accept the label, the proxy answers with HTTP 403, or sends the request to a [declassifier](../guides/declassification.md).
-5. It selects an endpoint of the Service and connects to it from the network namespace of the pod. The server thus sees the address of the pod, and a NetworkPolicy continues to apply. If the pod is new, the node of the server possibly does not know its address, and the application answers in place of the proxy. The proxy sends no data in this condition, and tries again for approximately 3 seconds.
+5. It selects an endpoint of the Service and connects to it from the network namespace of the pod. The server thus sees the address of the pod, and a NetworkPolicy continues to apply. If the pod is new, the node of the server possibly does not know its address, and the application answers in place of the proxy. The proxy sends no data in this condition, and tries again for about 3 seconds.
 6. It compares the label again, because the connection took time, and sends the request. If the destination is in the cluster, it adds an envelope with the label. It does not send labels to destinations outside the cluster.
 7. While it sends the body, it compares the label for each part. If the label increases above a guard, the proxy resets the request.
 8. It joins the source label of the server and the label in the response before the application receives the first byte.

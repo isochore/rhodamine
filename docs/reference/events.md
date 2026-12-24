@@ -112,7 +112,7 @@ The resource of the record also has `service.name` with the value `laminar-agent
 | `KIND_LABEL_CHANGE` | The sources that increased the label, or the workload ID of the sender |
 | `KIND_DECLASSIFIED` | The binding, as `<namespace>/<name>` |
 
-A pod with secret data can select the host name and the path of a request, and the event for a blocked request must not carry this data out. The agent thus changes these fields before the event leaves the node:
+A pod with secret data can select the host name and the path of a request. The event for a blocked request must not carry this data out. The agent thus changes these fields before the event leaves the node:
 
 * It replaces the part of an external host name before the registered domain with `*`. In the example, the request was to a longer name below `slack.com`.
 * It replaces a host name that is not valid with `*`.

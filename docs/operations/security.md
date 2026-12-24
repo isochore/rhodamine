@@ -1,6 +1,6 @@
 # Security
 
-This document is for the operator of a cluster. It describes the privileges and the keys of the components, what a person with a given access can do, and the settings for a production cluster. [Architecture](../concepts/architecture.md) describes the components. To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
+This document is for the operator of a cluster. It describes the privileges and the keys of the components, and what a person with a given access can do. It also gives the settings for a production cluster. [Architecture](../concepts/architecture.md) describes the components. To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
 
 ## What Laminar trusts
 
@@ -25,7 +25,7 @@ It does not trust the containers of a pod, the sidecars, or the network.
 
 With `spiffe.enabled: true`, the agent and the enforcer have an X.509-SVID in place of the token.
 
-Kubernetes gives added capabilities only to a process with the user ID 0. The agent and the wire proxy thus run with this ID. They are two containers of the DaemonSet `node`. All containers have a root file system that is read-only, and the seccomp profile `RuntimeDefault`. The agent and the wire proxy have the SELinux type `spc_t`, because SELinux does not permit the type of a normal container, `container_t`, to make eBPF maps or to connect to the socket of the agent.
+Kubernetes gives added capabilities only to a process with the user ID 0. The agent and the wire proxy thus run with this ID. They are two containers of the DaemonSet `node`. All containers have a root file system that is read-only, and the seccomp profile `RuntimeDefault`. The agent and the wire proxy have the SELinux type `spc_t`. SELinux does not permit the type of a normal container, `container_t`, to make eBPF maps or to connect to the socket of the agent.
 
 ### Agent
 
@@ -90,7 +90,7 @@ These permissions are equal to root on each node. The ServiceAccount, its Role, 
 
 The agent has a Unix socket at `/run/laminar/agent.sock` with the mode 0600. It has no other authentication. `laminarctl flows` starts a command in the container of the agent, and thus needs the permission `create` for `pods/exec` in the namespace of Laminar. This permission is equal to root on all nodes. Give it only to the administrators of the nodes.
 
-Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient to start a command, because a WebSocket connection starts with a `GET` request. A role that can read all resources contains this permission, so do not bind such a role in the namespace of Laminar or in the full cluster.
+Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient to start a command, because a WebSocket connection starts with a `GET` request. A role that can read all resources contains this permission. Do not bind such a role in the namespace of Laminar or in the full cluster.
 
 ## Keys
 
@@ -128,7 +128,7 @@ If an attacker had root on a node, do these steps in this sequence:
 
 1. Stop the machine. If you need it for an analysis, disconnect it from the network. A machine that can connect to the API server can use the credentials of its kubelet to make its `Node` object again.
 2. Delete the `Node` object. The controller ends the stream of this node and rejects each new connection. Before it sends a private key to a node, it reads the `Node` object from the API server. The node thus cannot get the new keys of step 4 or publish a key.
-3. Delete the `FlowNode` object with the same name. Without this step, the live key stays valid for 10 minutes, and the storage key for 7 days, because brokers can have messages of the node.
+3. Delete the `FlowNode` object with the same name. Without this step, the live key stays valid for 10 minutes. The storage key stays valid for 7 days, because brokers can have messages of the node.
 4. Delete the Secrets `geneve-key` and `interception-ca`. UDP packets between governed pods on different nodes are lost until all nodes have the new Geneve key. TCP continues.
 5. Start the applications again that read the interception CA only at their start.
 6. Replace the Secrets of the pods that were on the node.
@@ -232,7 +232,7 @@ A person with root on a node, or an attacker who leaves a container, controls al
 
 The attacker cannot sign with the key of a different node, change the policies, or lower a label on a different node.
 
-If the nodes of your cluster have different levels of trust, do not use the workload ID as the only condition in a Cedar or Rego policy. A node with a low level of trust can sign an envelope with each workload ID.
+The nodes of your cluster can have different levels of trust. If they do, use the workload ID in a Cedar or Rego policy only together with a different condition. A node with a low level of trust can sign an envelope with each workload ID.
 
 Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. But Laminar cannot apply the guards to a pod in such a sandbox. The controller reports it as a pod that can avoid the guards. See [Sandbox runtimes](../limits.md#sandbox-runtimes) and [Governed pods with privileges](#governed-pods-with-privileges).
 
@@ -254,7 +254,7 @@ Permit these connections:
 | Monitoring | controller | 9466 | Metrics |
 | Monitoring | enforcer | 9467 | Metrics |
 
-The ports for metrics have no authentication and use plain HTTP. The agent and the wire proxy listen on all addresses of the node, and most CNIs do not apply a NetworkPolicy to the network of the node. Use the firewall of the nodes to limit these two ports to your monitoring system.
+The ports for metrics have no authentication and use plain HTTP. The agent and the wire proxy listen on all addresses of the node. Most CNIs do not apply a NetworkPolicy to the network of the node. Use the firewall of the nodes to limit these two ports to your monitoring system.
 
 The `ext_authz` port also has no authentication. A client that can connect to it can use a copied envelope before the gateway receives the original. Permit only the gateway.
 
@@ -278,7 +278,7 @@ After a restart of a node, the directory `/run` is empty, and the agent has no s
 * the pods in the network of the node
 * the pods that have a running container when the agent loads the programs into the kernel
 
-Add each namespace that has a pod which the controller, the agent, or the pod network needs, for example the namespaces of the SPIRE server and of the SPIFFE CSI driver.
+Add each namespace that has a pod which the controller, the agent, or the pod network needs. Examples are the namespaces of the SPIRE server and of the SPIFFE CSI driver.
 
 > [!NOTE]
 > A pod in a bootstrap namespace can use the network before its policy arrives. Do not run applications with sensitive data in these namespaces.

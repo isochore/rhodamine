@@ -79,7 +79,7 @@ Then describe the new functions and the corrections. If a correction closes a vu
    git push origin v0.4.0-beta.1 sdk/go/v0.4.0-beta.1
    ```
 
-   The tag `v0.4.0-beta.1` starts the workflow `Release`. It runs the checks of `CI` again. Then it pushes the images and the chart to `ghcr.io`, and makes a draft of the GitHub release with `laminarctl`, the Envoy filter, and their checksums. It signs all of these. If the tag and the version in the files are different, it stops before the first push.
+   The tag `v0.4.0-beta.1` starts the workflow `Release`. It runs the checks of `CI` again. Then it pushes the images and the chart to `ghcr.io`. It also makes a draft of the GitHub release with `laminarctl`, the Envoy filter, and their checksums. It signs all of these. If the tag and the version in the files are different, it stops before the first push.
 
 3. Put the release notes in the draft, and publish it.
 

@@ -86,7 +86,7 @@ The label of a volume applies to the pod before the first open in these conditio
 * The node has no process hooks. The column `Hooks` of `kubectl get flownodes` has the value `None`.
 * The volume is in the same file system as the directories of the kubelet. Some storage drivers give a pod a directory of the disk of the node, for example a local path provisioner. The kernel then cannot see from which volume a file comes.
 * The volume is a block device (`volumeMode: Block`).
-* The pod had a container before the agent knew its volumes, so a process could have read a file that the kernel did not see. This occurs for a pod that is older than the agent, and for a new pod if the controller sends its configuration late or the container runtime does not answer.
+* The pod had a container before the agent knew its volumes. A process could thus read a file before the kernel had the rule for it. This occurs for a pod that is older than the agent. It also occurs for a new pod if the controller sends its configuration late, or if the container runtime does not answer.
 
 In each of these conditions, the pod gets a label that is too strict and not one that is too weak.
 
@@ -107,7 +107,7 @@ A pod that no policy selects has no guards, so the label of its volumes has no e
 
 ## Controller not available
 
-If the controller does not operate, the nodes know only the pods that it reported before. If the last connection of the node to the controller ended more than 5 seconds ago, a new pod gets the default of its namespace immediately: all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in the namespace. This is stricter than the usual label. When the controller operates again, the pod gets its own policies, but its label stays until you delete the pod.
+If the controller does not operate, the nodes know only the pods that it reported before. If the node had no connection to the controller for more than 5 seconds, a new pod gets the default of its namespace immediately: all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in the namespace. This is stricter than the usual label. When the controller operates again, the pod gets its own policies, but its label stays until you delete the pod.
 
 A pod also gets the default if the controller operates but does not report the pod in 5 seconds.
 

@@ -30,7 +30,7 @@ This document describes where the code is, how to change each part, and how to e
 
 ## Virtual machine
 
-On macOS, `hack/linux.sh` runs a command in the virtual machine of `hack/lima.yaml`. It's Ubuntu 24.04 with 8 CPUs, 12 GiB of memory, and a disk of 100 GiB, and it has Docker, clang, QEMU, bpftool, Go, and Rust. The repository is mounted at the same path as on macOS, so you can edit files on either side.
+On macOS, `hack/linux.sh` runs a command in the virtual machine of `hack/lima.yaml`. It's Ubuntu 24.04 with 8 CPUs, 12 GiB of memory, and a disk of 100 GiB. It has Docker, clang, QEMU, bpftool, Go, and Rust. The repository is mounted at the same path as on macOS, so you can edit files on either side.
 
 Open a shell in the repository:
 

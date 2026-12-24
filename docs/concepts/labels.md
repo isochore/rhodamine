@@ -181,7 +181,7 @@ Each lease includes the direct label, also a lease that started before the data 
 A change of a policy can select a different scope for a pod that runs. The change does not lower a label:
 
 * When a pod leaves `TaskScope`, the labels of all its processes join the label of the pod and its direct label.
-* When a pod enters `TaskScope`, each new label goes to the process and also to the pod until the wire proxy confirms the new policies.
+* When a pod enters `TaskScope`, each new label goes to the process and to the pod until the wire proxy confirms the new policies.
 * When a pod leaves `ContextLeaseScope`, the label of the pod already has the labels of all leases.
 * When a pod leaves `SandboxScope`, the label of the pod stays, and it applies to each process or lease. The new scope gives more precision only after you delete the pod and a new pod starts.
 

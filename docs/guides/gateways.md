@@ -55,7 +55,7 @@ The enforcer denies a request on a route with an unknown mode. The filter reject
 The external label of a gateway has secrecy 0, integrity 0, and no compartments. The flags `-external-secrecy-tier` and `-external-integrity-tier` of the enforcer change the tiers for all routes. The field `defaultExternalLabel` of a policy has no effect at a gateway.
 
 > [!WARNING]
-> In the modes `optional` and `ingress`, a governed pod can get the external label. The mode `ingress` ignores its envelope. In the mode `optional`, an application that starts TLS to the gateway has no envelope, and its request looks the same as one from a pod without a policy. These two modes need a [guard at the source](#guard-at-the-source).
+> In the modes `optional` and `ingress`, a governed pod can get the external label. The mode `ingress` ignores its envelope. In the mode `optional`, an application that starts TLS to the gateway has no envelope. Its request looks the same as one from a pod without a policy. These two modes need a [guard at the source](#guard-at-the-source).
 
 ## Write the guard
 
@@ -251,7 +251,7 @@ Obey these rules for the Envoy configuration:
 * Do not select the pods of the gateway with a policy. Their inbound proxy removes the envelope, so the mode `internal` denies the requests of governed pods.
 * Do not remove the `x-laminar-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
 * Do not exclude the headers that [replace the method](../concepts/policies.md#conditions-on-the-request) with these fields. The enforcer then cannot see a method that the upstream can use.
-* Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change if a client sends a path or an authority that is not in the normal form.
+* Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change. They change a path or an authority that is not in the normal form.
 * Do not put a second gateway check behind the first. The first check removes the envelope.
 
 > [!NOTE]
@@ -358,7 +358,7 @@ Set `max_request_bytes` to more than the largest correct MCP request. The wire p
 
 The guards also apply if the component cannot read the body as one JSON-RPC message or a batch.
 
-Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body, because an MCP client opens an event stream with it. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
+Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body. An MCP client opens an event stream with such a request. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
 
 The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. The upstream can receive the headers of a request that the filter then denies, but it does not receive a byte of the body.
 
@@ -429,7 +429,7 @@ The address in the envelope prevents the use of a copy that a different server r
 | The replay cache is full | 403 | 403 |
 | The clock differs by more than 5 seconds | 403 | 403 |
 
-While the last configuration stays active, a change of a policy has no effect. The component also does not learn new node keys, so it denies the envelopes of a new node, and of each node after its next key change.
+While the last configuration stays active, a change of a policy has no effect. The component also does not learn new node keys. It then denies the envelopes of a new node, and of each node after its next key change.
 
 Monitor these metrics:
 

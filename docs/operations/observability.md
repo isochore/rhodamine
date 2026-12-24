@@ -211,7 +211,7 @@ groups:
 | `LaminarServiceRejected` | Governed pods cannot send a label to the Service. TCP connections to its cluster address fail. | [Policies and Services of one namespace](../limits.md#policies-and-services-of-one-namespace) |
 | `LaminarUnconfinedPod` | The guards do not stop an attacker in the pod, or the pod ran without enforcement. | [Pods with privileges](../concepts/policies.md#pods-with-privileges) |
 | `LaminarAuthenticationFailures` | A node or an enforcer gets no configuration, or a different client tries to connect. | [A node is not connected](troubleshooting.md#a-node-is-not-connected) |
-| `LaminarNoLeader` | The status of the policies does not change, a new version of the dictionary is not in effect, and the controller does not rotate its keys. | Examine the Deployment `controller`. |
+| `LaminarNoLeader` | The status of the policies does not change, and a new version of the dictionary is not in effect. The controller also does not rotate its keys. | Examine the Deployment `controller`. |
 | `LaminarEnforcerNotConnected` | The enforcer uses its last configuration, and denies the labels of new nodes. | [Behavior during a failure](../guides/gateways.md#behavior-during-a-failure) |
 | `LaminarEnforcerPoliciesInvalid` | A change of the Cedar or Rego policies is not in effect. | Read the log of the enforcer. |
 
@@ -258,7 +258,7 @@ Two types of lines are plain text and not JSON: the cause if the wire proxy cann
 | Enforcer | `status`, `reason`, `route`, `sinks`, `workload`, `guard`, `label`, `file`, `retry_in`, `error` |
 | Wire proxy | `pod`, `name`, `address`, `topic`, `kept`, `total`, `kind`, `reason`, `error` |
 
-`retry_in` is in nanoseconds. `namespace` and `pod` have the name of the pod in all components except the wire proxy, where some messages have the UID of the pod in the field `pod`.
+`retry_in` is in nanoseconds. `namespace` and `pod` have the name of the pod in all components except the wire proxy. Some messages of the wire proxy have the UID of the pod in the field `pod`.
 
 These messages show a state that needs an action:
 

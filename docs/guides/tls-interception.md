@@ -278,7 +278,7 @@ The controller replaces the CA without your action:
 
 The kubelet updates a mounted ConfigMap in a running pod. Many clients do not read the file again: Go, Node.js, and `urllib` and the `httpx` client in Python keep the certificates that they read first. The file that an init container makes also stays the same until you replace the pod. Such an application rejects the certificates of the proxy when the next CA starts to sign.
 
-A new CA is in the ConfigMap for approximately 61 days before it signs. Start the application again at least one time in each 60 days:
+A new CA is in the ConfigMap for about 61 days before it signs. Start the application again at least one time in each 60 days:
 
 ```sh
 kubectl rollout restart deployment/coding-agent --namespace agents

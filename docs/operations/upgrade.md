@@ -59,7 +59,7 @@ Helm starts the change of steps 2, 3, and 4 at the same time. This is safe, beca
 
 A component also ignores a new field if the field is part of a guard. If a policy uses such a field before the end of the upgrade, the old nodes apply the guard without it.
 
-If you do not use the chart, and the agent and the wire proxy have different versions on a node, the proxy compares the size of the keys and the values of each map with its own layout. If a size is different, it does not use the maps, and the flows that need the proxy fail. Its log has `agent stream ended` with the text `the map has the key size`.
+Without the chart, the agent and the wire proxy can have different versions on a node. The proxy then compares the size of the keys and the values of each map with its own layout. If a size is different, it does not use the maps, and the flows that need the proxy fail. Its log has `agent stream ended` with the text `the map has the key size`.
 
 ## What the pods see
 
@@ -85,7 +85,7 @@ When the wire proxy receives `SIGTERM`, it does these steps:
 3. After `wire.drainSeconds`, it closes all other connections. Examples are WebSocket, Kafka, and TLS connections that it does not read.
 4. It sends its last events to the agent for 3 seconds at most.
 
-If your applications have requests that take longer than 25 seconds, increase `wire.drainSeconds`. The value also increases the time without the proxy on each node, because a new connection fails from step 1 to the start of the new proxy.
+If your applications have requests that take longer than 25 seconds, increase `wire.drainSeconds`. The value also increases the time without the proxy on each node. A new connection fails from step 1 to the start of the new proxy.
 
 If all guards that need the proxy for a destination have `failureMode: FailOpenWithAlert`, the kernel sends the new connections directly 3 seconds after step 1. [Failure mode](../concepts/policies.md#failure-mode) has the exceptions.
 
@@ -151,7 +151,7 @@ A change that removes a compartment, or gives it a different bit, needs a higher
 These are the effects:
 
 * Each node adds the new bit of a moved compartment to the labels in use. It does not remove the old bit, so a label can be stricter than necessary until the pod is deleted.
-* If the condition `Accepted` of a policy has the reason `Invalid` or `TooLarge`, a pod that it selects can be without a new policy set. A pod that runs then keeps the old set with the old bits. A source or a volume then adds only the old bit of a moved compartment, and other nodes do not see the new compartment. The agent adds the new bit when the pod gets a valid set.
+* If the condition `Accepted` of a policy has the reason `Invalid` or `TooLarge`, its pods can be without a new policy set. A pod that runs then keeps the old set with the old bits. A source or a volume then adds only the old bit of a moved compartment, and other nodes do not see the new compartment. The agent adds the new bit when the pod gets a valid set.
 * If a policy names a removed compartment, it stays in effect. Its sources add all 64 compartments, and its guards do not permit the removed one. The label of a pod keeps these compartments until you delete the pod.
 * The kernel drops the packets of an open connection if its rule came from a DNS answer that ended. The application must connect again.
 * A receiver translates the labels of the previous epoch, and rejects older ones. Before a second change, wait until your brokers have no messages of the previous epoch.
@@ -161,7 +161,7 @@ To reverse a change, increase the epoch again and write the old compartments. Th
 ## Remove Laminar
 
 > [!WARNING]
-> The removal stops all guards and removes all labels. If you install Laminar again, the pods that run get only the labels of their Secrets and volumes, and not those of their earlier network traffic. Start such pods again after the new installation.
+> The removal stops all guards and removes all labels. If you install Laminar again, the pods that run get only the labels of their Secrets and volumes. They do not get those of their earlier network traffic. Start such pods again after the new installation.
 
 1. Delete the policies. The guards stop, and the controller deletes the ConfigMap `laminar-interception-ca` from each namespace:
 

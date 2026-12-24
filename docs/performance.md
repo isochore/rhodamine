@@ -157,7 +157,7 @@ The times start when the `Node` object appears. They are the median of 3 runs wi
 | The wire proxy runs | | 23 s (22 to 27) |
 | All processes of the pods run | 21 s (19 to 26) | 29 s (27 to 30) |
 
-A pod on a new node thus starts about 7 seconds later. Most of the time before the agent has a connection is the download of its image, and the time until the DNS of the new node gives an answer. From the creation of the pods to their start, the time was 58 s without Laminar and 66 s with it.
+A pod on a new node thus starts about 7 seconds later. The agent has a connection only after two slow steps: the download of its image, and the start of the DNS on the new node. From the creation of the pods to their start, the time was 58 s without Laminar and 66 s with it.
 
 In all runs, no packet of a pod went to the destination that its guard denies, and the pods had the correct labels. This also applies after a second scale-up, and after GKE replaced a deleted spot node with a node of the same name.
 
@@ -165,7 +165,7 @@ In all runs, no packet of a pod went to the destination that its guard denies, a
 
 This cluster had 103 nodes, 3,000 pods, 1,000 Services, and 300 policies in 100 namespaces. All pods had a policy. 100 of the nodes were `e2-standard-2` spot nodes.
 
-The constant changes were one rollout of 10 pods each 5 s, one change of a policy each 2 s, and one new and one deleted Service each 2 s. The last column has four times this rate.
+The constant changes were one rollout of 10 pods each 5 s, and one change of a policy each 2 s. They also included one new and one deleted Service each 2 s. The last column has four times this rate.
 
 | | No changes | Constant changes | Four times the rate |
 | :--- | ---: | ---: | ---: |
@@ -196,7 +196,7 @@ The time for a policy starts when the API server accepts the change. It ends whe
 | New pod, p99 | | 0.48 s | 3.4 s |
 | New pod, maximum | | 0.80 s | 7.3 s |
 
-During the constant changes for the policies, GKE also lost 10 of the nodes. The values for new pods are from the 3 minutes before that. When all 3,000 pods started at the same time, the p99 value of a new pod was 0.6 s to 0.8 s, and the maximum was 3.0 s.
+During the constant changes for the policies, GKE also lost 10 of the nodes. The values for new pods are from the 3 minutes before that. When all 3,000 pods started at the same time, the p99 value of a new pod was 0.6 s to 0.8 s. The maximum was 3.0 s.
 
 ### Failures
 
@@ -214,7 +214,7 @@ A new pod has no network until the agent and the wire proxy of its node have its
 
 ### Limits and resource requests
 
-The first limit is the time to build the configuration. Each replica builds the configuration of the complete cluster after a change. This needed 85 ms to 115 ms in this cluster. The controller then waits four times as long before the next build, so it builds 2.3 times in each second at most, and all builds together use 20 % of a CPU core. More changes do not increase this value, but a larger cluster increases the time until a change has an effect. The second limit is the CPU of the agent, which increases with the rate of the changes.
+The first limit is the time to build the configuration. Each replica builds the configuration of the complete cluster after a change. This needed 85 ms to 115 ms in this cluster. The controller then waits four times as long before the next build, so it builds 2.3 times in each second at most. All builds together use 20 % of a CPU core. More changes do not increase this value, but a larger cluster increases the time until a change has an effect. The second limit is the CPU of the agent, which increases with the rate of the changes.
 
 The requests of the chart apply to a small cluster. For a cluster of this size with constant changes, use these values:
 

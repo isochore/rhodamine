@@ -84,7 +84,7 @@ The proxy replaces an envelope that the application sets.
 
 The proxy of a consumer verifies the envelope of a Kafka record or a NATS message, but it does not remove it. The application gets the header `x-laminar-flow-bin` without a change, and must not use its value as a proof.
 
-Only messages have an envelope. The broker also stores other data from its clients, for example the metadata of a committed offset, the names of topics and groups, and the description of a JetStream stream. A pod that reads this data gets only the label of the source. If the pods run code that you do not trust, give the source the highest label that the guards of the producers permit.
+Only messages have an envelope. The broker also stores other data from its clients. Examples are the metadata of a committed offset, the names of topics and groups, and the description of a JetStream stream. A pod that reads this data gets only the label of the source. If the pods run code that you do not trust, give the source the highest label that the guards of the producers permit.
 
 A consumer gets the label when its client receives the message, and not when the application processes it. A Kafka client can fetch many records before the application asks for them, and the labels of all these records join. The label does not go down after that. Use different topics, and different consumer pods, for data with different labels.
 
@@ -128,7 +128,7 @@ A governed consumer cannot get a message after the key of its envelope ends. The
 
 Set the retention of the storage key to at least the retention of the topic. The flag `-storage-key-retention` of the controller has the default `168h`.
 
-The controller keeps 512 keys at most for each node. A node adds one storage key each day and one at each start of its wire proxy, so the limit applies after approximately 500 days. If the wire proxy starts frequently, it applies earlier. The controller then removes the oldest storage keys and writes the warning `the node has too many keys` with the name of the node. Governed consumers cannot get the messages of these keys.
+The controller keeps 512 keys at most for each node. A node adds one storage key each day and one at each start of its wire proxy, so the limit applies after about 500 days. If the wire proxy starts frequently, it applies earlier. The controller then removes the oldest storage keys and writes the warning `the node has too many keys` with the name of the node. Governed consumers cannot get the messages of these keys.
 
 This has an effect on data that has no retention time, for example compacted topics and NATS KV buckets. Write each value again before its key ends.
 
@@ -161,7 +161,7 @@ The proxy supports the compression types `gzip`, `snappy`, `lz4`, and `zstd`, tr
 | `max_payload` | The proxy announces a value that is 2048 bytes lower than the value of the server |
 | Connections | Only the client protocol on TCP |
 
-The signature includes the subject. If the server delivers a message on a different subject, for example because of a subject mapping, the envelope is not valid and the consumer does not get the message. This does not apply if the server sends the original subject in the header `Nats-Subject`, as JetStream does for a direct read of a stored message.
+The signature includes the subject. A server can deliver a message on a different subject, for example because of a subject mapping. The envelope is then not valid, and the consumer does not get the message. This does not apply if the server sends the original subject in the header `Nats-Subject`, as JetStream does for a direct read of a message.
 
 If a JetStream consumer has an acknowledgment policy, the server sends a rejected message again, because the consumer does not acknowledge it. Set a maximum number of deliveries.
 

@@ -150,7 +150,7 @@ The condition [`PodsConfined`](concepts/policies.md#pods-without-enforcement) of
 
 ### Taint for new nodes
 
-The controller can remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready` from a node when its agent has a connection and the node has enforcement in this boot of the machine:
+The controller can remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready` from a node. It does this when the agent has a connection and the node has enforcement in this boot of the machine:
 
 1. Set this value. It gives the controller the permission `patch` for nodes, so it is off by default:
 
@@ -225,7 +225,7 @@ Without Geneve, a pod with a label cannot send UDP to a governed pod. TCP needs 
 
 * Each node has Linux 6.6 or later. The column `TCX` of `laminarctl check` is then `true`.
 * The CNI uses Geneve tunnels, with one device for all peers.
-* The packets have 32 bytes of free space for the label option. The MTU of the pods, the headers of the tunnel, and these 32 bytes together must not be larger than the MTU of the network between the nodes. [Traffic between governed pods](limits.md#traffic-between-governed-pods) describes the effect of a larger value.
+* The packets have 32 bytes of free space for the label option. Add the MTU of the pods, the headers of the tunnel, and these 32 bytes. The sum must not be larger than the MTU of the network between the nodes. [Traffic between governed pods](limits.md#traffic-between-governed-pods) describes the effect of a larger value.
 
 The headers of the tunnel have 50 bytes if the nodes use IPv4, and 70 bytes if they use IPv6. OVN-Kubernetes adds 8 bytes. These are the settings for a network between the nodes that uses IPv4 and has the MTU 1500:
 

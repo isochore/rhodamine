@@ -178,7 +178,7 @@ If a process opens a file of a volume with a label, and the kernel cannot store 
 
 ### Correct a violation
 
-A guard does not accept a label if the secrecy is too high, if the integrity is too low, or if the guard does not permit one of the compartments. These corrections are possible:
+A guard does not accept a label if the secrecy is too high or the integrity is too low. It also does not accept a compartment that it does not permit. These corrections are possible:
 
 * If the label is wrong, see [A label is higher than expected](#a-label-is-higher-than-expected).
 * If the label is correct and the destination must not get the data, change the application.
@@ -214,7 +214,7 @@ A guard with `RedirectToDeclassifier` has the result `Deny` in these conditions:
 | The agent on the node of the declassifier writes `the declassifier is not attested`. The field `reason` has the cause, for example `the image digests [...] are not in the binding` or `the ServiceAccount <namespace>/<name> does not match`. | The pod is not the declassifier that the binding describes. | Correct the binding or the Deployment. See [Declassification](../guides/declassification.md#step-3-add-the-binding). |
 | The wire proxy of the client writes `declassifier not available`. | The proxy cannot connect to the declassifier, or gets no answer in 30 seconds. | Make sure that the Service has ready endpoints, and that a policy selects its pods. |
 | `guards` also has a guard with `Deny`. | `Deny` has priority. | Change that guard. |
-| None of these | The body is larger than 4 MiB, the request uses WebSocket or `CONNECT`, the declassifier refused the request, or its output has a label that the guard does not accept. | Examine the log of the declassifier and the transform of the binding. |
+| None of these | The body is larger than 4 MiB, the request uses WebSocket or `CONNECT`, or the declassifier refused the request. It is also possible that the guard does not accept the label of its output. | Examine the log of the declassifier and the transform of the binding. |
 
 ### Reasons of a rejected envelope
 
@@ -244,7 +244,7 @@ kubectl logs --namespace laminar-system deployment/enforcer | grep 'denied a req
 
 | Text | Cause | Correction |
 | :--- | :--- | :--- |
-| `the request has no envelope` | The client is not a governed pod, it connects to an external address of the gateway, or its application starts TLS and the policy does not have the TLS mode `Intercept`. A policy that selects the pods of the gateway has the same result. | Use the Service of the gateway, and select the client with a policy, but not the gateway. For other clients, change the [mode of the route](../guides/gateways.md#modes-of-a-route). |
+| `the request has no envelope` | The client is not a governed pod, or it connects to an external address of the gateway. It is also possible that its application starts TLS and the policy does not have the TLS mode `Intercept`. A policy that selects the pods of the gateway has the same result. | Use the Service of the gateway, and select the client with a policy, but not the gateway. For other clients, change the [mode of the route](../guides/gateways.md#modes-of-a-route). |
 | `envelope rejected: <reason>` | The envelope is not valid. | See [Reasons of a rejected envelope](#reasons-of-a-rejected-envelope). |
 | `the label violates sink guard <name>` | The guard does not accept the label. | See [Correct a violation](#correct-a-violation). |
 | `sink guard "<name>" does not exist` | The route has a wrong name, or the policy was deleted. | Correct the name in the route. |
@@ -264,7 +264,7 @@ kubectl get declassifierbindings --namespace claims-prod
 | `application/problem+json` with the detail `a guard does not accept the label of the data` | The binding of the guard has no `endpoint`, so the wire proxy does not call a declassifier. | Send the data to the approval process, or add `endpoint` to the binding. See [Approval by a person](../guides/declassification.md#approval-by-a-person). |
 | `sink guard <name> needs declassification` | A gateway denied the request. A gateway does not call a declassifier, also if the binding has an endpoint. | Send the request to the address in the header `x-laminar-declassifier-uri`. |
 
-If the response of a gateway does not have the header `x-laminar-declassifier-uri`, a policy selects the pods of the gateway, and their proxy removes the header. See [Gateways](../limits.md#gateways) in the limits.
+If the response of a gateway does not have the header `x-laminar-declassifier-uri`, a policy selects the pods of the gateway. Their proxy then removes the header. See [Gateways](../limits.md#gateways) in the limits.
 
 ## Status 502
 
@@ -399,7 +399,7 @@ laminarctl flows --namespace claims-prod --pod claims-triage-agent-0
 | The policy has `ContextLeaseScope`, and the wire proxy does not operate | In this scope, all inbound connections go through the proxy. | Examine the container `wire`. |
 | The policy has `ContextLeaseScope`, and the probe gets the status 503 | The pod is at its memory limit in the proxy. | See [Other statuses](#other-statuses). |
 
-A guard does not apply to a TCP reply to a process of the node, thus also not to the probes of the kubelet. It applies to all other clients, for example the health check of a load balancer, a pod in the host network, and a client of a node port.
+A guard does not apply to a TCP reply to a process of the node, thus also not to the probes of the kubelet. It applies to all other clients. Examples are the health check of a load balancer, a pod in the host network, and a client of a node port.
 
 A container that starts again keeps the label of its pod. If the label is the cause, a restart by the kubelet has no effect. Correct the policy, and delete the pod.
 

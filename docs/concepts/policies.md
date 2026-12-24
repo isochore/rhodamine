@@ -241,7 +241,7 @@ The kernel applies all other guards, and they do not depend on the proxy.
 
 A destination fails open only if each guard that needs the proxy there has `FailOpenWithAlert`. A source that needs the proxy always fails closed. A destination with the TLS mode `Originate` always fails closed, because the kernel cannot add TLS.
 
-In `ContextLeaseScope`, a destination fails open only if it has no source and no default external label, and if each of its guards has `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`. The kernel does not know the lease of a flow, so it cannot apply the other guards.
+In `ContextLeaseScope`, a destination fails open only if it has neither a source nor a default external label. Each of its guards must also have `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`. The kernel does not know the lease of a flow, so it cannot apply the other guards.
 
 ## Granularity
 
