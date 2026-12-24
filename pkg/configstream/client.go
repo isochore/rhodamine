@@ -102,7 +102,7 @@ func (c *Client) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("parsing the SPIFFE ID of the controller: %w", err)
 		}
-		source, err := workloadapi.NewX509Source(ctx, workloadapi.WithClientOptions(workloadapi.WithAddr("unix://"+c.SpiffeSocket)))
+		source, err := SVIDSource(ctx, "unix://"+c.SpiffeSocket, c.Log)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -134,6 +134,30 @@ func (c *Client) Run(ctx context.Context) error {
 		case <-time.After(delay):
 		}
 	}
+}
+
+// SVIDSource waits until the Workload API at address gives an SVID, and then keeps the
+// SVID and the bundles current. It logs each failure of the Workload API.
+func SVIDSource(ctx context.Context, address string, log *slog.Logger) (*workloadapi.X509Source, error) {
+	// By default, gRPC waits for up to 2 minutes, and an SVID can end in that time.
+	connect := grpc.ConnectParams{Backoff: backoff.DefaultConfig, MinConnectTimeout: 20 * time.Second}
+	connect.Backoff.MaxDelay = 5 * time.Second
+	return workloadapi.NewX509Source(ctx, workloadapi.WithClientOptions(
+		workloadapi.WithAddr(address),
+		workloadapi.WithDialOptions(grpc.WithConnectParams(connect)),
+		workloadapi.WithLogger(workloadLog{log}),
+	))
+}
+
+// workloadLog gives the messages of the Workload API client to slog. The client tries
+// again after each error.
+type workloadLog struct{ *slog.Logger }
+
+func (l workloadLog) Debugf(format string, args ...any) { l.Debug(fmt.Sprintf(format, args...)) }
+func (l workloadLog) Infof(format string, args ...any)  { l.Info(fmt.Sprintf(format, args...)) }
+func (l workloadLog) Warnf(format string, args ...any)  { l.Warn(fmt.Sprintf(format, args...)) }
+func (l workloadLog) Errorf(format string, args ...any) {
+	l.Warn("no SVID from the SPIFFE Workload API", "error", fmt.Sprintf(format, args...))
 }
 
 func newBackoff() wait.Backoff {

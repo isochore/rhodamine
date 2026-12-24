@@ -1,6 +1,7 @@
 package configstream
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -18,7 +20,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -304,9 +308,13 @@ func (w workloadAPI) FetchX509SVID(_ *workload.X509SVIDRequest, stream workload.
 	return nil
 }
 
-func TestSPIFFE(t *testing.T) {
-	t.Parallel()
-	const id = "spiffe://example.org/controller"
+// controllerID is the SPIFFE ID in the SVID of serveWorkloadAPI.
+const controllerID = "spiffe://example.org/controller"
+
+// serveWorkloadAPI returns the socket of a Workload API and the credentials of a
+// controller with the same SVID.
+func serveWorkloadAPI(t *testing.T) (socket string, creds credentials.TransportCredentials) {
+	t.Helper()
 	domain := spiffeid.RequireTrustDomainFromString("example.org")
 	ca := newAuthority(t)
 	leaf := issue(t, &x509.Certificate{
@@ -323,12 +331,53 @@ func TestSPIFFE(t *testing.T) {
 	}
 	api := grpc.NewServer()
 	workload.RegisterSpiffeWorkloadAPIServer(api, workloadAPI{response: &workload.X509SVIDResponse{Svids: []*workload.X509SVID{{
-		SpiffeId: id, X509Svid: leaf.Certificate[0], X509SvidKey: key, Bundle: ca.Certificate[0],
+		SpiffeId: controllerID, X509Svid: leaf.Certificate[0], X509SvidKey: key, Bundle: ca.Certificate[0],
 	}}}})
-	socket := serve(t, api, "unix", filepath.Join(t.TempDir(), "s"))
-	creds := grpccredentials.MTLSServerCredentials(svid, x509bundle.FromX509Authorities(domain, []*x509.Certificate{ca.Leaf}), tlsconfig.AuthorizeMemberOf(domain))
+	return serve(t, api, "unix", filepath.Join(t.TempDir(), "s")),
+		grpccredentials.MTLSServerCredentials(svid, x509bundle.FromX509Authorities(domain, []*x509.Certificate{ca.Leaf}), tlsconfig.AuthorizeMemberOf(domain))
+}
 
-	for name, want := range map[string]string{id: "[a]", "spiffe://example.org/other": "disconnected"} {
+func TestSVIDSourceTriesAgain(t *testing.T) {
+	t.Parallel()
+	socket := filepath.Join(t.TempDir(), "s")
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close() //nolint:errcheck // the test does not use it now
+	var attempts atomic.Int64
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			attempts.Add(1)
+			conn.Close() //nolint:errcheck // the client gets a failure in each case
+		}
+	}()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		var log bytes.Buffer
+		if _, err := SVIDSource(ctx, "unix://"+socket, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("SVIDSource() = %v, want %v", err, context.DeadlineExceeded)
+		}
+		// The default backoff of gRPC makes about 40 attempts.
+		if got := attempts.Load(); got < 500 {
+			t.Errorf("%d attempts in one hour, want 500 or more", got)
+		}
+		if got := log.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "error reading server preface") {
+			t.Errorf("log = %q, want a warning with the reason", got)
+		}
+	})
+}
+
+func TestSPIFFE(t *testing.T) {
+	t.Parallel()
+	socket, creds := serveWorkloadAPI(t)
+
+	for name, want := range map[string]string{controllerID: "[a]", "spiffe://example.org/other": "disconnected"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			client, events := start(t, &controller{deltas: []*pb.ConfigDelta{{Upserts: upsert("a"), Synced: true}}}, creds)

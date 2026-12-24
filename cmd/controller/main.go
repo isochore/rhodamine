@@ -16,10 +16,10 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
-	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/configstream"
 	"github.com/isoyuki/laminar/pkg/controller"
 	"github.com/isoyuki/laminar/pkg/policy"
 )
@@ -80,7 +80,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("reading --trust-domain: %w", err)
 		}
-		source, err := workloadapi.NewX509Source(ctx, workloadapi.WithClientOptions(workloadapi.WithAddr(socket)))
+		source, err := configstream.SVIDSource(ctx, socket, slog.Default())
 		if err != nil {
 			return fmt.Errorf("getting an SVID: %w", err)
 		}
