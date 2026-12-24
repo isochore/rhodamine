@@ -72,9 +72,10 @@ jobs:
         with:
           name: filter
       - name: Build laminarctl
+        # Without buildvcs=false, the files of this job in the checkout mark the version as modified.
         run: |
           for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} go build -trimpath \
+            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} go build -trimpath -buildvcs=false \
               -ldflags "-s -w -X main.version=$VERSION" -o "laminarctl-${platform/\//-}" ./cmd/laminarctl
           done
           sha256sum laminarctl-* envoy_filter.wasm > checksums.txt
