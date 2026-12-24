@@ -124,6 +124,7 @@ spec:
             # The proxy sees only the pins of Laminar, and not those of the CNI.
             - --pin-path=/sys/fs/bpf
             - --metrics-listen-address=:{{ .Values.wire.metricsPort }}
+            - --health-listen-address=127.0.0.1:{{ .Values.wire.healthPort }}
             - --pod-memory-mib={{ int .Values.wire.podMemoryMiB }}
             - --drain-seconds={{ int .Values.wire.drainSeconds }}
             - --log-level={{ .Values.logLevel }}
@@ -137,9 +138,9 @@ spec:
           ports:
             - {name: wire-metrics, containerPort: {{ .Values.wire.metricsPort }}}
           livenessProbe:
-            httpGet: {path: /healthz, port: wire-metrics}
+            httpGet: {host: 127.0.0.1, path: /healthz, port: {{ .Values.wire.healthPort }}}
           readinessProbe:
-            httpGet: {path: /readyz, port: wire-metrics}
+            httpGet: {host: 127.0.0.1, path: /readyz, port: {{ .Values.wire.healthPort }}}
             periodSeconds: 2
           securityContext:
             readOnlyRootFilesystem: true

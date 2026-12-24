@@ -96,8 +96,10 @@ wire:
   # ConfigMap with the certificates of private CAs. The proxy trusts them in addition to the
   # public CAs.
   rootsConfigMap: ""
-  # Port for `/metrics`, `/healthz`, and `/readyz` on each node.
+  # Port for `/metrics` on each node.
   metricsPort: 9465
+  # Port for `/healthz` and `/readyz` on 127.0.0.1 of each node.
+  healthPort: 9468
   # A memory limit for the container ends the connections of all pods of the node when it is
   # reached.
   resources:
