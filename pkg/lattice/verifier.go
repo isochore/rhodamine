@@ -1,7 +1,7 @@
 package lattice
 
 import (
-	"crypto/ed25519"
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -41,7 +41,7 @@ type keyID struct {
 }
 
 type verificationKey struct {
-	public              ed25519.PublicKey
+	public              verifyingKey
 	notBefore, notAfter int64
 }
 
@@ -68,12 +68,18 @@ func (v *Verifier) SetKey(k *pb.PublicKey) error {
 	if k.GetUsage() != pb.Usage_USAGE_LIVE && k.GetUsage() != pb.Usage_USAGE_STORED {
 		return fmt.Errorf("key of node %q has the usage %v", k.Node, k.Usage)
 	}
-	if len(k.GetKey()) != ed25519.PublicKeySize || smallOrder([32]byte(k.Key)) {
-		return fmt.Errorf("key %d of node %q is not a valid Ed25519 public key", k.GetEpoch(), k.GetNode())
-	}
+	id := keyID{k.GetNode(), k.GetUsage(), k.GetEpoch()}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.keys[keyID{k.Node, k.Usage, k.Epoch}] = verificationKey{k.Key, k.NotBeforeUnixMs, k.NotAfterUnixMs}
+	known, ok := v.keys[id]
+	public := known.public
+	// A known key keeps its multiples.
+	if !ok || !bytes.Equal(public.encoded, k.GetKey()) {
+		if public, ok = newVerifyingKey(k.GetKey()); !ok {
+			return fmt.Errorf("key %d of node %q is not a valid Ed25519 public key", k.GetEpoch(), k.GetNode())
+		}
+	}
+	v.keys[id] = verificationKey{public, k.NotBeforeUnixMs, k.NotAfterUnixMs}
 	return nil
 }
 
@@ -120,7 +126,7 @@ func (v *Verifier) Verify(e *pb.FlowEnvelope, binding [32]byte, now time.Time) (
 		return Label{}, ErrKeyExpired
 	case binding != [32]byte(e.BindingSha256):
 		return Label{}, ErrBinding
-	case !VerifyStrict(key.public, message, e.Signature):
+	case !key.public.verify(message, e.Signature):
 		return Label{}, ErrSignature
 	case e.IssuedAtUnixMs > nowMs+skew, e.IssuedAtUnixMs < key.notBefore-skew:
 		return Label{}, ErrClock

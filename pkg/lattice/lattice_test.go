@@ -1,15 +1,22 @@
 package lattice
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/quick"
 	"time"
+
+	"filippo.io/edwards25519"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
@@ -119,9 +126,75 @@ func TestSignatureVectors(t *testing.T) {
 	}
 	readVectors(t, "ed25519.json", &v)
 	for _, c := range v {
-		if got := VerifyStrict(unhex(t, c.PublicKey), unhex(t, c.Message), unhex(t, c.Signature)); got != c.Valid {
+		pub, message, signature := unhex(t, c.PublicKey), unhex(t, c.Message), unhex(t, c.Signature)
+		if got := VerifyStrict(pub, message, signature); got != c.Valid {
 			t.Errorf("%s: VerifyStrict() = %v, want %v", c.Name, got, c.Valid)
 		}
+		key, ok := newVerifyingKey(pub)
+		if got := ok && key.verify(message, signature); got != c.Valid {
+			t.Errorf("%s: verify() = %v, want %v", c.Name, got, c.Valid)
+		}
+	}
+}
+
+// Each key and each commitment is a point with a known scalar, plus a point of small
+// order. Thus a part of the signatures is valid, also for keys with such a part.
+func TestVerifyIsAsStrictAsVerifyStrict(t *testing.T) {
+	var small []*edwards25519.Point
+	for _, y := range []string{
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"0000000000000000000000000000000000000000000000000000000000000000",
+		"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+		"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+	} {
+		p, err := new(edwards25519.Point).SetBytes(unhex(t, y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		small = append(small, p, new(edwards25519.Point).Negate(p))
+	}
+	random := rand.New(rand.NewChaCha8([32]byte{}))
+	scalar := func(b []byte) *edwards25519.Scalar {
+		s, err := new(edwards25519.Scalar).SetUniformBytes(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	point := func() (*edwards25519.Scalar, []byte) {
+		b := make([]byte, 64)
+		if random.IntN(8) != 0 {
+			for i := range b {
+				b[i] = byte(random.Uint32())
+			}
+		}
+		s := scalar(b)
+		p := new(edwards25519.Point).ScalarBaseMult(s)
+		return s, p.Add(p, small[random.IntN(len(small))]).Bytes()
+	}
+	valid := 0
+	for i := range 2000 {
+		message := binary.BigEndian.AppendUint32(nil, uint32(i))
+		secret, pub := point()
+		nonce, commitment := point()
+		h := sha512.Sum512(slices.Concat(commitment, pub, message))
+		all := slices.Concat(pub, commitment, new(edwards25519.Scalar).MultiplyAdd(scalar(h[:]), secret, nonce).Bytes())
+		if random.IntN(2) == 0 {
+			all[random.IntN(len(all))] = byte(random.Uint32())
+		}
+		pub, signature := all[:32], all[32:]
+		want := VerifyStrict(pub, message, signature)
+		key, ok := newVerifyingKey(pub)
+		if got := ok && key.verify(message, signature); got != want {
+			t.Errorf("verify(%x, %x, %x) = %v, want %v", pub, message, signature, got, want)
+		}
+		if want {
+			valid++
+		}
+	}
+	if valid < 100 {
+		t.Errorf("%d valid signatures, want 100 or more", valid)
 	}
 }
 
@@ -227,6 +300,29 @@ func TestVerifierRejectsBadConfiguration(t *testing.T) {
 		if v.SetDictionary(d) == nil {
 			t.Errorf("SetDictionary(%v) = nil, want an error", d)
 		}
+	}
+}
+
+func TestSetKeyAgain(t *testing.T) {
+	v := NewVerifier(1)
+	set := func(seed byte) *multiples {
+		t.Helper()
+		pub := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32)).Public().(ed25519.PublicKey)
+		if err := v.SetKey(&pb.PublicKey{Node: "n", Key: pub}); err != nil {
+			t.Fatal(err)
+		}
+		got := v.keys[keyID{node: "n"}].public
+		if !pub.Equal(got.encoded) {
+			t.Errorf("key after SetKey(%x) = %x", pub, got.encoded)
+		}
+		return got.negative()
+	}
+	first := set(1)
+	if set(1) != first {
+		t.Error("SetKey() with a known key calculated its multiples again")
+	}
+	if set(2) == first {
+		t.Error("SetKey() with a different key kept the multiples")
 	}
 }
 
