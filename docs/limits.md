@@ -225,7 +225,7 @@ Before you change the configuration of the CNI on a node, move the governed pods
 
 ## Upgrade of Laminar
 
-If a new version changes the layout of a map in the kernel, the agent copies the labels while the old and the new programs run. On a kernel with full preemption (`CONFIG_PREEMPT`), a task can stop at the entry of a program for the full time of the copy. The label of this one operation can then be lost. If this is not acceptable, move the governed pods to other nodes before such an upgrade. See [Upgrade](operations/upgrade.md).
+If a new version changes the layout of a map in the kernel, the agent copies the labels while the old and the new programs run. On a kernel with full or lazy preemption (`CONFIG_PREEMPT` or `CONFIG_PREEMPT_LAZY`), a task can stop at the entry of a program for the full time of the copy. The label of this one operation can then be lost. If this is not acceptable, move the governed pods to other nodes before such an upgrade. See [Upgrade](operations/upgrade.md).
 
 `helm uninstall` removes the programs and the maps from each node. After that, the pods have no labels and no guards. If you delete the DaemonSet `node` by a different method, the kernel keeps the programs and the last rules until the machine restarts. See [Remove Laminar](operations/upgrade.md#remove-laminar).
 

@@ -105,13 +105,13 @@ If a new version changes the layout of a map, the agent makes a new map and copi
 
 A change of a map also ends the open connections of the node that go through the wire proxy. With the chart, each upgrade ends these connections, because the wire proxy stops too.
 
-On a kernel with full preemption, one operation can lose its label during this copy. [Limits](../limits.md#upgrade-of-laminar) describes the condition. This command on a node shows if the kernel has full preemption:
+On a kernel with full or lazy preemption, one operation can lose its label during this copy. [Limits](../limits.md#upgrade-of-laminar) describes the condition. This command on a node shows the preemption of the kernel. If it shows no line, the kernel has neither mode:
 
 ```sh
-grep -E '^CONFIG_PREEMPT(_DYNAMIC)?=' /boot/config-"$(uname -r)"
+grep -E '^CONFIG_PREEMPT(_LAZY|_DYNAMIC)?=' /boot/config-"$(uname -r)"
 ```
 
-`CONFIG_PREEMPT_DYNAMIC=y` means that the kernel can change the mode. The file `/sys/kernel/debug/sched/preempt` then has the active mode in parentheses.
+`CONFIG_PREEMPT_DYNAMIC=y` means that the kernel can change the mode. The file `/sys/kernel/debug/sched/preempt` then has the active mode in parentheses. The condition applies to the modes `full` and `lazy`.
 
 If the loss of this label is not acceptable, move the governed pods to other nodes before you upgrade the node.
 
