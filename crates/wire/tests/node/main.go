@@ -316,6 +316,8 @@ func (n *node) hostPod(name string, to netip.Addr) (r reply, err error) {
 	veth := &netlink.Veth{
 		LinkAttrs: netlink.LinkAttrs{Name: "node", MasterIndex: n.index, Flags: net.FlagUp},
 		PeerName:  fmt.Sprintf("wire%d", os.Getpid()), PeerNamespace: netlink.NsFd(home),
+		// Without an address, udev changes the random one later, and the pod sends to the old one.
+		PeerHardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, 1},
 	}
 	if err := n.bridge.LinkAdd(veth); err != nil {
 		return r, err
