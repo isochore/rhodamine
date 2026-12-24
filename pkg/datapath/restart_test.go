@@ -221,8 +221,9 @@ func (w *wireJoins) run(pin string) error {
 		return err
 	}
 	defer func() { unmap() }()
+	const limit = (64 + 2*255) * wireSlots / 2 // each slot has this number of different changes
 	start := time.Now()
-	for step := 0; !w.stop.Load(); step++ {
+	for step := 0; !w.stop.Load() && step < limit; step++ {
 		slot := wireSlots/2 + step%(wireSlots/2)
 		var l lattice.Label
 		switch change := step / (wireSlots / 2); {
@@ -230,13 +231,12 @@ func (w *wireJoins) run(pin string) error {
 			l = lattice.Label{Integrity: 255, Compartments: 1 << change}
 		case change < 64+255:
 			l = lattice.Label{Integrity: 255, Secrecy: uint8(change - 63)}
-		case change < 64+2*255:
-			l = lattice.Label{Integrity: uint8(64 + 2*255 - 1 - change)}
 		default:
-			return errors.New("no more changes: the migration is too slow for this test")
+			l = lattice.Label{Integrity: uint8(64 + 2*255 - 1 - change)}
 		}
-		for time.Since(start) < time.Duration(step)*4*time.Microsecond {
-			// The number of changes is limited, so they must not end before the migration.
+		// The pauses become longer, so the changes do not end before a slow migration.
+		pause := time.Duration(step) * 4 * time.Microsecond * limit / time.Duration(limit-step)
+		for time.Since(start) < pause && !w.stop.Load() {
 			continue
 		}
 		for {

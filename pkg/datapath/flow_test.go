@@ -341,6 +341,8 @@ func TestManyFlows(t *testing.T) {
 	n, p, w := redirectNode(t)
 	proxy := n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort)
 	const clients, rounds = 16, 32
+	// The clients do not wait for accept(), and a full queue of the listener loses packets.
+	proxy.listen(t, clients*rounds)
 	var group sync.WaitGroup
 	for client := range clients {
 		group.Go(func() {
