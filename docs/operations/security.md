@@ -276,7 +276,7 @@ After a restart of a node, the directory `/run` is empty, and the agent has no s
 * the pods in the network of the node
 * the pods that have a running container when the agent loads the programs into the kernel
 
-Add each namespace that has a pod which the controller or the pod network needs, for example the namespace of the SPIRE server.
+Add each namespace that has a pod which the controller, the agent, or the pod network needs, for example the namespaces of the SPIRE server and of the SPIFFE CSI driver.
 
 > [!NOTE]
 > A pod in a bootstrap namespace can use the network before its policy arrives. Do not run applications with sensitive data in these namespaces.

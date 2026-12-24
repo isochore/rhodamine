@@ -291,7 +291,7 @@ With `spiffe.enabled: true`, the controller, the agents, and the enforcers authe
 
 * An agent of SPIRE and the SPIFFE CSI driver `csi.spiffe.io` run on each node, also on the nodes of the control plane.
 * The name of the socket in the volume of the driver is `spire-agent.sock`. This is the default of the Helm chart of SPIRE.
-* The namespace of the SPIRE server is in `agent.bootstrapNamespaces`.
+* The namespaces of the SPIRE server and of the CSI driver are in `agent.bootstrapNamespaces`.
 * SPIRE has an entry for each of these SPIFFE IDs:
 
 | Pods | ServiceAccount in `laminar-system` | Path of the SPIFFE ID |
@@ -300,35 +300,83 @@ With `spiffe.enabled: true`, the controller, the agents, and the enforcers authe
 | `node` | `agent` | `/laminar/node/<name of the Kubernetes node>` |
 | `enforcer` | `enforcer` | `/laminar/gateway` |
 
-The controller finds the node only from its ID, so each node must have its own entry. An entry with the name of a different node gives one node the identity of the other one. The controller manager of SPIRE can make the entries. This object makes those of the pods `node`:
+The controller finds the node only from its ID, so each node must have its own entry. An entry with the name of a different node gives one node the identity of the other one. Laminar uses the first SVID that SPIRE gives, so no other entry must select these pods. The default entry of the SPIRE chart is only for pods without a different entry.
 
-```yaml
-apiVersion: spire.spiffe.io/v1alpha1
-kind: ClusterSPIFFEID
-metadata:
-  name: laminar-node
-spec:
-  className: spire-server-spire
-  spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/node/{{ .PodSpec.NodeName }}"
-  namespaceSelector:
-    matchLabels:
-      kubernetes.io/metadata.name: laminar-system
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/component: node
-```
+These steps install SPIRE and make the entries. They are tested with version 0.31.2 of the chart, which has SPIRE 1.16.1:
 
-`className` depends on your installation of SPIRE. For the other two IDs, use the components `controller` and `enforcer`, and a template with a constant path.
+1. Write the values of SPIRE to `spire.yaml`. Use your own names in `clusterName`, `trustDomain`, and `caSubject`, because the chart rejects its example values. The tolerations are necessary for the nodes of the control plane:
 
-Set these values of Laminar:
+   ```yaml
+   global:
+     spire:
+       recommendations: {enabled: true}
+       namespaces: {create: true}
+       clusterName: production
+       trustDomain: prod.example.org
+       caSubject: {country: JP, organization: Example Insurance, commonName: prod.example.org}
+   spire-agent:
+     tolerations: [{operator: Exists}]
+   spiffe-csi-driver:
+     tolerations: [{operator: Exists}]
+   ```
 
-```yaml
-spiffe:
-  enabled: true
-  trustDomain: example.org
-agent:
-  bootstrapNamespaces: [kube-system, spire-server]
-```
+2. Install the two charts:
+
+   ```sh
+   repo=https://spiffe.github.io/helm-charts-hardened/
+   helm install spire-crds spire-crds --repo $repo --version 0.6.1 --namespace spire-mgmt --create-namespace
+   helm install spire spire --repo $repo --version 0.31.2 --namespace spire-mgmt --values spire.yaml --wait
+   ```
+
+3. Apply an entry for each component. `className` is `<namespace>-<name>` of the Helm release of SPIRE:
+
+   ```yaml
+   apiVersion: spire.spiffe.io/v1alpha1
+   kind: ClusterSPIFFEID
+   metadata:
+     name: laminar-controller
+   spec:
+     className: spire-mgmt-spire
+     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/controller"
+     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: laminar-system}}
+     podSelector: {matchLabels: {app.kubernetes.io/component: controller}}
+   ---
+   apiVersion: spire.spiffe.io/v1alpha1
+   kind: ClusterSPIFFEID
+   metadata:
+     name: laminar-node
+   spec:
+     className: spire-mgmt-spire
+     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/node/{{ .PodSpec.NodeName }}"
+     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: laminar-system}}
+     podSelector: {matchLabels: {app.kubernetes.io/component: node}}
+   ---
+   apiVersion: spire.spiffe.io/v1alpha1
+   kind: ClusterSPIFFEID
+   metadata:
+     name: laminar-enforcer
+   spec:
+     className: spire-mgmt-spire
+     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/gateway"
+     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: laminar-system}}
+     podSelector: {matchLabels: {app.kubernetes.io/component: enforcer}}
+   ```
+
+4. Set these values of Laminar. With the values of step 1, the SPIRE server is in `spire-server`, and the CSI driver is in `spire-system`:
+
+   ```yaml
+   spiffe:
+     enabled: true
+     trustDomain: prod.example.org
+   agent:
+     bootstrapNamespaces: [kube-system, spire-server, spire-system]
+   ```
+
+The components read each new SVID without a restart. If SPIRE stops, open streams between the components continue, also after the end of an SVID. A component that starts at that time waits for its SVID and writes `no SVID from the SPIFFE Workload API`. It has these effects:
+
+* A pod `node` is not ready. Its node keeps its labels and guards and registers new pods from the saved configuration. The flows between governed pods through its new wire proxy fail, because the other nodes do not have its keys.
+* After a restart of the machine, the node has no saved configuration. New pods outside the bootstrap namespaces have no network.
+* A pod of the controller restarts until it has an SVID. Kubernetes waits up to 5 minutes between two restarts. If SPIRE operates again and you cannot wait, delete the pod.
 
 `spiffe.trustDomain` is also the trust domain in the [IDs of the workloads](guides/declassification.md), which Laminar writes in each label that it signs. Laminar makes these IDs from the namespace and the ServiceAccount of the pod, and does not read them from SPIRE.
 

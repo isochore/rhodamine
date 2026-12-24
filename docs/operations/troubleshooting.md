@@ -121,7 +121,7 @@ If the log has the message `the pod is registered`, the pod has a network. Conti
 | `the register operation failed`, with the error `policy set <name> is not in the configuration` | The controller did not send the policies of the pod. | See [A policy is not accepted](#a-policy-is-not-accepted). |
 | `the register operation failed`, with the error `all <number> label slots are in use` | A node has more slots than it can have pods. The slots of removed pods are thus not free: the agent keeps a slot for one minute, and until the wire proxy reports that it does not use the pod. `laminar_agent_pods{state="removed"}` has the number of these pods. | Examine the container `wire` and the metric `laminar_agent_wire_connected`. If the proxy runs, start it again. |
 | `the scan operation failed` | The agent cannot read the pods of the container runtime. | Set `--runtime-socket` to the CRI socket of the node. |
-| No message about the pod, but `no connection to the controller` since the start of the agent | An agent that never had a configuration registers only the pods of `--bootstrap-namespaces`, and the pods that ran before the programs were in the kernel. | See [A node is not connected](#a-node-is-not-connected). |
+| No message about the pod, but `no connection to the controller` or `no SVID from the SPIFFE Workload API` since the start of the agent | An agent that never had a configuration registers only the pods of `--bootstrap-namespaces`, and the pods that ran before the programs were in the kernel. | See [A node is not connected](#a-node-is-not-connected). |
 | No message about the pod, but the controller writes `a policy is not valid, so nodes do not register its pods` | A policy that selects the pod does not compile. | See [A policy is not accepted](#a-policy-is-not-accepted). |
 | No message about the pod, but the controller writes `nodes do not register a new pod of the namespace` | The policies of the namespace are above a limit, and the controller has no policy set for the pod. | See the reason `TooLarge` in [A policy is not accepted](#a-policy-is-not-accepted). |
 
@@ -361,7 +361,7 @@ The labels and the guards of a node stay active without a connection, but new po
 ```sh
 kubectl get flownodes
 kubectl describe flownode node-a
-kubectl logs --namespace laminar-system node-7xk2p --container agent | grep 'no connection to the controller'
+kubectl logs --namespace laminar-system node-7xk2p --container agent | grep -E 'no connection to the controller|no SVID'
 ```
 
 If the reason of the condition `Connected` is `NodeDeleted`, the Kubernetes node does not exist. No correction is necessary: the controller deletes the `FlowNode` when the storage keys of the node end.
@@ -372,6 +372,9 @@ If the reason is `StreamClosed`, or if there is no `FlowNode` with the name of t
 | :--- | :--- | :--- |
 | No message, because the agent does not run | The agent stopped. | See [The pod `node` of Laminar does not start](#the-pod-node-of-laminar-does-not-start). |
 | It contains `Error while dialing` | The controller does not run, the address in `--controller-address` is wrong, or a NetworkPolicy blocks the port 9443. | Examine the Deployment `controller` and the NetworkPolicies. The agent connects again in 45 seconds or less after the controller is ready. |
+| It contains `unexpected ID` with a SPIFFE ID | `spiffe.trustDomain` is not the trust domain of SPIRE, or the entry of the controller has a wrong path. | Correct the value or the entry. See [SPIFFE](../installation.md#spiffe). |
+| It contains `tls: bad certificate`, and `spiffe.enabled` is `true` | The controller does not accept the SVID of the node. The SVID ended, or `spiffe.trustDomain` of the controller is not the trust domain of SPIRE. | Examine the agent of SPIRE on the node, and compare the trust domains. |
+| No such message, but `no SVID from the SPIFFE Workload API` | SPIRE does not answer (`Error while dialing`), or it has no entry for the pod (`no identity issued`). | Examine the agent of SPIRE on the node, and the entries. The agent tries again after 30 seconds or less. |
 | It contains `reading the CA of the controller` or `reading the ServiceAccount token` | A volume of the agent is absent. | Compare the volumes of the DaemonSet with the chart. |
 | It contains `the client has no valid credentials` | The API server does not accept the token, or the token is not bound to a pod that exists. | Delete the pod `node` to get a new token. |
 | It contains `is not an agent or an enforcer` | The ServiceAccount is not the one in `--agent-service-account` of the controller. | Correct the flag or the ServiceAccount. |
