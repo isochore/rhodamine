@@ -200,10 +200,13 @@ const (
 	geneveVarUnusedEvent         = "unused_event"
 	geneveVarUnusedEventKind     = "unused_event_kind"
 	geneveVarUnusedFlowDirection = "unused_flow_direction"
+	geneveVarUnusedFlowKeys      = "unused_flow_keys"
 	geneveVarUnusedGuardKind     = "unused_guard_kind"
 	geneveVarUnusedPeerFlag      = "unused_peer_flag"
 	geneveVarUnusedPodFlag       = "unused_pod_flag"
+	geneveVarUnusedRemote        = "unused_remote"
 	geneveVarUnusedRuleFlag      = "unused_rule_flag"
+	geneveVarUnusedSock          = "unused_sock"
 )
 
 // loadGeneve returns the embedded CollectionSpec for geneve.
@@ -286,10 +289,13 @@ type geneveVariableSpecs struct {
 	UnusedEvent         *ebpf.VariableSpec `ebpf:"unused_event"`
 	UnusedEventKind     *ebpf.VariableSpec `ebpf:"unused_event_kind"`
 	UnusedFlowDirection *ebpf.VariableSpec `ebpf:"unused_flow_direction"`
+	UnusedFlowKeys      *ebpf.VariableSpec `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
 	UnusedPeerFlag      *ebpf.VariableSpec `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
+	UnusedRemote        *ebpf.VariableSpec `ebpf:"unused_remote"`
 	UnusedRuleFlag      *ebpf.VariableSpec `ebpf:"unused_rule_flag"`
+	UnusedSock          *ebpf.VariableSpec `ebpf:"unused_sock"`
 }
 
 // geneveObjects contains all objects after they have been loaded into the kernel.
@@ -368,10 +374,13 @@ type geneveVariables struct {
 	UnusedEvent         *ebpf.Variable `ebpf:"unused_event"`
 	UnusedEventKind     *ebpf.Variable `ebpf:"unused_event_kind"`
 	UnusedFlowDirection *ebpf.Variable `ebpf:"unused_flow_direction"`
+	UnusedFlowKeys      *ebpf.Variable `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.Variable `ebpf:"unused_guard_kind"`
 	UnusedPeerFlag      *ebpf.Variable `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.Variable `ebpf:"unused_pod_flag"`
+	UnusedRemote        *ebpf.Variable `ebpf:"unused_remote"`
 	UnusedRuleFlag      *ebpf.Variable `ebpf:"unused_rule_flag"`
+	UnusedSock          *ebpf.Variable `ebpf:"unused_sock"`
 }
 
 // genevePrograms contains all programs after they have been loaded into the kernel.

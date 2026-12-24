@@ -285,10 +285,13 @@ const (
 	coreVarUnusedEvent         = "unused_event"
 	coreVarUnusedEventKind     = "unused_event_kind"
 	coreVarUnusedFlowDirection = "unused_flow_direction"
+	coreVarUnusedFlowKeys      = "unused_flow_keys"
 	coreVarUnusedGuardKind     = "unused_guard_kind"
 	coreVarUnusedPeerFlag      = "unused_peer_flag"
 	coreVarUnusedPodFlag       = "unused_pod_flag"
+	coreVarUnusedRemote        = "unused_remote"
 	coreVarUnusedRuleFlag      = "unused_rule_flag"
+	coreVarUnusedSock          = "unused_sock"
 )
 
 // loadCore returns the embedded CollectionSpec for core.
@@ -405,10 +408,13 @@ type coreVariableSpecs struct {
 	UnusedEvent         *ebpf.VariableSpec `ebpf:"unused_event"`
 	UnusedEventKind     *ebpf.VariableSpec `ebpf:"unused_event_kind"`
 	UnusedFlowDirection *ebpf.VariableSpec `ebpf:"unused_flow_direction"`
+	UnusedFlowKeys      *ebpf.VariableSpec `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
 	UnusedPeerFlag      *ebpf.VariableSpec `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
+	UnusedRemote        *ebpf.VariableSpec `ebpf:"unused_remote"`
 	UnusedRuleFlag      *ebpf.VariableSpec `ebpf:"unused_rule_flag"`
+	UnusedSock          *ebpf.VariableSpec `ebpf:"unused_sock"`
 }
 
 // coreObjects contains all objects after they have been loaded into the kernel.
@@ -494,10 +500,13 @@ type coreVariables struct {
 	UnusedEvent         *ebpf.Variable `ebpf:"unused_event"`
 	UnusedEventKind     *ebpf.Variable `ebpf:"unused_event_kind"`
 	UnusedFlowDirection *ebpf.Variable `ebpf:"unused_flow_direction"`
+	UnusedFlowKeys      *ebpf.Variable `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.Variable `ebpf:"unused_guard_kind"`
 	UnusedPeerFlag      *ebpf.Variable `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.Variable `ebpf:"unused_pod_flag"`
+	UnusedRemote        *ebpf.Variable `ebpf:"unused_remote"`
 	UnusedRuleFlag      *ebpf.Variable `ebpf:"unused_rule_flag"`
+	UnusedSock          *ebpf.Variable `ebpf:"unused_sock"`
 }
 
 // corePrograms contains all programs after they have been loaded into the kernel.

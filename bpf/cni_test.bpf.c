@@ -18,6 +18,10 @@ volatile __u32 service, endpoint; /* network byte order */
 __u32 own_options;  /* packets that arrived with the option of this CNI */
 __u32 options_size; /* of the last packet that arrived */
 
+/* See unused_remote in event.h. */
+const struct bpf_sock *unused_sock __attribute__((unused));
+const struct bpf_flow_keys *unused_flow_keys __attribute__((unused));
+
 struct cni_option {
 	__be16 class;
 	__u8 type;

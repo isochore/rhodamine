@@ -16,17 +16,19 @@ import (
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	cniProgFromPod      = "from_pod"
-	cniProgFromService  = "from_service"
-	cniProgFromTunnel   = "from_tunnel"
-	cniProgTamper       = "tamper"
-	cniProgToService    = "to_service"
-	cniVarEndpoint      = "endpoint"
-	cniVarOptionsSize   = "options_size"
-	cniVarOwnOptions    = "own_options"
-	cniVarRemoteAddress = "remote_address"
-	cniVarService       = "service"
-	cniVarTunnelIndex   = "tunnel_index"
+	cniProgFromPod       = "from_pod"
+	cniProgFromService   = "from_service"
+	cniProgFromTunnel    = "from_tunnel"
+	cniProgTamper        = "tamper"
+	cniProgToService     = "to_service"
+	cniVarEndpoint       = "endpoint"
+	cniVarOptionsSize    = "options_size"
+	cniVarOwnOptions     = "own_options"
+	cniVarRemoteAddress  = "remote_address"
+	cniVarService        = "service"
+	cniVarTunnelIndex    = "tunnel_index"
+	cniVarUnusedFlowKeys = "unused_flow_keys"
+	cniVarUnusedSock     = "unused_sock"
 )
 
 // loadCni returns the embedded CollectionSpec for cni.
@@ -88,12 +90,14 @@ type cniMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type cniVariableSpecs struct {
-	Endpoint      *ebpf.VariableSpec `ebpf:"endpoint"`
-	OptionsSize   *ebpf.VariableSpec `ebpf:"options_size"`
-	OwnOptions    *ebpf.VariableSpec `ebpf:"own_options"`
-	RemoteAddress *ebpf.VariableSpec `ebpf:"remote_address"`
-	Service       *ebpf.VariableSpec `ebpf:"service"`
-	TunnelIndex   *ebpf.VariableSpec `ebpf:"tunnel_index"`
+	Endpoint       *ebpf.VariableSpec `ebpf:"endpoint"`
+	OptionsSize    *ebpf.VariableSpec `ebpf:"options_size"`
+	OwnOptions     *ebpf.VariableSpec `ebpf:"own_options"`
+	RemoteAddress  *ebpf.VariableSpec `ebpf:"remote_address"`
+	Service        *ebpf.VariableSpec `ebpf:"service"`
+	TunnelIndex    *ebpf.VariableSpec `ebpf:"tunnel_index"`
+	UnusedFlowKeys *ebpf.VariableSpec `ebpf:"unused_flow_keys"`
+	UnusedSock     *ebpf.VariableSpec `ebpf:"unused_sock"`
 }
 
 // cniObjects contains all objects after they have been loaded into the kernel.
@@ -126,12 +130,14 @@ func (m *cniMaps) Close() error {
 //
 // It can be passed to loadCniObjects or ebpf.CollectionSpec.LoadAndAssign.
 type cniVariables struct {
-	Endpoint      *ebpf.Variable `ebpf:"endpoint"`
-	OptionsSize   *ebpf.Variable `ebpf:"options_size"`
-	OwnOptions    *ebpf.Variable `ebpf:"own_options"`
-	RemoteAddress *ebpf.Variable `ebpf:"remote_address"`
-	Service       *ebpf.Variable `ebpf:"service"`
-	TunnelIndex   *ebpf.Variable `ebpf:"tunnel_index"`
+	Endpoint       *ebpf.Variable `ebpf:"endpoint"`
+	OptionsSize    *ebpf.Variable `ebpf:"options_size"`
+	OwnOptions     *ebpf.Variable `ebpf:"own_options"`
+	RemoteAddress  *ebpf.Variable `ebpf:"remote_address"`
+	Service        *ebpf.Variable `ebpf:"service"`
+	TunnelIndex    *ebpf.Variable `ebpf:"tunnel_index"`
+	UnusedFlowKeys *ebpf.Variable `ebpf:"unused_flow_keys"`
+	UnusedSock     *ebpf.Variable `ebpf:"unused_sock"`
 }
 
 // cniPrograms contains all programs after they have been loaded into the kernel.

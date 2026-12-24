@@ -23,6 +23,15 @@ struct remote {
 	__u8 pad;
 };
 
+/*
+ * clang 18 declares a type that only members of a structure point to at the end of BTF,
+ * and the order of these declarations depends on its memory addresses. These pointers
+ * put the full types into BTF, so the objects are the same after each build.
+ */
+const struct remote *unused_remote __attribute__((unused));
+const struct bpf_sock *unused_sock __attribute__((unused));
+const struct bpf_flow_keys *unused_flow_keys __attribute__((unused));
+
 struct report {
 	__u64 cgroup_id;
 	const struct label *label;
