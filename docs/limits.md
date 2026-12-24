@@ -1,0 +1,314 @@
+# Limits
+
+This document has the known limits of Laminar, the effect of each limit, and what you can do. The first sections have the conditions in which data can go out of a pod without its label or without a guard. The later sections have the limits of protocols and sizes, where Laminar stops the traffic.
+
+## Data that Laminar does not see
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A pod that no policy selects has no label. | If a governed pod sends data to it, the label is lost. The pod can send the data to all destinations. | Use a policy with `workloadSelector: {}` in each namespace with sensitive data. Add a guard for each destination without a policy. |
+| A node has no enforcement until an agent starts on it. The conditions are a new node, a restart of the machine, and a node on which the agent cannot run. | A pod on the node has a network, but no label and no guard. When the agent starts, the pod gets the labels of its Secrets and volumes, and not those of its earlier network traffic. The condition `PodsConfined` of the policy is false. | See [Nodes without the agent](installation.md#nodes-without-the-agent). Delete each pod that started before the agent. |
+| Laminar does not check writes to a volume. | A pod with a high label can write data to a volume that has a lower declared label. A second pod then reads the data with the lower label. | Give the PersistentVolumeClaim the highest label of the pods that write to it. Use one volume for each type of data. |
+| A cache or a database gives its declared label to each reader. | Laminar does not know which record a pod reads. | Use one store for each type of data. |
+| The kubelet carries the data of `kubectl exec`, `attach`, and `port-forward`, and the logs of a container. | No guard applies to this data. | Limit these permissions with RBAC. Protect the log collector in the same way as the data. |
+| The kubelet copies text from a pod to the Kubernetes API. Examples are the termination message, the output of an `exec` probe that fails, and the status message of a gRPC probe. Another example is the body of an HTTP probe that redirects to a different host. | A pod with a label can put data into its status or into an `Event` object. No guard applies to this data. | Limit the permission to read pods and events. Protect a tool that exports events in the same way as the data. |
+| A PersistentVolumeClaim that is a copy of a different claim (`dataSource`, `dataSourceRef`), or that comes from a VolumeSnapshot, does not get the annotations of the original. | The copy has no label, and a pod that reads it keeps its label. | Write the annotations in the manifest of the copy. |
+| ConfigMaps, image pull Secrets, `hostPath` and `emptyDir` volumes, and Secrets from a CSI driver have no label. | A pod that reads them keeps its label. | Put sensitive data in a Secret or a PersistentVolumeClaim with annotations. |
+| Laminar does not see that a pod reads a Secret from the Kubernetes API. | The pod does not get the label of the Secret. | Add a source for the address of the API server. |
+| A pod that can send to a destination can encode data in the time between packets, or in the selection of the destination. | The guard permits the packets. | Limit the permitted destinations. |
+| Laminar does not examine the content of data. | A label is correct only if the policies and the annotations describe the sources correctly. | Examine the events in the mode `Audit` before you use `Enforce`. |
+| A declassifier can return data that it did not change correctly. | The proxy limits the label that a declassifier can lower, but it does not check the content. | Review the code of the declassifier. Keep the [receipts](guides/declassification.md#receipts). |
+| The destination of a declassified request sees the HTTP version and the [form of the target](guides/declassification.md#request). The declassifier does not see them. | An application can send approximately two bits of data with each request, and the declassifier cannot examine them. | Use a guard with the action `Deny` if this is too much for your data. |
+
+### Cloud metadata server
+
+The address `169.254.169.254` is in the default value of `internalCIDRs`. The data of the metadata server of a cloud provider, for example credentials, thus gives no label to a pod. Block this address with a NetworkPolicy, or add a source for it:
+
+```yaml
+sources:
+  - name: metadata
+    match:
+      cidrBlocks: ["169.254.169.254/32"]
+    applyLabel:
+      secrecyTier: 192
+      integrityTier: 255
+```
+
+A guard with `cidrBlocks: ["0.0.0.0/0"]` includes this address.
+
+## Privileges and trust
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A governed pod can have `privileged`, `hostPID`, `hostIPC`, a `hostPath` volume, or an added capability such as `CAP_NET_ADMIN`. | The pod can avoid the guards. | Use the Pod Security level `baseline` for the namespaces of governed pods. Monitor the condition `PodsConfined` of each policy. |
+| A governed pod ran before the agent loaded its programs, for example after a restart of the machine. | The label of the pod does not contain its traffic from that time, and no later step can find it. The condition `PodsConfined` of the policy is false while the container from that time runs. A volume can still have data from that time after a restart of the container. | Use the [taint and the procedure for a restart](installation.md#nodes-without-the-agent). Delete the pod to get a correct label. |
+| Kubernetes gives the start of a container in full seconds, and the clock of the node can change. | The condition `PodsConfined` does not find a container that started less than one second before the enforcement. After a step of the clock, the comparison can be incorrect. | After a restart of a machine, delete the pods that ran before the agent. |
+| The init container of a service mesh needs `CAP_NET_ADMIN`. | The pod has a privilege that can avoid the guards. | Use the CNI mode of the mesh. |
+| A node has no process hooks. | A container with the capability `CAP_NET_RAW`, which many container runtimes give by default, can open `AF_PACKET` sockets. No guard applies to their packets. The packets can also go to the wire proxy as data of a different process of the same network namespace. | Use nodes with process hooks, or use the Pod Security level `restricted`, which removes this capability. |
+| A pod runs in a sandbox with its own network stack, such as Kata Containers (`runtimeClassName`). | The packets do not come from a socket of the kernel of the node. No guard applies to them, the pod gets no labels, and it has a network before its registration. The condition `PodsConfined` of the policy is false. This condition does not find a sandbox that is the default runtime of the node, because the pod then has no `runtimeClassName`. | Do not use Laminar as the protection for such a pod. Run it on different nodes, and limit its network with a NetworkPolicy. If a runtime class uses the kernel of the node, add its name to the chart value `controller.nodeKernelRuntimeClasses`. |
+| A pod uses the network of the node (`hostNetwork: true`). | The pod is never blocked before its registration. It does not get the labels of other governed pods through the wire proxy. | Do not use the network of the node for governed pods. The level `baseline` rejects it. |
+| A person has root on a node. | The person controls the labels of this node, and can sign an envelope with each label and each workload ID. | See [Root on a node](operations/security.md#root-on-a-node). |
+| The controller has the permission to list Secrets. | RBAC cannot limit this permission to metadata. | Limit the access to the namespace of Laminar. |
+| A person can change or delete a `FlowLatticePolicy`. | The person can remove its guards. | Limit write access with RBAC. |
+| A person can change the annotations of a Secret or a PersistentVolumeClaim. | New pods do not get the label. | Limit write access with RBAC. |
+
+## Labels and scopes
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A label does not go down. | In `SandboxScope`, a pod keeps its label until you delete the pod. A container that starts again has the same label. | Use one pod for each task with sensitive data, or use a different scope. |
+| Laminar does not know the data that a pod received before a policy selected it. | The pod has the labels of its Secrets and volumes, but not the labels of earlier network traffic. | Start the pod again after you add the first policy. |
+| The labels are in the memory of the kernel. A restart of the machine deletes them. | A pod that starts again on the node has only the labels of its Secrets and volumes. It loses the labels of its earlier network traffic. The data in its `emptyDir` volumes stays, because the pod was not removed from the node. | Drain the node before a restart. After a restart without a drain, delete the governed pods of the node. An `emptyDir` volume with `medium: Memory` loses its data at the restart. |
+| In `TaskScope`, processes of one pod can exchange data through files, shared memory, Unix sockets, and loopback connections. | The label does not move with this data. | Use `TaskScope` only if the processes do not exchange sensitive data. |
+| In `TaskScope`, a process can send an open file to a different process. | Only the process that opened the file has the label. | Use `SandboxScope` for programs that do this. |
+| In `TaskScope`, MPTCP sockets are not available. | The kernel returns `ENOPROTOOPT`, and an application with a fallback uses TCP. | None is necessary for most applications. |
+| `TaskScope` needs process hooks and Linux 6.6. | On other nodes, the pod uses `SandboxScope`, which is stricter. | Examine the column `TaskScope` of `kubectl get flownodes`. |
+| In `ContextLeaseScope`, a process can keep data after a lease ends. | A later lease does not have the label of the data. An attacker who controls the process can use this. | Use `SandboxScope` for code that you do not trust. |
+| In `ContextLeaseScope`, data on a connection that is not HTTP goes into the direct label. | Each lease gets this label. | Use a lease only for servers that get sensitive data through HTTP. |
+| In `ContextLeaseScope`, work after the response and background tasks have no lease. | The request carries the label of the pod. | Complete the outbound requests before the response. |
+
+[Context leases](guides/context-leases.md#limits) has more details of the last three limits.
+
+## Policies
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A policy has 64 sources and 64 guards at most. | The API server rejects a larger policy. | Use more than one policy. |
+| A policy selects pods only in its own namespace. | There is no policy for the full cluster. | Add a policy to each namespace. |
+| The dictionary has 64 compartments at most, because a label has one bit for each. | The API server rejects a larger dictionary. | Use one compartment for each type of data, and not for each application. |
+| One change can increase `spec.epoch` of the dictionary by 255 at most. | The controller refuses a larger step. The stored compartments stay in use. | Use the next number. |
+| The wire proxy finds the addresses of a wildcard name only in DNS answers. | A pod that connects to a fixed address without a DNS query does not get the source or the guard. | Use a CIDR block, a Service, or an exact name for a source with secrecy. Add a guard for `0.0.0.0/0` and `::/0`. |
+| No guard applies to the TCP replies of a pod to a process of the node that is not in a pod, for example the kubelet. A guard in the mode `Audit` thus makes no event for such a reply. | A client of a proxy that `systemd` starts on the node can get data from a pod with a label through this proxy. | Run the proxies of a node as pods. Limit access to the other proxies of the node. |
+| This exception does not apply if the process of the node connects to the ClusterIP of a Service, or if it uses MPTCP. | A guard for the addresses of the nodes stops the reply if the label of the pod is too high. | Connect to the address of the pod with TCP. |
+| `FailOpenWithAlert` permits flows while the wire proxy does not operate. | The guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect at this time. This does not apply to a flow to a governed pod, which fails. | Do not use it for a guard against an attacker. |
+| When a node has no connection to the controller for more than 5 seconds, a new pod gets the default of its namespace. | The pod has all policies of the namespace and the labels of all its annotated Secrets and volumes. It keeps this label until you delete it. | Start the pod again when the controller operates. |
+| A new pod waits for its configuration, also in a namespace without a policy. The namespaces in `agent.bootstrapNamespaces` are the exception. | The pod has no network until the controller sends the configuration. If the controller is slow, an agent that has a configuration waits 5 seconds at most. | None is necessary if the controller operates. |
+| A node can miss the first policy of a namespace. This occurs if the controller does not send a new pod in 5 seconds, or if the node has no connection for more than 5 seconds. | The pod starts without a label and without guards. It gets the policies when the configuration arrives, but not the labels of its earlier network traffic. | Before you write the first policy of a namespace, make sure that all nodes are connected. Then start the pods again. |
+
+### Policies and Services of one namespace
+
+The controller has these limits for each namespace. Without them, a user who can write policies or Services in one namespace could stop the configuration of all nodes. You cannot change the limits.
+
+| Item | Maximum |
+| :--- | ---: |
+| Entries of policy sets | 65,536 |
+| Size of policy sets | 4 MiB |
+| Pairs of an address and a port, for all Services | 65,536 |
+| External addresses, for all Services | 4,096 |
+| Addresses, ports, and endpoints of one Service | 4 MiB |
+
+An entry is an address block, an excluded block, an address of a Service, or a DNS name, for one port and one protocol. It counts for each source and each guard that has it:
+
+* If a source or a guard has `ports`, each block and each name uses two entries for each port, one for TCP and one for UDP. If it has a block, Laminar adds one entry for each port and protocol.
+* A Service uses one entry for each address and port at which a client can connect to it. These are the [addresses that a Service selects](concepts/policies.md#services), so a node port uses one entry for each address of a node.
+* Each URL in `mcpServers` uses two entries, or two for each port in `ports`. If it has the name of a Service, it also uses the entries of the Service.
+* Each policy uses two entries, and one for each block in `internalCIDRs`.
+
+The controller applies the first two limits two times:
+
+* to the policy sets for the nodes together. These are the set with all policies of the namespace, which is the default of the namespace, and the sets of the pods. The default uses the space first. Pods that the same policies select have the same set.
+* to the policy sets for the gateways together. A gateway has one set for each policy.
+
+A Service counts if it has an external address, or a governed pod as an endpoint. Its addresses are the cluster addresses and the external addresses. All protocols count.
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| The set with all policies of the namespace is above a limit. | The condition `Accepted` of each policy is false, with the reason `TooLarge`. Nodes do not get this set, so it uses no space. A new pod gets its own set while the sets of the pods are below the limits. Each other new pod has no network. A pod that runs keeps its rules. | Decrease the number of blocks, ports, and references to Services. The message has the number of entries. |
+| The set with all policies and the sets of the pods together are above a limit, but the set with all policies is not. | The oldest pods keep their own sets. Each other pod gets all policies of the namespace, and the message of `Accepted` has the number of these pods. The source of a policy that does not select the pod can then replace `defaultExternalLabel` for an address block, also with a weaker label. Each new policy makes the set with all policies larger, and also the set of each pod that it selects. A younger pod can thus lose its own set. | Use fewer different combinations of policies, or decrease the number of blocks and ports. |
+| A policy refers to a Service of a different namespace. | The owner of the Service can add addresses until your policies are above a limit. If there are too many entries, the message has the name of the Service with the most entries. | Refer only to a Service whose owner you trust. |
+| The Services of the namespace, or one Service, are above a limit. | The oldest Services keep their space, and nodes do not get the others. A TCP connection of a governed pod to the cluster address of such a Service fails. A UDP packet with a label can arrive without its label. The log of the controller has the name of each such Service. | Monitor `laminar_controller_rejected_services`. Decrease the number of external addresses and ports. |
+
+### Addresses of a Service
+
+If an application connects to the cluster address of a Service, the pod sees only this address. The CNI or `kube-proxy` selects the endpoint outside the network of the pod. A source or a guard with a CIDR block that contains only the endpoints thus has no effect. The data gets no label, and the guard does not stop the flow. The same applies in the other direction. A CIDR block that contains only the cluster address does not apply to a connection to an endpoint.
+
+Use `kubernetesService` for a Service. It selects the cluster address and the endpoints. If you must use a CIDR block, include both ranges.
+
+For a TCP connection to a Service with governed pods, the wire proxy selects the endpoint. It then applies the rules for both addresses.
+
+An external address of a Service is an address in `externalIPs` or an address of its load balancer. Laminar assigns it to the Service if these conditions are true:
+
+* The address is not the cluster address of a Service, and it is not the address of a pod. The address of a node is permitted.
+* No older Service has the same address, port, and protocol. If one port of the Service does not satisfy this condition, the Service does not get the address for its other ports.
+* The Services of the namespace are below their [limits](#policies-and-services-of-one-namespace).
+
+The controller does not report a Service that loses an address because of the first two conditions. A source or a guard with `kubernetesService` applies to all external addresses of the Service, also if Laminar does not assign them to it.
+
+For UDP and the other protocols, the pod sees only the address of the Service, also in a reply. These limits apply:
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A pod with a label can send such a packet only to the cluster address. Each endpoint must be a governed pod on a node with Geneve. | The kernel stops the other packets. | Use TCP. |
+| A Service gets an endpoint on a node without Geneve. | Until the node of the sender gets this change, a packet with a label can go to the new endpoint, and the label is lost. | Enable Geneve on all nodes with governed pods, or use TCP. |
+| The source of a packet is a Service, or an address that is not a governed pod. | The receiver can also get the label of a different direct packet to the same pod. The label can be too high, but not too low. In `TaskScope`, only the process that receives the packet gets it. | Use TCP if you need the exact label. |
+| With Geneve, a pod sends UDP to a Service and is also the endpoint. | The kernel drops the reply. | Use the loopback address in the pod. |
+| The CNI makes its [Geneve device](#new-geneve-device-of-the-cni) again, and the Service also has an endpoint that is not a governed pod. | Until the programs are on the new device, a reply of a governed endpoint can arrive without its label. | Use a policy that selects all endpoints of the Service. |
+| The CNI makes its Geneve device again while the agent does not operate. A different governed pod on this node sends packets to the client all the time. | The label of an endpoint on a different node can be lost for more than 1 second. | Before you change the configuration of the CNI on a node, move the governed pods to other nodes. |
+
+### Node ports and replaced source addresses
+
+In these conditions, `kube-proxy` replaces the address of the sender with the address of a node. The label of the sender is then lost, also with Geneve. The first three conditions need `externalTrafficPolicy: Cluster`, which is the default of Kubernetes.
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A pod connects to a node port. | The sender sees the address of a node, and the endpoint also sees the address of a node. The labels are lost in both directions, also for TCP. | Use the cluster address. Add a guard and a source with `kubernetesService` for each such Service, because they include its node ports. |
+| A pod connects to an external address that Laminar does not [assign to the Service](#addresses-of-a-service). | The labels are lost in the same way as for a node port. | Use the cluster address. Add a guard and a source with `kubernetesService` for each such Service. |
+| A pod sends UDP to an external address or to the load balancer address of a Service. | The kernel stops the packet if the pod has a label. The label of the endpoint is lost in the reply, because the endpoint sends the reply to the address of a node. | Use the cluster address. |
+| `kube-proxy` operates with `masqueradeAll`. | The label of a UDP packet to the cluster address is lost in both directions. TCP through the wire proxy keeps its label. | Do not use this setting. If you must use it, use only TCP between governed pods. |
+
+### Open connections and DNS names
+
+A guard or a source with a DNS name applies to the addresses in the DNS answers. The wire proxy keeps an address for 60 seconds after the TTL of the answer. An open connection keeps the rules that it had, also after this time.
+
+If you add a guard with a DNS name, it does not apply to an open connection whose DNS answer ended. A guard with a new wildcard name applies to earlier DNS answers only if a name in the old policies also matched them. An application can keep an address from an earlier answer and connect to it without a new query. The guard applies after the application asks for the name again. To apply it to all connections, start the pods again, or use a CIDR block.
+
+If you add the TLS mode `Originate`, an open connection that does not go through the wire proxy continues to send plain text. The guards still apply to it. Start the pods again. See [Add the mode to a policy that is in use](guides/tls-interception.md#add-the-mode-to-a-policy-that-is-in-use).
+
+If you move or remove a compartment of the dictionary, the kernel cannot translate the rules of such a connection. It drops the packets, and the application must open the connection again.
+
+## Traffic between governed pods
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| Without Geneve, only TCP can carry a label to a governed pod. | A pod with a label cannot send UDP to a governed pod, or to a Service that has a governed pod. The kernel stops the packets. | Use TCP, or use a CNI with a Geneve device on Linux 6.6. |
+| Without Geneve, the node of the sender can learn an address too late. This applies to a new governed pod, and to a Service that gets its first governed pod. | A UDP packet with a label can arrive at the pod without its label. The time is the delay of the controller, or the full time that the node has no connection to the controller. The wire proxy of the receiver refuses TCP in this condition, and the client connects again. | Use TCP for sensitive data between governed pods. |
+| The clocks of two nodes differ by more than 5 seconds. | The receiver rejects the envelopes of HTTP requests. | Synchronize the clocks. Monitor `laminar_wire_clock_difference_seconds`. |
+| The Geneve option makes a packet 32 bytes larger. This applies to a packet that is not TCP and that fills the MTU of the pod. | The kernel divides the outer packet into two parts. If the Geneve device is a port of a bridge or of Open vSwitch, for example with Antrea, the kernel drops the packet. The application gets no error. | Set the MTU of the pods 32 bytes lower than the CNI does for Geneve. TCP through the wire proxy needs no change. |
+| Without the controller, the nodes accept the last keys only for `keys.emergencyValidity`. | After 24 hours by default, the flows between governed pods through the proxy fail. | Monitor the connection to the controller. |
+
+### New Geneve device of the CNI
+
+The programs that add and read the label option are on the Geneve device of the CNI. They process UDP and all other protocols, but not TCP, because the wire proxy carries the labels of TCP. If the CNI deletes this device and makes it again, the programs go away with the old device. The agent gets a message from the kernel and attaches the programs to the new device. If the agent does not operate at this time, it attaches them at its next start.
+
+Until then, the packets that are not TCP, between governed pods on this node and on other nodes, have these results:
+
+| Direction | Result |
+| :--- | :--- |
+| To a pod on this node | For 1 second at most after the last valid option from an address, a direct packet from this address can arrive with its old label. If the label of the sender increased in this time, the receiver does not get the new label. After this time, the kernel drops the packets. A reply from a [Service](#addresses-of-a-service) has more limits. |
+| From a pod on this node | The other node drops the packets, because the option is absent. No label is lost. |
+
+TCP connections through the wire proxy continue, and their labels stay correct.
+
+Before you change the configuration of the CNI on a node, move the governed pods to other nodes.
+
+## Upgrade of Laminar
+
+If a new version changes the layout of a map in the kernel, the agent copies the labels while the old and the new programs run. On a kernel with full preemption (`CONFIG_PREEMPT`), a task can stop at the entry of a program for the full time of the copy. The label of this one operation can then be lost. If this is not acceptable, move the governed pods to other nodes before such an upgrade. See [Upgrade](operations/upgrade.md).
+
+`helm uninstall` removes the programs and the maps from each node. After that, the pods have no labels and no guards. If you delete the DaemonSet `node` by a different method, the kernel keeps the programs and the last rules until the machine restarts. See [Remove Laminar](operations/upgrade.md#remove-laminar).
+
+## HTTP
+
+These limits apply to requests and responses that go through the wire proxy.
+
+| Item | Limit | Effect above the limit |
+| :--- | :--- | :--- |
+| Body with a CloudEvent, for a destination in the cluster | 4 MiB | Status 413 |
+| JSON body of a `POST` request without an envelope in its header, to a pod with an inbound proxy | 4 MiB | Status 413 |
+| MCP response without an envelope in its header | 4 MiB | Status 502 |
+| Body for a guard with `mcpTools` | 4 MiB | The proxy cannot read the name of the tool. All guards of the destination with `mcpTools` apply. |
+| Request or response of a declassifier | 4 MiB | The violation has the result `Deny` |
+| Events in one CloudEvents batch, or MCP and A2A messages in one JSON-RPC batch | 4096 | Status 413 for a request, and status 502 for a response |
+| One event of an SSE stream | 16 MiB, in the [memory limit of the pod](#wire-proxy) | The stream ends |
+| Headers of a message | 64 KiB | The proxy rejects the message |
+| Parallel streams on an HTTP/2 connection | 1024 | The client waits |
+| Time for the headers of a request | 60 seconds | The connection ends |
+
+The proxy cannot read these types of traffic. The label then applies to the connection, and each guard of the destination applies, also a guard with `httpMethods` or `mcpTools`:
+
+* TLS that the application starts, unless the policy has the TLS mode `Intercept`
+* WebSocket and `CONNECT`, after the first request
+* protocols that are not HTTP, Kafka, or NATS
+
+If a client opens a connection and does not send data, the proxy waits 500 milliseconds before it connects the server. A protocol in which the server speaks first, for example MySQL, has this delay at the start of each connection.
+
+## Kafka and NATS
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| Only messages have an envelope. Other data in the broker has none. Examples are the metadata of a committed offset, the names of topics and groups, and the description of a JetStream stream. | A pod can give data to a different pod through these fields. The second pod gets only the label of the source. | For code that you do not trust, give the source the highest label that the guards of the producers permit. |
+| The proxy supports a part of the protocols of [Kafka](guides/events-and-storage.md#kafka) and [NATS](guides/events-and-storage.md#nats), and it limits the size of a message. | A Kafka client that needs a later version cannot connect. The same applies to a NATS client or server without headers. If a message is too large, the proxy closes the connection. A consumer does not get a Kafka batch that is too large. | Use a client that supports version 12 of `Produce` and `Fetch`, or a NATS version with headers. Decrease the size of the batches and the messages. |
+| The proxy removes a Kafka record with an envelope that is not valid. | The offsets have a gap. | Monitor `laminar_wire_envelopes_rejected_total`. |
+| Kafka with TLS is opaque, unless the policy has the TLS mode `Intercept`. NATS with TLS after the `INFO` line is always opaque. | Messages have no envelope, and a consumer gets only the label of the source. | Use `Intercept` for Kafka. For an opaque broker, give the source the highest label that the guards of the producers permit. |
+| The proxy can receive a NATS message before it has the public key of the producer, for example after a new node starts. | The proxy does not deliver the message. JetStream sends it again if the consumer has an acknowledgment policy. NATS without JetStream does not send it again. | Use JetStream for messages that must not be lost. |
+| The storage key of a node ends 7 days after its rotation. | A governed consumer does not get older messages. | Set `keys.storageRetention` to the retention of the topic. The controller keeps 512 keys at most for each node, so the limit is approximately 500 days. A wire proxy that starts frequently decreases this time. |
+
+## DNS
+
+| Limit | Effect |
+| :--- | :--- |
+| A UDP answer can have 4096 bytes. | The client asks again with TCP. |
+| A query over TCP can have 4096 bytes. | The proxy closes the connection. |
+| Each listener of a pod accepts 512 parallel UDP queries and 64 TCP connections. | The proxy drops more UDP queries, and the client sends them again. More TCP connections wait. Each query over UDP and each TCP connection uses 128 KiB of the memory limit of the pod. |
+| The governed pods in the network of a node (`hostNetwork: true`) share one listener. | One of these pods can use all parallel queries. The queries of the others then fail until it stops. |
+| The rules from DNS answers for one set of policies have a limit of 16384. Each address uses one rule for each port and protocol. The queries of pods can use 8192 of these rules, and 65536 for all sets of a node. The number of names has the same limits for one set, and a name counts one time for each of its addresses. | A query above a limit fails until older answers end. The other rules are for the exact names, which the proxy resolves. An exact name thus stays available if a pod uses its limit. |
+| After a change of the policies, an address keeps a rule on each port that has one. If the set is at the limit for queries, the address gets no rule on a new port. | The source and the guard for the new port do not apply to this address until a query adds the rule. The log of the wire proxy has `the policy set has too many DNS names`. |
+| If the DNS server is a governed pod, or a Service with one, the proxy sends each query with TCP. This also applies if the application uses UDP. Each query uses one connection to the server. | The query fails if the server or its Service does not have port 53 with TCP. |
+| A chain of `CNAME` records can have 32 names. | The query fails. |
+| The work of the proxy for a query increases with the number of ports that the policies have for the name. | A pod that sends many queries at the same time can delay the other pods of the node. A test with 2 CPUs and 512 parallel queries measured the time for a new connection of a different pod. The median was 27 milliseconds with 1 port, 0.6 seconds with 10,000 ports, and 3.9 seconds with 65,000 ports. For a wildcard name, omit `ports` or give a small number of ports. |
+| The pods of a node with the same policies share the rules from DNS answers, and each pod selects its DNS server. | A compromised pod can use its own DNS server to give an address to a name in the policies. The rules of the name then apply to this address for the other pods also, which can block their connections. This ends 60 seconds after the TTL of the answer. The proxy decreases a TTL of more than 1 hour to 1 hour, for the rule and in the answer to the application. The pod can also use all 8192 rules for queries. The queries of the other pods with the same policies then fail for new names. A rule from a DNS answer never makes a policy less strict. A guard cannot limit the DNS servers, because a pod with the lowest label satisfies each guard. Permit port 53 only to the DNS servers of the cluster with a NetworkPolicy. |
+| Zone transfers, and classes other than `IN`, are not available. | The proxy refuses the query. |
+| A process sends a query with UDP and closes the socket immediately. A different process of the same network namespace can get the same address and port before the proxy reads the query. | The query gets the identity and the label of the second process. In a pod with its own network, this has an effect only in `TaskScope`. |
+
+## Wire proxy
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| `wire.podMemoryMiB` limits the memory for each pod, and not for the node. The default is 512. | If many pods use their full limit, the proxy can use too much memory of the node. The chart sets no memory limit for the container. If you set one and the proxy reaches it, the kernel stops the proxy, and all connections of the node through the proxy end. | Compare the number of governed pods and the limit with the memory of the node. |
+| The proxy counts a fixed value for each connection (128 KiB) and for each HTTP/2 stream (384 KiB). | The real memory can be higher. In a test with clients that did not read the responses, the proxy used 2.4 times the counted memory. | Calculate the memory of the node with this factor if you do not trust the pods. |
+| A pod reaches its memory limit. | The proxy refuses new connections and messages of this pod. | Monitor `laminar_wire_memory_refused_total`, and increase the limit. |
+| Events that the proxy sends to the agent have no confirmation. | If the connection to the agent ends, for example because the agent starts again, events in transit can be lost. The queue has space for 8192 events, and for 1024 events of one pod. New events above a limit are lost. Receipts use the same space. If there is no space for a receipt, the declassification fails. The limit for each pod keeps space for the events of the others. A pod can still fill its own space, and then its later events are lost. The guards stay in effect. | Monitor `laminar_wire_reports_dropped_total`, which counts the events above a limit. Events in transit are not counted. |
+| Keys, leases, and connections are only in memory. | A restart ends all connections through the proxy after 25 seconds (`wire.drainSeconds`). A request with an old lease carries the label of the pod. | Do the update one node after the other. |
+
+## Gateways
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| The envelope does not contain a hash of the body, and each replica has its own cache for replay protection. | A person who can read the traffic between the client and the gateway can use a copy of an envelope with a different body for 5 seconds. Each replica that has not received the envelope accepts it one time. | Use TLS between the client and the gateway, with the mode `Originate` or `Intercept`. |
+| A gateway accepts an envelope for each address in the `target` of the guards that the route names. | If a guard has a wide block, such as `0.0.0.0/0`, a different server in the block can use the envelopes that it receives. | Name only guards with the Service of the gateway. See [Address of the gateway](guides/gateways.md#address-of-the-gateway). |
+| In the modes `optional` and `ingress`, a request of a governed pod can get the external label. | The guard at the gateway does not see the label of the pod. | Add a [guard at the source](guides/gateways.md#guard-at-the-source). |
+| A receiver does not compare the workload ID in an envelope with the node that signed it. | A node with root access by an attacker can use each workload ID. | Do not use the workload ID as the only condition of a Cedar or Rego policy if your nodes have different levels of trust. |
+| A client can connect to the sink without the gateway. | The gateway does not check the request. | See [Protect the path to the sink](guides/gateways.md#protect-the-path-to-the-sink). |
+| A gateway answers with the status 428 and the header `x-laminar-declassifier-uri` if a request needs a declassifier. If a policy also selects the pods of the gateway, their inbound proxy removes this header, and it removes the envelope of each request. | The client gets the status 428 without the address of the declassifier. The mode `internal` denies the requests of governed pods. | Do not select the pods of the gateway with a policy, or give the address to the client in its configuration. |
+| No policy selects the pods of the gateway, and the server behind the gateway does not use `ContextLeaseScope`. The connection then goes to the server without its wire proxy. | The server does not get the label of the client from the envelope. The client gets only the label from its own rules for the gateway. | Add a source and a guard for the address of the gateway to the policies of the client and of the server. The alternative is `ContextLeaseScope` for the server. |
+| `defaultExternalLabel` has no effect at a gateway. | A request without an envelope has secrecy 0 and integrity 0 for all policies. | Set `-external-secrecy-tier` and `-external-integrity-tier` of the enforcer. |
+
+## Kernel and scale
+
+Laminar needs Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF. The command `laminarctl check` examines each node pool. [Capabilities of a node](concepts/architecture.md#capabilities-of-a-node) describes the functions that need more.
+
+The maps in the kernel have these sizes for each node. If a map is full, the operation fails closed and the agent reports it.
+
+| Item | Maximum |
+| :--- | ---: |
+| Pods with a label | 4,095 |
+| Rules from addresses and ports, for all sets of policies | 262,144 |
+| Rules from DNS answers | 131,072 |
+| Addresses of governed pods in the cluster | 262,144 |
+| Open flows through the wire proxy | 262,144 |
+| Listeners of the wire proxy | 4,096 |
+| Volumes with a label | 16,384 |
+| Processes in `TaskScope` | 131,072 |
+| Sockets in `TaskScope` | 262,144 |
+
+All pods of a node share these maps. One pod can fill the maps of the open flows, and of the processes and the sockets in `TaskScope`. New flows of other pods then fail until the pod closes its sockets or ends. Data does not go out without a guard. To limit the number of processes, set `podPidsLimit` of the kubelet. To limit the number of sockets, set a memory limit for each container. On Linux 6.8, each open UDP socket uses 2.7 KB of this limit, so 262,144 sockets need approximately 700 MB.
+
+The rules come from the policies of all namespaces with pods on the node:
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| The policy sets of one namespace can have 131,072 entries on a node. This number includes the old sets, because the agent keeps an old set for 30 seconds. | If a new set has no space, the pods that run keep their set, and new pods wait for their network. The agent tries again every 5 seconds or more frequently. | Wait 30 seconds between large changes. Monitor `laminar_agent_errors_total{operation="policy"}`. The log of the agent has the number of entries. |
+| Two namespaces at this limit can fill the map of the rules from addresses and ports together. | A new set of each other namespace then has no space, with the same effect. | If the tenants of a cluster do not trust each other, limit who can write policies. |
+| The map of the rules from DNS answers has no limit for each namespace. | Each change of a set copies its rules, and the agent keeps the old set for 30 seconds. A user can thus fill the map for all namespaces of the node with permission to write policies in one namespace, and a pod that sends queries. With 8192 rules in the set, queries for new addresses of a name in a policy fail after 7 changes in 30 seconds. After 15 changes, the proxy also cannot add an address of an exact name, and a new address can then have no guard. | Limit who can write policies, as in the row above. Use `cidrBlocks` for a destination that must always have its guard. |
+
+The kernel reports equal events one time in each second at most. If the buffer for events is full, events are lost, but the guards stay in effect. The metric `laminar_events_lost_total` has the number of lost events.
+
+## Related documents
+
+* [Security](operations/security.md)
+* [Architecture](concepts/architecture.md)
+* [Labels](concepts/labels.md)
+* [Policies](concepts/policies.md)
+* [Events and storage](guides/events-and-storage.md)
+* [Gateways](guides/gateways.md)
+* [RFC](../RFC.md)

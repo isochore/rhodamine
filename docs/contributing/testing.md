@@ -1,0 +1,159 @@
+# Testing
+
+[CONTRIBUTING.md](../../CONTRIBUTING.md#check-your-change) has the checks that each pull request needs. This document describes the tests that need root, a different kernel, or a cluster, and tells you which test to write.
+
+| Test | Command | Needs | Time |
+| :--- | :--- | :--- | :--- |
+| [Unit tests](#unit-tests) | `go test -race ./...` and `cargo test` | Go, Rust | 1 minute for each, after the first build |
+| [Tests with the real kernel](#tests-with-the-real-kernel) | `hack/linux.sh hack/test-root.sh` | Linux, root, Go, Rust, `jq` | Some minutes |
+| [Envoy](#envoy) | `hack/linux.sh test/envoy/run.sh` | Linux, Docker, `wasm32-wasip1`, `jq` | Some minutes for the first build |
+| [Kernel matrix](#kernel-matrix) | `hack/linux.sh test/vmtest/run.sh` | Linux, Docker, QEMU, `cpio` | 2 minutes for each start of a kernel with KVM, 8 to 16 minutes without KVM |
+| [Cluster](#tests-in-a-cluster) | `make kind-up kind-load e2e` | Linux, Docker, Go, Helm | 5 minutes, after the first build of the images |
+
+The virtual machine of `hack/linux.sh` has all of these tools except Helm. The `Makefile` has a target for each test, and `make help` shows them. The workflow `CI` runs them all for each pull request, but the kernel matrix only on amd64.
+
+## Unit tests
+
+`go test ./...` skips each test that needs root, and on macOS it doesn't compile the packages for Linux. `cargo test` on macOS doesn't compile the modules for Linux. A result on macOS thus says nothing about the agent, the datapath, and most of the wire proxy.
+
+The tests of `pkg/controller` and `api/v1alpha1` use the API server of [envtest](https://book.kubebuilder.io/reference/envtest). The first run downloads it. To run the controller with a different version, set `ENVTEST_K8S_VERSION`:
+
+```sh
+ENVTEST_K8S_VERSION=v1.36.0 go test ./pkg/controller
+```
+
+### Shared vectors
+
+The lattice exists in Go, Rust, and C. The tests of all three read the files in `test/vectors`, so a difference between two languages fails a test. Property tests in `pkg/lattice` and `crates/lattice/tests/laws.rs` also examine the laws of the lattice with random labels. The C code runs in the kernel, so its test `TestLabelVectors` is in `pkg/datapath` and needs root.
+
+## Tests with the real kernel
+
+These tests load the real eBPF programs. `hack/test-root.sh` compiles the wire proxy, and then runs the tests of the datapath, of the agent, and of the wire proxy:
+
+```sh
+hack/linux.sh hack/test-root.sh
+```
+
+Each test makes its own cgroups, network namespaces, and pin directory, and processes that act as pods. It doesn't disturb an agent on the same machine.
+
+### Agent and datapath
+
+To run one test, use `go test`. `-exec sudo` compiles the tests as your user, and only runs them as root:
+
+```sh
+hack/linux.sh go test -exec sudo -v -run TestGuardOnRawSocket ./pkg/datapath
+```
+
+Without root, these tests are skipped, and `go test` shows `ok`. Use `-v` if you aren't sure that a test ran. `hack/test-root.sh` fails if one of them is skipped. `TestWire` in `pkg/agent` also needs the path of the wire proxy, in the flag `-wire`.
+
+### Wire proxy
+
+The integration tests in `crates/wire/tests/proxy` run the proxy with clients and servers in network namespaces. They have the attribute `ignore`, because they need root. A small Go program in `crates/wire/tests/node` loads the datapath for them.
+
+Some tests add an interface and routes to the network namespace in which the proxy runs. Give each run its own namespace with `unshare`, because two runs in one namespace disturb each other. To run one test, do these steps in a shell on Linux, for example `hack/linux.sh bash`:
+
+```sh
+go build -o /dev/null ./crates/wire/tests/node
+cargo test -p wire --test proxy --no-run
+sudo -E unshare -n sh -c 'ip link set lo up &&
+  cargo test -p wire --test proxy -- --ignored drain_waits_for_open_requests'
+```
+
+The first two commands compile as your user, and download the modules, because the new namespace has no network. `sudo -E` keeps `HOME`, and `CARGO_TARGET_DIR` from `hack/linux.sh`, so that the last command finds the results.
+
+The benchmark is one of these tests. It measures requests and throughput without a proxy, with one, and with two:
+
+```sh
+cargo test --release -p wire --test proxy --no-run
+sudo -E unshare -n sh -c 'ip link set lo up &&
+  cargo test --release -p wire --test proxy -- --ignored --nocapture benchmark'
+```
+
+## Envoy
+
+`test/envoy/run.sh` compiles the filter, starts Envoy in a container, and sends requests through the filter and through the enforcer. The Go tests have the build tag `envoy`, so `go test ./...` doesn't include them. The script gives its arguments to `go test`:
+
+```sh
+hack/linux.sh test/envoy/run.sh -v
+```
+
+## Kernel matrix
+
+The verifier and the hooks are different in each version of Linux. `test/vmtest/run.sh` starts Linux 5.15, 6.1, 6.6, and 6.12 in QEMU and runs the tests of `pkg/datapath` there. It starts each kernel two times: with and without the BPF LSM, because this selects a different type of program for the process hooks.
+
+```sh
+hack/linux.sh test/vmtest/run.sh                      # all kernels
+hack/linux.sh test/vmtest/run.sh -r TestProbe 6.12    # one test on one kernel
+hack/linux.sh test/vmtest/run.sh 6.1/amd64            # one kernel on a different architecture
+```
+
+The last lines are the summary:
+
+```text
+== Linux 6.12 arm64 lsm=capability: PASS, 1 passed, 0 failed, 0 skipped
+== Linux 6.12 arm64 lsm=capability,bpf: PASS, 1 passed, 0 failed, 0 skipped
+```
+
+The script uses KVM for the architecture of your machine, and emulates the other one. Without an architecture, Linux 5.15 runs on amd64, because Laminar needs Linux 5.18 on arm64. On an ARM machine, it is thus slow, and all other kernels use KVM. The images come from `quay.io/lvh-images/kernel-images` with fixed digests, and stay in `~/.cache/laminar-vmtest`.
+
+Run the matrix after each change in `bpf/` or in the loader. A skipped test is correct only if the kernel doesn't have the feature. Examine the number of skipped tests if it increases.
+
+## Tests in a cluster
+
+These targets make a cluster with two nodes in Docker, and run the tests of `test/e2e` in it:
+
+```sh
+make kind-up      # CNI=cilium starts Cilium in Geneve mode
+make kind-load    # builds the images and copies them to the nodes
+make e2e          # with the same CNI as kind-up
+make kind-down
+```
+
+The nodes use the kernel of the machine, so the cluster runs on Linux or in the virtual machine. `make e2e` needs Helm on your machine. It installs the chart in the namespace `laminar-system`, and removes the release at the end.
+
+The kubeconfig of the cluster is `_output/kubeconfig`. The targets don't change `~/.kube/config`. To run one test, use `go test`:
+
+```sh
+KUBECONFIG=$PWD/_output/kubeconfig go test -count=1 -tags e2e -v -run TestService ./test/e2e
+```
+
+With Cilium, add `HELM_ARGS='--set agent.geneve=true'`, as `make e2e CNI=cilium` does.
+
+`test/gke/cluster.sh` makes a private cluster on GKE for the same tests. It costs money, so delete it when you finish. `PROJECT` is the ID of your Google Cloud project:
+
+```sh
+PROJECT=my-project test/gke/cluster.sh up
+PROJECT=my-project test/gke/cluster.sh tunnel   # access to the API server, until you stop it
+PROJECT=my-project test/gke/cluster.sh down
+```
+
+`up` also makes an image registry, and shows the kubeconfig of the cluster. Push the images there, and set `KUBECONFIG`, `REGISTRY`, and `VERSION` for `go test`.
+
+## Tests for a bypass
+
+An attacker in a pod tries to avoid the hooks. For each of these methods, a test must show that the guard still applies:
+
+| Method | Test |
+| :--- | :--- |
+| Raw sockets and unusual socket types | `TestGuardOnRawSocket`, `TestInvisibleFamilies` |
+| IPv4 addresses in IPv6 sockets | `TestGuardOnConnect`, `TestRedirect` |
+| A connection that is open before the label increases | `TestGuardOnOpenSocket`, `stricter_policy_applies_to_open_connections` |
+| Child cgroups | `TestCgroupLevels` |
+| Forged and replayed envelopes | `envelope_is_valid_one_time_and_for_one_request`, `http_removes_reserved_headers_and_carries_labels` |
+| Data in the names of DNS queries | `dns_answers_give_rules_and_labels` |
+| Traffic while the agent restarts | `TestRestart`, `TestMigration` |
+
+If you find a new method, don't open a public issue. Follow [SECURITY.md](../../SECURITY.md).
+
+## Write a test
+
+Write one focused test for each behavior that can break. A correction needs a test that fails without it: remove the correction, and make sure that the test fails for the correct reason.
+
+* Use the lowest level that shows the fault. If the fault is in the compilation of a policy, a table test in `pkg/policy` is sufficient. If it is in the order of two hooks, the test needs a kernel.
+* Use the real component in place of a mock: the API server of envtest, the eBPF programs, or a real client of the protocol.
+* Don't repeat the implementation in the test. Write the expected result as a constant.
+* Wait for a condition and not for a time. A test that needs a sleep or a second try hides a fault.
+* Skip a test only if the kernel doesn't have the feature. Write the reason in the call of `t.Skip`.
+* For input that an attacker controls, add the cases that are not valid: too long, incomplete, and with a wrong type.
+
+If you change the behavior of the lattice, the envelopes, or the conditions of a guard, change `test/vectors` first. Then correct each language until its tests pass.

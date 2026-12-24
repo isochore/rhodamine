@@ -121,6 +121,8 @@ A DNS query can carry data out of a pod, because an attacker can read the names 
 * The guards with a matching `dnsPatterns` apply.
 * For a name outside the cluster domain, the guards for `0.0.0.0/0` apply also. If the label does not satisfy a guard, the answer is `REFUSED`.
 
+If the DNS server is governed, it must also have port 53 with TCP. See [DNS](../limits.md#dns).
+
 A guard with `ports`, `httpMethods`, or `mcpTools` does not apply to the queries for external names. To stop this path, use a guard with `cidrBlocks: ["0.0.0.0/0", "::/0"]` and without these fields, as in the example.
 
 ## Sources
@@ -322,15 +324,16 @@ The columns `Accepted`, `Resolved`, and `Confined` show the three conditions. Th
 
 | Condition | Status | Reason | Meaning |
 | :--- | :--- | :--- | :--- |
-| `Accepted` | True | `Accepted` | The policy is in effect. The message has the other lint findings. |
+| `Accepted` | True | `Accepted` | The policy is in effect. The message has the other lint findings. It also has the number of selected pods that get all policies of the namespace because of a [limit](../limits.md#policies-and-services-of-one-namespace). |
 | | False | `InvalidSelector` | The policy is in effect for all pods of the namespace. |
 | | False | `UnknownCompartment` | The policy is in effect. An unknown name gives a source all compartments, and permits no compartment in a guard. |
 | | False | `Invalid` | This policy, or a different policy of the namespace, does not compile. The message has the name of the policy with the error. |
+| | False | `TooLarge` | The policies of the namespace are above a [limit](../limits.md#policies-and-services-of-one-namespace). A new pod for which the controller has no policy set has no network. |
 | `ResolvedRefs` | True | `ResolvedRefs` | Each Service and each binding exists. |
 | | False | `UnresolvedService` | A Service does not exist or has no address. The source or the guard has no effect for this Service. |
 | | False | `UnresolvedBinding` | A `DeclassifierBinding` does not exist or has no effect. A violation has the result `Deny`. |
-| `PodsConfined` | True | `PodsConfined` | No selected pod has a privilege or a runtime class that can avoid the guards. |
-| | False | `PrivilegedPods` | At least one selected pod has such a property. The policy stays in effect for all pods. The message has the number of these pods and the names of the first five. If the runtime class is the cause, the message also has its name. |
+| `PodsConfined` | True | `PodsConfined` | No selected pod can avoid the guards because of a privilege, a runtime class, or a [node without enforcement](#pods-without-enforcement). |
+| | False | `UnconfinedPods` | At least one selected pod can avoid the guards. The policy stays in effect for all pods. The message has the number of these pods, and the names of the five oldest with one cause for each: `has a privilege`, `has the runtime class <name>`, `is on a node without an agent`, or `started before the agent`. |
 
 A policy that does not compile fails closed. A new pod that it selects has no network, unless `agent.unregisteredPods` is `Allow`. A pod that runs already keeps the rules that it had before. The validation of the API server normally rejects such a policy before this occurs.
 
@@ -360,27 +363,34 @@ Remove the privilege, or do not use a sandbox for the pod. The Pod Security leve
 kubectl label namespace claims-prod pod-security.kubernetes.io/enforce=baseline
 ```
 
-The metric `laminar_controller_privileged_pods` is the number of these pods in all namespaces. It has no names of pods. See [Governed pods with privileges](../operations/security.md#governed-pods-with-privileges) for the attacks.
+See [Governed pods with privileges](../operations/security.md#governed-pods-with-privileges) for the attacks.
 
-### Conditions of other resources
+### Pods without enforcement
 
-The other resources also have conditions:
+The guards and the labels need the programs that the agent loads into the kernel. The condition `PodsConfined` is also false if a selected pod had a network without them:
 
-| Resource | Condition | Reasons |
-| :--- | :--- | :--- |
-| `CompartmentDictionary` | `Accepted` | `Accepted`, `EpochNotPermitted` |
-| `DeclassifierBinding` | `Accepted` | `Granted`, `NoGrant`, `ServiceAccountConflict` |
-| `FlowNode` | `Connected` | `StreamOpen`, `StreamClosed`, `NodeDeleted` |
+* `is on a node without an agent`: the pod runs on a node whose agent did not connect to the controller after the last start of the machine.
+* `started before the agent`: a container that runs now started before the enforcement on its node. The label of the pod does not contain its network traffic from that time.
 
-## Limits
+The controller compares two fields in the status of the `FlowNode` object with the pod and the node:
 
-* A policy has 64 sources and 64 guards at most. Use more than one policy if you need more.
-* A policy selects pods only in its own namespace. There is no policy for the full cluster.
-* Kafka clients can use `Produce` and `Fetch` only up to version 12 through the proxy. Later versions do not have the name of the topic.
+| Field | Content |
+| :--- | :--- |
+| `bootID` | The boot of the machine in which the agent started. If it is different from `status.nodeInfo.bootID` of the `Node` object, the node has no enforcement. |
+| `enforcedSince` | The start of the enforcement in this boot. A restart or an upgrade of the agent does not change it. |
+
+If only the agent stops, the programs stay active, so the condition does not change. A pod that waits for its first container is not in the report.
+
+Delete the pod after the agent has a connection. The new pod starts with a complete label. [Nodes without the agent](../installation.md#nodes-without-the-agent) describes how to prevent this for new nodes and for a restart of a machine.
+
+The metric `laminar_controller_unconfined_pods` is the number of pods with one of these causes in all namespaces. It has no names of pods.
+
+[Conditions](../reference/events.md#conditions) has the conditions of the other resources.
 
 ## Related documents
 
 * [Labels](labels.md)
+* [Limits](../limits.md)
 * [Architecture](architecture.md)
 * [Declassification](../guides/declassification.md)
 * [Events and storage](../guides/events-and-storage.md)

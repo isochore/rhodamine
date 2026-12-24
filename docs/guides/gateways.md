@@ -27,13 +27,14 @@ Use the enforcer if you need custom policies, or if the routes of one listener n
 
 1. Envoy sends the request headers, and the body if the configuration requires it.
 2. The component verifies the envelope: the signature of the node, the time, the method, the authority, the path, and the nonce. The [mode](#modes-of-a-route) of the route can change this step.
-3. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests.
-4. The enforcer evaluates its Cedar and Rego policies, if it has a policy directory.
-5. The component removes all `x-laminar-*` headers, and Envoy sends the request to the upstream.
+3. The component compares the address in the envelope with the `target` of the guards that the route names. See [Address of the gateway](#address-of-the-gateway).
+4. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests.
+5. The enforcer evaluates its Cedar and Rego policies, if it has a policy directory.
+6. The component removes all `x-laminar-*` headers, and Envoy sends the request to the upstream.
 
 | Status | Condition |
 | :--- | :--- |
-| 403 | The envelope is absent or not valid, a guard or a policy denies the request, or the route names a guard that does not exist |
+| 403 | The envelope is absent, not valid, or for a different server. A guard or a policy denies the request. The route names a guard that does not exist. |
 | 428 | A guard with `onViolation: RedirectToDeclassifier` denies the request. The header `x-laminar-declassifier-uri` has the URL of the declassifier, or the Kubernetes API path of the `DeclassifierBinding` if the binding has no endpoint. |
 | 503 | The component has no configuration yet |
 
@@ -54,7 +55,7 @@ The enforcer denies a request on a route with an unknown mode. The filter reject
 The external label of a gateway has secrecy 0, integrity 0, and no compartments. The flags `-external-secrecy-tier` and `-external-integrity-tier` of the enforcer change the tiers for all routes. The field `defaultExternalLabel` of a policy has no effect at a gateway.
 
 > [!WARNING]
-> In the modes `optional` and `ingress`, a governed pod can get the external label. The mode `ingress` ignores its envelope. In the mode `optional`, an application that starts TLS to the gateway has no envelope, and its request looks the same as one from a pod without a policy. Put a sink guard on the Service of the gateway in the policy of each governed pod. The wire proxy and the kernel then stop the data at its source.
+> In the modes `optional` and `ingress`, a governed pod can get the external label. The mode `ingress` ignores its envelope. In the mode `optional`, an application that starts TLS to the gateway has no envelope, and its request looks the same as one from a pod without a policy. These two modes need a [guard at the source](#guard-at-the-source).
 
 ## Write the guard
 
@@ -81,7 +82,7 @@ spec:
         minIntegrityTier: 128
 ```
 
-At the source, the guard applies to the pods that the policy selects, and to the addresses in `target`. At the gateway, only `httpMethods`, `mcpTools`, `bounds`, `onViolation`, and the enforcement mode apply. The gateway does not compare the address of the upstream with `target`, and it applies the guard to all clients of the route. The policy does not need to select a pod.
+At the source, the guard applies to the pods that the policy selects, and to the addresses in `target`. At the gateway, it applies to all clients of the route. The policy does not need to select a pod. The gateway does not compare the address of the upstream with `target`.
 
 The gateway cannot find a guard, and thus denies the request, in these conditions:
 
@@ -89,7 +90,53 @@ The gateway cannot find a guard, and thus denies the request, in these condition
 * A Service or an MCP server in `target` does not exist, so the guard has no address.
 * The policy of the guard does not compile. The `Accepted` condition of the policy reports the error. An error in a different policy has no effect on the guard at the gateway.
 
-A route that names no guard has only the check of the envelope and the policies of the enforcer.
+### Address of the gateway
+
+A server in the cluster that no policy selects receives the envelope of each request that a wire proxy sends to it. The envelope thus contains the address and the port to which the application sent the request. The gateway accepts an envelope only if this address and port are in the `target` of at least one guard that the route names. Otherwise a server could send its own data to the gateway with the envelope of a governed pod.
+
+This has these consequences for a route with the mode `internal` or `optional`:
+
+* The route must name a guard with the Service of the gateway in `target`. Use `kubernetesService`, as in the example. This also applies to a route for which only Cedar or Rego policies make the decision.
+* A guard that has only DNS names has no address, so it is not sufficient.
+* If `target` contains a different server, the gateway accepts the envelopes for that server also. Do not use a wide block, such as `0.0.0.0/0`, in a guard that a route names.
+* If the Service has a port without the check, set `ports` in `target` to the ports with the check. A server behind the other port can otherwise use the envelopes that it receives.
+* A client can connect to the address of a new gateway pod, for example through a headless Service. It gets the status 403 until the component has this address from the controller.
+
+If no guard has the address, the reason in the response starts with `envelope rejected: destination`.
+
+### Guard at the source
+
+The modes `optional` and `ingress` need this step. Without it, a governed pod can send data with each label to the gateway, and the gateway gives it the external label.
+
+Add a guard for the Service of the gateway to the policies of all governed pods that can connect to it. The guard in `prod/ledger/changes` already does this for the pods with the label `app: agent` in the namespace `prod`. This policy does it for all pods of the namespace `claims-prod`:
+
+```yaml
+apiVersion: laminar.yukiku.me/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: gateway
+  namespace: claims-prod
+spec:
+  workloadSelector: {}
+  sinkGuards:
+    - name: gateway
+      target:
+        kubernetesService:
+          name: gateway
+          namespace: prod
+      bounds:
+        maxSecrecyTier: 64
+        minIntegrityTier: 128
+```
+
+The kernel and the wire proxy of the pod compare the label of the pod with this guard. If they cannot read a request, for example in TLS of the application, the guard also applies. This is true for each TLS mode. The guard must satisfy these conditions:
+
+* The bounds are the same as those of the guard at the gateway, or stricter.
+* The policy has `enforcementMode: Enforce`. The mode `Audit` only reports.
+* The guard has `failureMode: FailClosed`, which is the default. With `FailOpenWithAlert`, a guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` has no effect while the wire proxy does not operate. See [Failure mode](../concepts/policies.md#failure-mode).
+* The guard has all addresses of the gateway. `kubernetesService` includes the IP addresses of a load balancer. If the load balancer has a host name, the guard has only the addresses in the DNS answers. A pod can connect to a different address of it. Add all addresses of this load balancer to `cidrBlocks`.
+
+In the mode `internal`, this guard is optional. Without it, a part of the request arrives at the gateway before the gateway denies it.
 
 ## Configure the enforcer
 
@@ -126,6 +173,7 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ledger
                 route_config:
+                  request_headers_to_remove: [x-laminar-flow-bin]
                   virtual_hosts:
                     - name: ledger
                       domains: ["*"]
@@ -192,13 +240,15 @@ static_resources:
 
 | Context extension | Value |
 | :--- | :--- |
-| `laminar.sink` | The names of the guards, with a comma between them. All guards apply. |
+| `laminar.sink` | The names of the guards, with a comma between them. All guards apply. If a request has an envelope, one of them must have the [address of the gateway](#address-of-the-gateway). |
 | `laminar.route` | The name of the route for Cedar and Rego. It is necessary if the enforcer has a policy directory. |
 | `laminar.mode` | `internal`, `optional`, or `ingress` |
 
 Obey these rules for the Envoy configuration:
 
 * Do not set `failure_mode_allow: true`. Envoy then permits each request while the enforcer does not answer.
+* Set `request_headers_to_remove: [x-laminar-flow-bin]` for each listener at an address of the gateway, as in the example. The router of Envoy removes the header after the check. A route without the check otherwise sends the envelope to its upstream, and the upstream can use it at a route with the check.
+* Do not select the pods of the gateway with a policy. Their inbound proxy removes the envelope, so the mode `internal` denies the requests of governed pods.
 * Do not remove the `x-laminar-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
 * Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change if a client sends a path or an authority that is not in the normal form.
 * Do not put a second gateway check behind the first. The first check removes the envelope.
@@ -301,7 +351,7 @@ with_request_body:
   allow_partial_message: true
 ```
 
-Set `max_request_bytes` to more than the largest correct MCP request. The wire proxy adds an envelope of about 300 bytes to the `_meta` field of each MCP call. If the body is larger, Envoy sends a part of it. The enforcer then cannot know the tool, and each guard with `mcpTools` applies. With `allow_partial_message: false`, Envoy itself answers 413.
+Set `max_request_bytes` to more than the largest correct MCP request. The wire proxy adds an envelope of about 300 bytes to the `_meta` field of each MCP call. This envelope is for the wire proxy of the server. It has no address, so a gateway does not accept it, and the server cannot use it there. If the body is larger, Envoy sends a part of it. The enforcer then cannot know the tool, and each guard with `mcpTools` applies. With `allow_partial_message: false`, Envoy itself answers 413.
 
 The guards also apply if the component cannot read the body as one JSON-RPC message or a batch.
 
@@ -362,7 +412,9 @@ An envelope is valid for 5 seconds before and after the time in its signature. A
 
 A component with a full cache denies each new envelope with the reason `replay_cache_full`.
 
-The replicas do not share their caches. A person who copies an envelope can thus use it one time at each replica that has not received it, until it becomes too old. The copy is valid only for the same method, authority, and path. It is valid for a different body, because the envelope does not contain a hash of the body. To prevent a copy, use TLS between the client and the gateway, with the TLS mode `Originate` or `Intercept` in the policy of the client. The listener of the gateway then needs a certificate, which the example does not show.
+The replicas do not share their caches. A person who copies an envelope can thus use it one time at each replica that has not received it, until it becomes too old. The copy is valid only for the same method, authority, and path. It is valid for a different body, because the envelope does not contain a hash of the body.
+
+The address in the envelope prevents the use of a copy that a different server received. It does not prevent the use of a copy from the network between the client and the gateway. If a person can read this traffic, use TLS with the mode `Originate` or `Intercept` in the policy of the client. The listener of the gateway then needs a certificate, which the example does not show. In the mode `Passthrough`, the proxy cannot add an envelope to TLS of the application.
 
 ## Behavior during a failure
 
@@ -379,7 +431,7 @@ While the last configuration stays active, a change of a policy has no effect. T
 Monitor these metrics:
 
 * `laminar_enforcer_controller_connected` is 0 if the enforcer has no stream to the controller.
-* `laminar_enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack.
+* `laminar_enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack. `destination` shows an attack, or a route without a guard for the [address of the gateway](#address-of-the-gateway).
 * `laminar_enforcer_guard_violations_total` has the name of the guard and the mode `audit` or `enforce`.
 * `sink_filter.bundle_error` in the statistics of Envoy counts each unsuccessful read of the bundle.
 

@@ -1,0 +1,358 @@
+# Installation
+
+This document describes the requirements of Laminar, the installation with Helm, and the settings that depend on your cluster. [Getting started](getting-started.md) has the shorter steps for a local cluster.
+
+The commands use the Helm release `laminar` in the namespace `laminar-system`. Do the steps in the root directory of the repository.
+
+## Requirements
+
+| Item | Requirement |
+| :--- | :--- |
+| Kubernetes | 1.29 or later. Helm rejects the chart on an older version. |
+| Linux on amd64 | 5.15 or later |
+| Linux on arm64 | 5.18 or later |
+| Kernel configuration | `CONFIG_CGROUP_BPF` and `CONFIG_DEBUG_INFO_BTF` |
+| cgroups | cgroup v2 |
+| bpf file system | Mounted at `/sys/fs/bpf`. On a machine, systemd does this. In a node of kind, [do it yourself](getting-started.md#start-a-cluster). |
+| Container runtime | A CRI socket on each node. The default of the chart is the socket of containerd. |
+| Ports of each node | 9464 is free for the agent, and 9465 and 9468 are free for the wire proxy |
+| Ports in a governed pod | The application does not use 15480 and 15481 |
+
+Some functions need more: labels for one process, and labels for UDP between governed pods. [Capabilities of a node](concepts/architecture.md#capabilities-of-a-node) has these requirements. A cluster can have nodes with different capabilities.
+
+The chart needs no other project. It has no admission webhook, so cert-manager is not necessary.
+
+### Permissions
+
+The person who installs Laminar must be an administrator of the cluster, because the chart has cluster roles and pods with privileges. [Security](operations/security.md#privileges-of-the-components) describes each privilege.
+
+The pods `node` use the network of the node, `hostPath` volumes, and added capabilities. The namespace must thus have the Pod Security level `privileged`. GKE permits the priority class of these pods outside `kube-system` only with a `ResourceQuota`, which the chart makes.
+
+## Step 1: Get the images and laminarctl
+
+There are two sources of the images and the chart. Use the first one if no release is published.
+
+### From the repository
+
+Build the images, and push them to a registry that your nodes can read. Use the version of the chart as the tag. `docker-bake.hcl` selects the names of the images:
+
+```sh
+export REGISTRY=registry.example/laminar VERSION=0.4.0-beta.1
+docker buildx bake --push --set '*.platform=linux/amd64,linux/arm64'
+```
+
+Then build `laminarctl`:
+
+```sh
+go build -ldflags "-X main.version=$VERSION" -o bin/ ./cmd/laminarctl
+```
+
+Write the address of the registry in a file `values.yaml`. The later steps add more values to this file:
+
+```yaml
+image:
+  repository: registry.example/laminar
+```
+
+If the registry is private, make a Secret of the type `kubernetes.io/dockerconfigjson` in the namespace `laminar-system`, and set `imagePullSecrets`.
+
+### From a release
+
+A release publishes the images in `ghcr.io/isoyuki/laminar` and the chart in `oci://ghcr.io/isoyuki/laminar/charts/laminar`. The chart selects the images of its own version, so you need no value for them.
+
+`laminarctl` is a file of the GitHub release, for example `laminarctl-linux-amd64`. There are files for Linux and macOS on amd64 and arm64. The file `checksums.txt` has their SHA-256 values. Save the program as `bin/laminarctl` for the commands of this document. It selects the image of its own version for `laminarctl check`, so `--image` is not necessary.
+
+The images, the chart, and the files have signatures of [cosign](https://docs.sigstore.dev/cosign/). [After a release](contributing/release.md#after-a-release) has a command that verifies the signature of an image.
+
+## Step 2: Examine the nodes
+
+```sh
+bin/laminarctl check --image registry.example/laminar/agent:0.4.0-beta.1
+```
+
+The command runs one pod without privileges on each type of node, and deletes it. It shows a tier for each node pool, and the exit status is 1 if a tier is `Unsupported`. [`laminarctl check`](reference/cli.md#laminarctl-check) describes the output.
+
+The pods run in the namespace `default` and have no `imagePullSecrets`. For a private registry, add the Secret to the ServiceAccount `default` of the namespace that you select with `--namespace`.
+
+## Step 3: Select the values
+
+The defaults are correct for a cluster with private addresses, containerd, and the DNS domain `cluster.local`. Examine these conditions:
+
+| Condition | Value |
+| :--- | :--- |
+| The DNS domain of the cluster is not `cluster.local` | `clusterDomain` |
+| Pods or nodes have addresses outside the private ranges, or a private range is outside your control | `internalCIDRs`. See [Internal addresses](#internal-addresses). |
+| The CRI socket is not `/run/containerd/containerd.sock` | `agent.runtimeSocket` |
+| The directory of the kubelet is not `/var/lib/kubelet` | `agent.kubeletDir` |
+| The controller, the CNI, or SPIRE needs a pod in a namespace other than `kube-system` | `agent.bootstrapNamespaces`. See [Namespaces without governed pods](operations/security.md#namespaces-without-governed-pods). |
+| Pods with a label must send UDP to governed pods | `agent.geneve`. See [Geneve](#geneve). |
+| Servers have certificates from a private CA | `wire.rootsConfigMap`. See [Add a private CA](guides/tls-interception.md#add-a-private-ca). |
+| An Envoy or Istio gateway must verify labels | `enforcer.enabled`. See [Enforcer](#enforcer). |
+| Events must go to an OpenTelemetry collector | `agent.env`. See [Events and receipts](operations/observability.md#events-and-receipts). |
+
+[Helm values](reference/helm-values.md) has all values.
+
+## Step 4: Install the chart
+
+1. Make the namespace:
+
+   ```sh
+   kubectl create namespace laminar-system
+   kubectl label namespace laminar-system pod-security.kubernetes.io/enforce=privileged
+   ```
+
+2. Install the chart from the repository:
+
+   ```sh
+   helm install laminar deploy/helm/laminar --namespace laminar-system --values values.yaml --wait --timeout 10m
+   ```
+
+   For a published release, use its version:
+
+   ```sh
+   helm install laminar oci://ghcr.io/isoyuki/laminar/charts/laminar --version 0.4.0-beta.1 \
+     --namespace laminar-system --values values.yaml --wait --timeout 10m
+   ```
+
+Helm installs the CustomResourceDefinitions first. A pod `node` waits until the controller makes the ConfigMap `ca`.
+
+The pods that run keep their network during the installation. A pod that starts after the agent loaded its programs has no network until the agent gets its first configuration. The exceptions are the pods in the network of the node and in the [bootstrap namespaces](operations/security.md#namespaces-without-governed-pods).
+
+If the controller never started, the ConfigMap `ca` does not exist and the agents do not start. The nodes then have [no enforcement](#nodes-without-the-agent), and all pods have a network. With SPIFFE, the agents do not need this ConfigMap.
+
+The installation adds no guard. A pod has a label and guards only if a [policy](concepts/policies.md) selects it.
+
+## Step 5: Verify the installation
+
+```sh
+bin/laminarctl status
+```
+
+The exit status is 0 if each component is ready and each node has a connection to the controller. The columns `HOOKS`, `TASKSCOPE`, and `GENEVE` show what each node can do. [`laminarctl status`](reference/cli.md#laminarctl-status) describes the output, and [The pod `node` of Laminar does not start](operations/troubleshooting.md#the-pod-node-of-laminar-does-not-start) has the corrections.
+
+Before you write the first policy, start the pods again that it will select. A pod that started before the agent gets the labels of its Secrets and volumes, but not those of its earlier network traffic.
+
+The [checklist for production](operations/security.md#checklist-for-production) has the settings to examine before you use the guards as a security boundary.
+
+## Nodes without the agent
+
+The agent loads the eBPF programs at its start. Until then, the kernel of the node has no enforcement: a pod has a network, but no label and no guard. The value `agent.unregisteredPods: Block` is a function of these programs, so it has no effect at this time. When only the agent stops, the programs stay active.
+
+| Condition | What to do |
+| :--- | :--- |
+| A new node, for example from an autoscaler | Give a [taint](#taint-for-new-nodes) to the node pool |
+| A restart of the machine | Do the [procedure for a restart](#restart-a-machine) |
+| `node.affinity` excludes the node, or the agent cannot run on it | Keep the governed pods away from the node with a node selector or a taint |
+
+The condition [`PodsConfined`](concepts/policies.md#pods-without-enforcement) of a policy is false if a selected pod runs on such a node. It is also false if a container of the pod started before the enforcement on the node. The correction is to delete the pod. The new pod starts with a label and guards.
+
+### Taint for new nodes
+
+The controller can remove the taint `laminar.yukiku.me/agent-not-ready` from a node when its agent has a connection and the node has enforcement in this boot of the machine:
+
+1. Set this value. It gives the controller the permission `patch` for nodes, so it is off by default:
+
+   ```yaml
+   controller:
+     removeNodeTaint: true
+   ```
+
+2. Configure the node pool so that each new node starts with the taint `laminar.yukiku.me/agent-not-ready` and the effect `NoSchedule`.
+
+The pods `node` tolerate all taints, so they start on the new node before the governed pods. The controller removes the taint with each effect. If the value is `false`, a different tool must remove the taint.
+
+If the `Node` object stays after a restart of the machine, the taint does not come back. Use the [procedure for a restart](#restart-a-machine).
+
+Give the taint only to the node pools for governed pods. The controller and the cluster DNS need a node pool without it: the agent resolves the DNS name of the controller, and then connects to it. If these pods cannot start, no agent gets a connection, and the taint stays.
+
+### Restart a machine
+
+The programs are only in the memory of the kernel, and the kubelet can start other pods before the agent. Move the pods to other nodes first:
+
+1. Move the pods. This also prevents new pods on the node:
+
+   ```sh
+   kubectl drain node-a --ignore-daemonsets --delete-emptydir-data
+   ```
+
+2. Restart the machine.
+3. Wait until the agent has a connection:
+
+   ```sh
+   bin/laminarctl status
+   ```
+
+   The column `CONNECTED` of the node must be `true`.
+4. Permit new pods:
+
+   ```sh
+   kubectl uncordon node-a
+   ```
+
+## Settings for the cluster
+
+### CNI
+
+Laminar operates at the sockets of a pod, so it does not replace the CNI and needs no change in it. Only [Geneve](#geneve) depends on the CNI.
+
+The repository has test environments for these networks:
+
+| Network | Test environment |
+| :--- | :--- |
+| The default CNI of kind | `hack/kind.sh up` |
+| Cilium 1.20.6 with Geneve | `hack/kind.sh up cilium` |
+| GKE with Dataplane V2, with nodes for amd64 and arm64 | `test/gke/cluster.sh up` |
+
+Do not write a policy that selects the pods of the CNI. [Namespaces without governed pods](operations/security.md#namespaces-without-governed-pods) has the reason.
+
+### Geneve
+
+Without Geneve, a pod with a label cannot send UDP to a governed pod. TCP needs no setting. The function has these requirements:
+
+* Each node has Linux 6.6 or later. The column `TCX` of `laminarctl check` is then `true`.
+* The CNI uses Geneve tunnels, with one device for all peers.
+* The MTU of the pods is 32 bytes lower than the CNI sets it for Geneve. [Traffic between governed pods](limits.md#traffic-between-governed-pods) describes the effect of a larger value.
+
+With Cilium and a network that has the MTU 1500, these are the values of the Cilium chart:
+
+```yaml
+tunnelProtocol: geneve
+MTU: 1468
+```
+
+Then set this value of Laminar:
+
+```yaml
+agent:
+  geneve: true
+```
+
+The column `GENEVE` of `laminarctl status` must then be `true` for each node.
+
+### Internal addresses
+
+Data from an address outside the cluster gets the [default external label](concepts/policies.md#default-external-label). The value `internalCIDRs` has the address blocks to which this label does not apply. If the list is empty, the controller uses these blocks:
+
+* `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`
+* `100.64.0.0/10`
+* `169.254.0.0/16`, which has the metadata servers and the DNS caches of nodes
+* `fc00::/7` and `fe80::/10`
+
+Set the list in these conditions:
+
+* Pods or nodes have addresses outside these blocks. Data from them then has integrity 0.
+* A part of these blocks is outside your control, for example the network of a partner. Data from it then gets no label.
+
+Your list replaces all of these blocks. It must have the ranges of the pods and the nodes. Without the link-local block, data from the DNS caches and the metadata servers gets the label. From Kubernetes 1.33, the controller reads the range of the Services from the cluster. On an older version, add this range also:
+
+```yaml
+internalCIDRs:
+  - 10.40.0.0/20 # nodes
+  - 10.44.0.0/16 # pods
+  - 10.45.0.0/20 # Services
+  - 169.254.0.0/16
+```
+
+Give the same list to `laminarctl policy lint --internal-cidrs`.
+
+## Certificates
+
+The components need no certificate from you. The controller makes its CA in the Secret `controller-ca`, writes the certificate of the CA to the ConfigMap `ca`, and replaces both before their end. The nodes make their own keys. [Keys](operations/security.md#keys) has the times.
+
+You supply these certificates if you use the function:
+
+| Function | Certificate | Value |
+| :--- | :--- | :--- |
+| Connections of the wire proxy to servers with a private CA | Certificates of the CA in a ConfigMap | `wire.rootsConfigMap` |
+| Enforcer | Server certificate in a Secret | `enforcer.tlsSecret` |
+
+The applications need the [interception CA](guides/tls-interception.md) if a policy uses the TLS mode `Intercept`. The controller makes this CA.
+
+### SPIFFE
+
+With `spiffe.enabled: true`, the controller, the agents, and the enforcers authenticate with X.509-SVIDs, and the controller accepts no ServiceAccount tokens. This has these requirements:
+
+* An agent of SPIRE and the SPIFFE CSI driver `csi.spiffe.io` run on each node, also on the nodes of the control plane.
+* The name of the socket in the volume of the driver is `spire-agent.sock`. This is the default of the Helm chart of SPIRE.
+* The namespace of the SPIRE server is in `agent.bootstrapNamespaces`.
+* SPIRE has an entry for each of these SPIFFE IDs:
+
+| Pods | ServiceAccount in `laminar-system` | Path of the SPIFFE ID |
+| :--- | :--- | :--- |
+| `controller` | `controller` | `/laminar/controller` |
+| `node` | `agent` | `/laminar/node/<name of the Kubernetes node>` |
+| `enforcer` | `enforcer` | `/laminar/gateway` |
+
+The controller finds the node only from its ID, so each node must have its own entry. An entry with the name of a different node gives one node the identity of the other one. The controller manager of SPIRE can make the entries. This object makes those of the pods `node`:
+
+```yaml
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: laminar-node
+spec:
+  className: spire-server-spire
+  spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/node/{{ .PodSpec.NodeName }}"
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: laminar-system
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: node
+```
+
+`className` depends on your installation of SPIRE. For the other two IDs, use the components `controller` and `enforcer`, and a template with a constant path.
+
+Set these values of Laminar:
+
+```yaml
+spiffe:
+  enabled: true
+  trustDomain: example.org
+agent:
+  bootstrapNamespaces: [kube-system, spire-server]
+```
+
+`spiffe.trustDomain` is also the trust domain in the [IDs of the workloads](guides/declassification.md), which Laminar writes in each label that it signs. Laminar makes these IDs from the namespace and the ServiceAccount of the pod, and does not read them from SPIRE.
+
+## Enforcer
+
+The enforcer is an `ext_authz` service that verifies the labels of requests at a gateway. [Gateways](guides/gateways.md) describes the configuration of Envoy.
+
+1. Make a server certificate with the DNS name `enforcer.laminar-system.svc`, and store it in a Secret:
+
+   ```sh
+   kubectl create secret tls enforcer-tls --namespace laminar-system --cert=tls.crt --key=tls.key
+   ```
+
+2. Only for the Envoy filter: make a bearer token in the key `token` of a Secret:
+
+   ```sh
+   kubectl create secret generic enforcer-token --namespace laminar-system \
+     --from-literal=token="$(openssl rand -hex 32)"
+   ```
+
+3. Set the values, and [upgrade](operations/upgrade.md#do-the-upgrade) the release:
+
+   ```yaml
+   enforcer:
+     enabled: true
+     tlsSecret: enforcer-tls
+     bundleTokenSecret: enforcer-token
+   ```
+
+The Service `enforcer` has the port 9191 for Envoy. With a token, it also has the port 9192 for the filter. Without `enforcer.tlsSecret`, Helm rejects the values unless `enforcer.plainText` is `true`.
+
+## Remove Laminar
+
+> [!WARNING]
+> Do not delete the DaemonSet `node` or the namespace before `helm uninstall`. The kernel of each node continues to enforce the last rules until a job of the chart removes the programs.
+
+[Remove Laminar](operations/upgrade.md#remove-laminar) has the steps.
+
+## Related documents
+
+* [Helm values](reference/helm-values.md)
+* [Upgrade](operations/upgrade.md)
+* [Troubleshooting](operations/troubleshooting.md)
+* [Limits](limits.md)

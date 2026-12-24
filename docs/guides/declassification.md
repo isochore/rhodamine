@@ -13,7 +13,7 @@ Two persons usually do this work:
 ## Sequence
 
 1. An application sends a request. The label of the pod violates a guard with the action `RedirectToDeclassifier`.
-2. The wire proxy of the application sends the request to the declassifier.
+2. The wire proxy of the application sends the request to the declassifier. No guard applies to this transmission, because the binding is the permission.
 3. The declassifier returns the new body, or refuses the request.
 4. The wire proxy of the declassifier calculates the label of the output, signs a receipt, and signs the response.
 5. The proxy of the application compares the new label with the guards again. It sends the original request with the new body to the destination.
@@ -82,9 +82,26 @@ spec:
 The pods have these conditions:
 
 * They use a ServiceAccount that no other workload uses.
-* No container or init container sets `command` or `args`. Build the full command into the image. Otherwise an approved image could run a different program.
+* No container or init container changes the program or its settings, see below.
 * They have no ephemeral container. `kubectl debug` on such a pod stops the declassification.
 * Each container and each init container runs an image with a digest in the binding.
+
+A receipt states that the digest of the image identifies the program. The image must thus contain the full command and all settings of the declassifier. Laminar refuses the declassification if a container or an init container has one of these fields:
+
+* `command`, `args`, or `workingDir`
+* `env` or `envFrom`
+* a probe or a lifecycle hook with `exec`
+* `volumeDevices`
+* a volume mount. The exceptions are an `emptyDir`, and the ServiceAccount token at its usual path. An exception cannot have `subPath` or `subPathExpr`.
+
+Laminar does not examine two inputs of the program:
+
+* Kubernetes adds environment variables with the addresses of the Services in the namespace, unless `enableServiceLinks` is `false`.
+* A user can mount a different volume at the path of the ServiceAccount token, `/var/run/secrets/kubernetes.io/serviceaccount`.
+
+Do not let the program read a setting from these variables, or from a file at this path.
+
+To change a setting, build a new image and add its digest to the binding.
 
 ### Step 3. Add the binding
 
@@ -118,7 +135,7 @@ kubectl get pods --namespace claims-prod --selector app=payout-validator \
 
 If you set `spiffeID`, the SPIFFE ID of the pod must also be equal to it. The ID has the form `spiffe://<trust domain>/ns/<namespace>/sa/<ServiceAccount>`.
 
-The agent checks these conditions with the data of the container runtime. If one is false, the output of the pod is not declassified, and the agent logs the reason.
+The agent checks these conditions with the data of the container runtime. If one is false, the output of the pod is not declassified, and the agent logs the reason. After the start of a new container, the output is also not declassified until the agent has the digest of each image again.
 
 Examine the result:
 
@@ -192,10 +209,23 @@ The proxy sends `POST` to `http://<serviceName>.<namespace>.svc.<cluster domain>
 | Header | Value |
 | :--- | :--- |
 | `x-forwarded-method` | The method of the original request |
-| `x-forwarded-host` | The host of the original request |
+| `x-forwarded-host` | The host of the original request, with the port if the request has one |
 | `x-forwarded-uri` | The path and the query of the original request |
 
-The method, the path, the query, and the headers of the original request go to the destination without a change. An application can thus put data into them. The declassifier must examine them also, and must refuse a request that has unexpected values.
+If the application sends one of these three headers or the header `ce-laminarflow`, the proxy removes it. It also removes the spaces and tabs around the value of each header. The declassifier and the destination do not get these parts.
+
+The destination gets the headers in the order of their names, because many HTTP libraries do not show the original order to the declassifier. Headers with the same name keep their order.
+
+The method, the host, the path, the query, and the other headers of the original request go to the destination. An application can thus put data into them. The declassifier must examine them also, and must refuse a request that has unexpected values.
+
+If the target of a request has a host, the proxy sets the `Host` header to this host. The destination thus gets the same host as the declassifier. The proxy answers with HTTP 400 if the target or the `Host` header has user information, such as `name@host`. It gives the same answer if the scheme of the target is not `http` or `https`.
+
+The destination can see two properties of the request that the declassifier does not see:
+
+* the HTTP version
+* the form of the target in HTTP/1.1: a path, a URI with `http://`, or a URI with `https://`
+
+An application can thus send about two bits of data with each request, and the declassifier cannot examine them. If this is too much for your data, use a guard with the action `Deny`.
 
 ### Response
 
@@ -207,7 +237,7 @@ The method, the path, the query, and the headers of the original request go to t
 The application also gets HTTP 403 in these conditions:
 
 * The declassifier does not answer in 30 seconds.
-* The body of the request or of the response has more than 4 MiB.
+* The body of the request or of the response has more than 4 MiB, or it has trailers.
 * The agent did not attest the declassifier.
 
 A declassifier can ask for a smaller change with a response header:
@@ -324,7 +354,7 @@ laminarctl receipt verify receipt.json --input request-body.json --result new-bo
 
 ### Keep the keys
 
-The `FlowNode` object has the public key only for a limited time. The default is 7 days after the rotation of the key (`--storage-key-retention` of the controller). To verify older receipts, save the objects at regular intervals, at least one time in each retention period:
+The `FlowNode` object has the public key only for a limited time. The default is 7 days after the rotation of the key (`keys.storageRetention`). To verify older receipts, save the objects at regular intervals, at least one time in each retention period:
 
 ```sh
 kubectl get flownode node-a --output yaml > node-a.yaml

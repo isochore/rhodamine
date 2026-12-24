@@ -179,6 +179,7 @@ Each lease includes the direct label, also a lease that started before the data 
 A change of a policy can select a different scope for a pod that runs. The change does not lower a label:
 
 * When a pod leaves `TaskScope`, the labels of all its processes join the label of the pod and its direct label.
+* When a pod enters `TaskScope`, each new label goes to the process and also to the pod until the wire proxy confirms the new policies.
 * When a pod leaves `ContextLeaseScope`, the label of the pod already has the labels of all leases.
 * When a pod leaves `SandboxScope`, the label of the pod stays, and it applies to each process or lease. The new scope gives more precision only after you delete the pod and a new pod starts.
 
@@ -217,16 +218,10 @@ laminarctl flows --labels --namespace claims-prod
 
 The output has one line for each governed pod. A label has the form `S=192 C={CustomerPII} I=0`: secrecy, compartments, and integrity. The output has the label of the pod. It does not have the labels of single processes in `TaskScope`.
 
-## Limits
-
-* A pod that no policy selects has no label. If a governed pod sends data to it, the label is lost. Add a guard for such destinations.
-* A cache or a database gives its declared label to each reader. Laminar does not know which record a pod reads. Use one store for each type of data.
-* A pod that can send to a destination can encode data in the time between packets.
-* Laminar does not examine the content of data. A label is correct only if the policies and the annotations describe the sources correctly.
-
 ## Related documents
 
 * [Policies](policies.md)
+* [Limits](../limits.md)
 * [Architecture](architecture.md)
 * [Context leases](../guides/context-leases.md)
 * [Declassification](../guides/declassification.md)

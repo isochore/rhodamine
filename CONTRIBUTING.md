@@ -17,9 +17,9 @@ Laminar has one maintainer, so an answer can take time. [GOVERNANCE.md](GOVERNAN
 
 ## Set up your machine
 
-You need Go 1.26, a stable Rust toolchain, and [golangci-lint](https://golangci-lint.run) 2. The Python SDK needs [uv](https://docs.astral.sh/uv/).
+You need `make`, Go 1.26, a stable Rust toolchain, [golangci-lint](https://golangci-lint.run) 2, and [Helm](https://helm.sh). The Python SDK needs [uv](https://docs.astral.sh/uv/).
 
-The eBPF programs, the agent, and the wire proxy need Linux. On macOS, install [Lima](https://lima-vm.io) 2 and put `hack/linux.sh` before a command. The script makes the virtual machine `laminar-dev` when you first use it, and runs the command there. On Linux, it runs the command directly.
+The eBPF programs, the agent, and the wire proxy need Linux. On macOS, install [Lima](https://lima-vm.io) 2 and put `hack/linux.sh` before a command. The script makes the virtual machine `laminar-dev` when you first use it, and runs the command there. On Linux, it runs the command directly. The targets of `make` use the script when they need it.
 
 ```sh
 hack/linux.sh uname -s
@@ -29,41 +29,36 @@ hack/linux.sh uname -s
 
 ## Check your change
 
-Run the checks for the parts that you changed. On macOS, set `GOOS=linux` for golangci-lint, because it doesn't see the Linux files otherwise.
+Run the checks for the parts that you changed. `make help` shows all targets.
 
 ```sh
-# Go
-go test -race ./...
-GOOS=linux golangci-lint run
-
-# Rust
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-
-# Go SDK
-(cd sdk/go && go test -race ./... && golangci-lint run)
-
-# Python SDK
-(cd sdk/python && uv venv && uv pip install -e '.[httpx,requests]' --group dev &&
-  .venv/bin/pytest && .venv/bin/mypy && .venv/bin/ruff check . && .venv/bin/ruff format --check .)
-
-# The enforcer and the Envoy filter in a real Envoy
-hack/linux.sh test/envoy/run.sh
+make lint           # Go, Rust, the protobuf messages, and the Helm chart
+make test           # Go and Rust, without root
+make test-python    # the Python SDK
+make test-root      # the agent, the eBPF programs, and the wire proxy, with sudo
+make test-envoy     # the enforcer and the Envoy filter in a real Envoy
 ```
 
-The first run of the Go tests downloads an API server for the tests. The Envoy test needs Docker, `jq`, and the Rust target `wasm32-wasip1`, which the virtual machine has.
+On macOS, `make lint` and `make test` skip most of the wire proxy without a message. For a change in `crates/wire`, also run Cargo on Linux:
+
+```sh
+hack/linux.sh cargo clippy --all-targets -- -D warnings
+hack/linux.sh cargo test
+```
+
+The first run of the Go tests downloads an API server for the tests. `make test-root` needs `jq`. `make test-envoy` needs Docker, `jq`, and the Rust target `wasm32-wasip1`. The virtual machine has all of these.
 
 [Testing](docs/contributing/testing.md) describes the kernel tests and the tests in a cluster.
 
 Go and Rust have separate implementations of the lattice, the envelopes, and the MCP tool conditions. The files in `test/vectors` keep them equal. If you change one implementation, change the other one and the vectors in the same pull request.
 
-If you change an API type or a protobuf message, generate the code again and commit the result:
+If you change an API type, a protobuf message, or an eBPF program, generate the code again and commit the result:
 
 ```sh
-go generate ./api/...
-buf generate
+make generate
 ```
+
+On Linux, this needs `clang`, `llvm`, and `libbpf-dev`. CI does it again with the versions of Ubuntu 24.04, and the files must be the same. `make verify` is this check: it fails if a generated file differs from your last commit, or if `go.mod` isn't tidy.
 
 ## Write the change
 

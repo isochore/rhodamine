@@ -1,7 +1,6 @@
 package v1alpha1_test
 
 import (
-	"errors"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -29,7 +28,7 @@ var (
 func TestExamples(t *testing.T) {
 	examples := map[string][]*unstructured.Unstructured{}
 	dictionary := &v1alpha1.CompartmentDictionary{}
-	for _, root := range []string{"../../docs", "../../examples"} {
+	for _, root := range []string{"../../README.md", "../../docs"} {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
@@ -62,7 +61,7 @@ func TestExamples(t *testing.T) {
 			}
 			return nil
 		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

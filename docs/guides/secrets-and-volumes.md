@@ -77,16 +77,16 @@ A pod does not get the label of each volume at its start. A label that comes lat
 | File in a volume | The first time that a process opens a file of the volume |
 | File in the volume of a PersistentVolumeClaim that is not bound | At the registration of the pod |
 
-The agent registers a pod before the pod gets its network. If `agent.unregisteredPods` is `Allow`, a new pod can use the network for a short time before that.
+The kernel knows the volumes of a pod before its first container starts, and the agent registers the pod before it gets its network. If `agent.unregisteredPods` is `Allow`, a new pod can use the network for a short time before that.
 
 The kernel joins the label before the application receives the file, and the open fails if the kernel cannot do this. An open for writing also joins the label. In `TaskScope`, the label goes to the process that opens the file. In the other scopes, it goes to the pod. In `ContextLeaseScope`, it is part of the [direct label](../concepts/labels.md#direct-label), so it applies to all leases.
 
-The label of a volume applies to the pod at the registration, before the first open, in these conditions:
+The label of a volume applies to the pod before the first open in these conditions:
 
 * The node has no process hooks. The column `Hooks` of `kubectl get flownodes` has the value `None`.
 * The volume is in the same file system as the directories of the kubelet. Some storage drivers give a pod a directory of the disk of the node, for example a local path provisioner. The kernel then cannot see from which volume a file comes.
 * The volume is a block device (`volumeMode: Block`).
-* A container of the pod started before the agent registered the pod.
+* The pod had a container before the agent knew its volumes, so a process could have read a file that the kernel did not see. This occurs for a pod that is older than the agent, and for a new pod if the controller sends its configuration late or the container runtime does not answer.
 
 In each of these conditions, the pod gets a label that is too strict and not one that is too weak.
 
@@ -107,7 +107,7 @@ A pod that no policy selects has no guards, so the label of its volumes has no e
 
 ## Controller not available
 
-If the controller does not operate, the nodes know only the pods that it reported before. A new pod gets the default of its namespace: all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in the namespace. This is stricter than the usual label. When the controller operates again, the pod gets its own policies, but its label stays until you delete the pod.
+If the controller does not operate, the nodes know only the pods that it reported before. If the last connection of the node to the controller ended more than 5 seconds ago, a new pod gets the default of its namespace immediately: all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in the namespace. This is stricter than the usual label. When the controller operates again, the pod gets its own policies, but its label stays until you delete the pod.
 
 A pod also gets the default if the controller operates but does not report the pod in 5 seconds.
 
