@@ -175,7 +175,7 @@ An entry that a program must always find is thus not in a hash map that somebody
 | Safe absence | `geneve_keys` | The receiver drops the packet. The sender uses the other key or drops the packet. |
 | Safe absence | `listeners` | The connection goes to the application, as before the start of the wire proxy. See [Inbound connections](datapath-flows.md#inbound-connections). |
 
-`fqdn_rules` is a trie for this reason only. Each of its keys has the full length of 128 bits for the address, so no entry covers a different one.
+`fqdn_rules` is a trie for this reason only. Each of its keys has the full length of 128 bits for the address, so no entry covers a different one. A hash map needs the same time for each number of rules. In the trie, the number of steps increases with the logarithm of this number. [Rules from DNS answers](../performance.md#rules-from-dns-answers) has the times.
 
 One replacement remains. If an address goes from a pod of this node to a different node, the agent replaces its entry in `peers`. The same applies in the other direction. The old owner of the address does not exist at that time.
 
@@ -306,6 +306,8 @@ The compiler does not fold the exact ports into the entries for all ports. A pro
 | All ports | third | fourth |
 
 The source label of an address is the join of all results. A subject must satisfy the guard of each result. If a lookup finds nothing, it adds no source and no guard.
+
+Alternative: each CPU keeps the source and the guard that it calculated for an address, until a counter shows a change of the rules. Reason against it: if a writer changes a rule and does not increase the counter, the programs continue to use the old guard. Without rules from DNS answers, the time of a request decreases by 3 % at most.
 
 ## Decision
 

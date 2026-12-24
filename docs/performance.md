@@ -12,14 +12,14 @@ The first column has the design targets. For each group of programs, the table h
 
 | Target | amd64 | arm64 | Result |
 | :--- | ---: | ---: | :--- |
-| Kernel check of a packet: less than 500 ns | 433 ns | 293 ns | Met |
-| Kernel check of a system call: less than 500 ns | Not measured | 388 ns | Met in one of two runs |
+| Kernel check of a packet: less than 500 ns | 225 ns | 225 ns | Met |
+| Kernel check of a system call: less than 500 ns | 1,109 ns | 1,725 ns | Not met for a `connect` that goes to the wire proxy, met for all others |
 | HTTP request through one proxy, p99: less than 1.5 ms added | 0.14 ms | 0.04 ms | Met |
 | Sign an envelope: less than 50 µs | 15 µs | 8.4 µs | Met |
 | Verify an envelope: less than 50 µs | 54 µs | 43 µs | Not met on amd64 |
-| Geneve option: less than 2 µs | Not measured | 0.18 µs | Met |
+| Geneve option: less than 2 µs | 0.29 µs | 0.34 µs | Met |
 
-The option also has a target for its size, 32 bytes, and it meets this target. The targets are for a current server CPU, and the CPU of the amd64 machine is from 2016.
+The option also has a target for its size, 32 bytes, and it meets this target. The targets are for a current server CPU. The [kernel programs](#kernel-programs) ran on one, but the CPU of the amd64 machine in [Test conditions](#test-conditions) is from 2016.
 
 ## Test conditions
 
@@ -34,31 +34,60 @@ Each value is the median of 7 runs, except where the text gives a different numb
 
 ## Kernel programs
 
-`BenchmarkPrograms` gives a packet to a program without a network, so the time contains only the program. The policy has 1,001 guards, each for a block of IPv4 addresses.
+The values in this section are from two other machines with Linux 7.0 and Ubuntu 24.04. The amd64 machine is a `c4-standard-8` (Intel Xeon Platinum 8581C), and the arm64 machine is a `c4a-standard-8` (Google Axion). The policy has 1,001 guards, each for a block of IPv4 addresses.
+
+`BenchmarkPrograms` gives a packet to a program without a network. The time thus contains only the program, and its data is always in the cache of the CPU.
 
 | Pod | Egress, amd64 | Egress, arm64 | Ingress, amd64 | Ingress, arm64 |
 | :--- | ---: | ---: | ---: | ---: |
-| Process that is not in a pod | 20 ns | 12 ns | 21 ns | 12 ns |
-| Pod without a policy | 41 ns | 31 ns | 40 ns | 31 ns |
-| Pod with a policy, no label | 100 ns | 73 ns | 371 ns | 235 ns |
-| Pod with a policy and a label | 402 ns | 272 ns | 363 ns | 235 ns |
-| The same, with a guard for a DNS name | 433 ns | 293 ns | 408 ns | 258 ns |
+| Process that is not in a pod | 7 ns | 10 ns | 7 ns | 10 ns |
+| Pod without a policy | 15 ns | 23 ns | 15 ns | 23 ns |
+| Pod with a policy, no label | 36 ns | 49 ns | 135 ns | 139 ns |
+| Pod with a policy and a label | 141 ns | 158 ns | 134 ns | 139 ns |
+| The same, with a guard for a DNS name | 141 ns | 159 ns | 137 ns | 142 ns |
 
-The times of the programs for system calls come from the statistics of the kernel. They are from a virtual machine with Linux 6.12 on an Apple M4 Pro. About 17 ns of each value is the cost of the statistics.
+The times of the programs for system calls come from the statistics of the kernel. Each program has about 30 ns more in these values, which is the cost of the statistics. The pods have a policy and a label.
 
-| System call | Not in a pod | `SandboxScope` | `TaskScope` |
-| :--- | ---: | ---: | ---: |
-| `connect`, TCP | 36 ns | 155 ns | 388 ns |
-| `connect`, UDP | 17 ns | 117 ns | 126 ns |
-| `sendto`, UDP | 43 ns | 138 ns | 171 ns |
-| `send`, TCP | 21 ns | 106 ns | 136 ns |
-| `recv`, UDP | 18 ns | 39 ns | 57 ns |
-| `open`, file outside a volume | 22 ns | 45 ns | 46 ns |
-| `open`, file in a volume with a label | Not measured | 56 ns | 47 ns |
+| System call | amd64, not in a pod | amd64, `SandboxScope` | amd64, `TaskScope` | arm64, not in a pod | arm64, `SandboxScope` | arm64, `TaskScope` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `connect`, UDP | 32 ns | 124 ns | 139 ns | 37 ns | 150 ns | 173 ns |
+| `connect`, TCP | 44 ns | 149 ns | 363 ns | 40 ns | 213 ns | 479 ns |
+| `connect`, TCP, to the wire proxy | | 788 ns | 1,109 ns | | 1,280 ns | 1,725 ns |
+| `sendto`, UDP, two programs | 53 ns | 164 ns | 204 ns | 76 ns | 233 ns | 283 ns |
+| `send`, TCP | 28 ns | 128 ns | 157 ns | 39 ns | 187 ns | 225 ns |
+| `recv`, UDP | 31 ns | 42 ns | 95 ns | 39 ns | 63 ns | 116 ns |
+| `open`, file outside a volume | 25 ns | 48 ns | 49 ns | 39 ns | 72 ns | 72 ns |
+| `open`, file in a volume with a label | | 56 ns | 57 ns | | 82 ns | 86 ns |
 
-A second run on the same machine gave higher values, and its slowest one was 549 ns for `connect` with TCP in `TaskScope`. A guard that examines the label of the process is not in these values.
+A `connect` that goes to the wire proxy does not meet the target of 500 ns. The kernel allocates memory for the state of the new socket, and this is about 60 % of the time. The complete connection needs 45 µs on amd64 and 42 µs on arm64 in this test.
 
-The programs for the Geneve option need 152 ns at the sender and 180 ns at the receiver for a packet with a label. These values are from the same virtual machine.
+The programs for the Geneve option run for a packet with a label. On amd64, they need 286 ns at the sender and 277 ns at the receiver. On arm64, the values are 327 ns and 340 ns. They also contain the cost of the statistics.
+
+### Rules from DNS answers
+
+A guard or a source with a DNS name gives one rule for each address in the DNS answers, for each port and protocol. If the policies of a pod have more of these rules, each check needs more time. The policies of other pods have no effect: with 60,000 rules in 20 other sets of policies, a program needed 6 ns more at most on amd64.
+
+This table has the times of the programs from the table above, for an address with a rule. An address without a rule needs the same time to within 12 ns.
+
+| Rules from DNS answers | Egress, amd64 | Egress, arm64 | Ingress, amd64 | Ingress, arm64 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 135 ns | 154 ns | 127 ns | 134 ns |
+| 1 | 140 ns | 160 ns | 136 ns | 141 ns |
+| 100 | 171 ns | 186 ns | 174 ns | 170 ns |
+| 1,000 | 206 ns | 214 ns | 201 ns | 197 ns |
+| 10,000 | 219 ns | 225 ns | 216 ns | 209 ns |
+
+The effect on a request is larger, because the rules are not always in the cache of the CPU. In this test, a client in a pod with a label sends 64 bytes over TCP to a server on the same machine. It then waits for the answer. The proxy is not in the path. The client and the server use the same CPU. The table has the median times for a request on an open connection, and for a new connection with one request:
+
+| Rules from DNS answers | Request, amd64 | Request, arm64 | New connection, amd64 | New connection, arm64 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 5.23 µs | 22.97 µs | 23.2 µs | 81.6 µs |
+| 1 | 5.27 µs (+0.7 %) | 22.93 µs (-0.2 %) | 24.0 µs (+3.4 %) | 81.8 µs (+0.3 %) |
+| 100 | 5.54 µs (+5.9 %) | 23.58 µs (+2.7 %) | 24.6 µs (+6.0 %) | 84.5 µs (+3.6 %) |
+| 1,000 | 5.54 µs (+5.9 %) | 23.85 µs (+3.8 %) | 24.9 µs (+7.2 %) | 85.4 µs (+4.7 %) |
+| 10,000 | 5.65 µs (+8.1 %) | 24.03 µs (+4.6 %) | 25.1 µs (+8.3 %) | 85.7 µs (+4.9 %) |
+
+A hash map has the same time for each number of rules. For a request with 10,000 rules, the trie needs about 4 % more than a hash map. [Replacement of an entry](internals/datapath.md#replacement-of-an-entry) has the reason for the trie.
 
 ## Envelopes
 
@@ -269,6 +298,8 @@ The benchmarks of the programs and of the envelopes are Go benchmarks. The first
 hack/linux.sh go test -exec sudo -run '^$' -bench Programs -count 7 ./pkg/datapath
 hack/linux.sh go test -run '^$' -bench SignAndVerify -count 7 ./pkg/lattice
 ```
+
+The tests for the times of system calls, the Geneve option, and rules from DNS answers are not in the repository.
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 
