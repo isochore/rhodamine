@@ -16,7 +16,7 @@ const volatile __u32 remote_address; /* of the other node, host byte order */
 volatile __u32 tunnel_index;
 volatile __u32 service, endpoint; /* network byte order */
 __u32 own_options;  /* packets that arrived with the option of this CNI */
-__u32 options_size; /* of the last packet that arrived */
+__u32 options_size; /* of the last IPv4 packet that arrived. The kernel sends ICMPv6 packets at any time. */
 
 /* See unused_remote in event.h. */
 const struct bpf_sock *unused_sock __attribute__((unused));
@@ -48,7 +48,8 @@ int from_tunnel(struct __sk_buff *skb)
 	struct cni_option *own = (struct cni_option *)options;
 	int size = bpf_skb_get_tunnel_opt(skb, options, sizeof(options));
 
-	options_size = size;
+	if (skb->protocol == bpf_htons(ETH_P_IP))
+		options_size = size;
 	if (size >= (int)sizeof(*own) && own->data == bpf_htonl(42))
 		__sync_fetch_and_add(&own_options, 1);
 	return TCX_NEXT;
