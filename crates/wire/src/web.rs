@@ -283,15 +283,16 @@ pub fn take_reserved<const N: usize>(
         let list = HeaderValue::from_bytes(&values.join(&b", "[..])).ok();
         list.filter(|_| !values.is_empty())
     });
-    let reserved: Vec<HeaderName> = headers
-        .keys()
-        .filter(|n| n.as_str().starts_with("x-laminar-"))
-        .cloned()
-        .collect();
-    for name in reserved {
+    remove_headers(headers, lattice::is_reserved);
+    taken
+}
+
+/// Removes the headers whose name satisfies `is_removed`.
+pub fn remove_headers(headers: &mut HeaderMap, is_removed: impl Fn(&str) -> bool) {
+    let names = headers.keys().filter(|n| is_removed(n.as_str()));
+    for name in names.cloned().collect::<Vec<_>>() {
         headers.remove(name);
     }
-    taken
 }
 
 /// Removes the headers that belong to one connection. Returns true for a request that changes the
@@ -916,6 +917,7 @@ mod tests {
             ("x-laminar-lease", "a"),
             ("x-laminar-lease", "b"),
             ("x-laminar-other", "c"),
+            ("x_laminar_label_workload", "c"),
             ("accept", "d"),
         ]);
         let names = ["x-laminar-flow-bin", "x-laminar-lease", "x-laminar-none"];

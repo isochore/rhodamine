@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{HeaderName, HeaderValue};
+use http::header::HeaderValue;
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::{Body as _, Incoming};
 use hyper_util::rt::TokioIo;
@@ -38,7 +38,7 @@ use crate::{cloudevents, jsonrpc, netns};
 
 /// The time for the first bytes of a tunnel. TCP can send them two more times in it.
 const TUNNEL_START: Duration = Duration::from_secs(3);
-const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const FORWARDED_FOR: &str = "x-forwarded-for";
 
 /// Accepts a connection that eBPF steered to the listener of a pod.
 pub fn accept(
@@ -405,6 +405,10 @@ impl Inbound {
         if let Ok(address) =
             HeaderValue::from_str(&self.remote.address.ip().to_canonical().to_string())
         {
+            // The application must not read a value of the client after this one.
+            web::remove_headers(&mut head.headers, |name| {
+                name != FORWARDED_FOR && lattice::same_header(name, FORWARDED_FOR)
+            });
             head.headers.append(FORWARDED_FOR, address);
         }
         let dial = Dial {

@@ -5,6 +5,28 @@ use serde_json::value::RawValue;
 
 use crate::proto::{DeclassifierBinding, SinkGuard};
 
+/// Reports whether some server reads the name of a header as one that starts with
+/// `prefix`. A server that makes a variable from the name, as CGI does, reads `_` as
+/// `-`. Some servers do this with each character that is not a letter or a digit.
+/// The names are in lowercase.
+fn has_prefix(name: &str, prefix: &str) -> bool {
+    let same = |(n, p): (u8, u8)| n == p || p == b'-' && !n.is_ascii_alphanumeric();
+    name.len() >= prefix.len() && name.bytes().zip(prefix.bytes()).all(same)
+}
+
+/// Reports whether some server reads the two names of a header, in lowercase, as the
+/// same name.
+#[must_use]
+pub fn same_header(name: &str, other: &str) -> bool {
+    name.len() == other.len() && has_prefix(name, other)
+}
+
+/// Reports whether only Laminar can set the header with this name, in lowercase.
+#[must_use]
+pub fn is_reserved(name: &str) -> bool {
+    has_prefix(name, "x-laminar-")
+}
+
 /// Returns each method that a server can use for a request: the method of the
 /// request, and the values of the headers with which some frameworks replace it.
 /// The result is empty if a value has a character that no guard can have in a
@@ -19,7 +41,8 @@ pub fn request_methods<'a>(
         "x-http-method",
         "x-method-override",
     ];
-    let overrides = headers.into_iter().filter(|(n, _)| OVERRIDES.contains(n));
+    let is_override = |n: &str| OVERRIDES.iter().any(|o| same_header(n, o));
+    let overrides = headers.into_iter().filter(|(n, _)| is_override(n));
     let mut methods = Vec::new();
     for value in std::iter::once(method).chain(overrides.map(|(_, value)| value)) {
         for item in value.split(|b| b", \t".contains(b)) {
@@ -91,16 +114,16 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 #[must_use]
 pub fn is_utf8<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
     let (mut types, mut codings) = (0, 0);
-    headers.into_iter().all(|(name, value)| match name {
-        "content-type" => {
+    headers.into_iter().all(|(name, value)| {
+        if same_header(name, "content-type") {
             types += 1;
             types == 1 && has_utf8_charset(value)
-        }
-        "content-encoding" => {
+        } else if same_header(name, "content-encoding") {
             codings += 1;
             codings == 1 && value.eq_ignore_ascii_case(b"identity")
+        } else {
+            true
         }
-        _ => true,
     })
 }
 

@@ -270,7 +270,7 @@ With `-forward-label`, the enforcer adds these headers to a permitted request. A
 | `x-laminar-label-workload` | The SPIFFE ID of the source |
 | `x-laminar-label-declassified` | `true` or `false` |
 
-The enforcer removes headers with these names that the client sent. The upstream can trust them only if it accepts connections from the gateway alone.
+The enforcer removes headers with these names that the client sent, also with an underscore in place of a hyphen. The upstream can trust them only if it accepts connections from the gateway alone.
 
 ## Write a Cedar or Rego policy
 

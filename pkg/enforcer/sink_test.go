@@ -24,6 +24,10 @@ func TestSinkVectors(t *testing.T) {
 			Headers      map[string]string
 			Want         []string
 		} `json:"request_methods"`
+		IsReserved []struct {
+			Name string
+			Want bool
+		} `json:"is_reserved"`
 		GuardApplies []struct {
 			Name        string
 			HTTPMethods []string `json:"http_methods"`
@@ -62,6 +66,11 @@ func TestSinkVectors(t *testing.T) {
 		got := requestMethods(c.Method, c.Headers)
 		if slices.Sort(got); !slices.Equal(got, c.Want) {
 			t.Errorf("%s: requestMethods(%q, %q) = %q, want %q", c.Name, c.Method, c.Headers, got, c.Want)
+		}
+	}
+	for _, c := range v.IsReserved {
+		if got := isReserved(c.Name); got != c.Want {
+			t.Errorf("isReserved(%q) = %v, want %v", c.Name, got, c.Want)
 		}
 	}
 	for _, c := range v.GuardApplies {

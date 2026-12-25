@@ -431,7 +431,9 @@ impl Outbound {
         let target = Target::new(&mut head)?;
         let [lease] = web::take_reserved(&mut head.headers, [LEASE_HEADER]);
         // A declassifier does not get this header, or the spaces that HTTP/1.1 removes from a value.
-        head.headers.remove(cloudevents::HEADER);
+        web::remove_headers(&mut head.headers, |name| {
+            lattice::same_header(name, cloudevents::HEADER)
+        });
         for value in head.headers.values_mut() {
             let text = value.as_bytes().trim_ascii();
             if text.len() < value.len() {

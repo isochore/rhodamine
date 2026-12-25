@@ -208,7 +208,7 @@ func envelope(t *testing.T, l lattice.Label, method string, change func(*pb.Flow
 }
 
 func checkRequest(method, flow string, extensions map[string]string) *authv3.CheckRequest {
-	headers := map[string]string{":authority": "ledger.prod:8080", "x-laminar-label-secrecy": "0", "x-laminar-other": "x", "x-other": "x"}
+	headers := map[string]string{":authority": "ledger.prod:8080", "x-laminar-label-secrecy": "0", "x_laminar_label_workload": "x", "x-laminar-other": "x", "x-other": "x"}
 	if flow != "" {
 		headers[lattice.FlowHeader] = flow
 	}
@@ -517,7 +517,7 @@ func TestCheckHeaders(t *testing.T) {
 	_, response := check(t, client, checkRequest("GET", envelope(t, tainted, "GET", nil), sink("changes")))
 	ok := response.GetOkResponse()
 	slices.Sort(ok.HeadersToRemove)
-	if want := []string{"x-laminar-flow-bin", "x-laminar-label-secrecy", "x-laminar-lease", "x-laminar-other"}; !slices.Equal(ok.HeadersToRemove, want) || len(ok.Headers) != 0 {
+	if want := []string{"x-laminar-flow-bin", "x-laminar-label-secrecy", "x-laminar-lease", "x-laminar-other", "x_laminar_label_workload"}; !slices.Equal(ok.HeadersToRemove, want) || len(ok.Headers) != 0 {
 		t.Errorf("remove %q and set %v, want to remove %q", ok.HeadersToRemove, ok.Headers, want)
 	}
 

@@ -247,7 +247,7 @@ For HTTP, the proxy does these steps for each request:
 2. It checks the envelope in the header, and joins its label. In a tunnel, an absent or an invalid envelope gives the status 403.
 3. If it reads the body into memory, it joins the label of the tunnel again after the last byte. The client can read a secret while it sends the body.
 4. It checks the envelopes in the body of a CloudEvent, an MCP call, or an A2A call.
-5. It adds the address of the client to `x-forwarded-for`, and sends the request to the application. The application sees the address of its own pod as the client.
+5. It adds the address of the client to `x-forwarded-for`, removes other forms of this name such as `x_forwarded_for`, and sends the request to the application. The application sees the address of its own pod as the client.
 6. It reads the label again after the response arrives, checks the guards for the client, and adds an envelope with the usage `RESPONSE`.
 
 The guard for a response is the guard for the client address. A server that read a secret can thus not send it to a client with a low guard.

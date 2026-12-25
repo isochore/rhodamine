@@ -289,7 +289,7 @@ The files in `test/vectors` have the values for a different implementation. The 
 | `ed25519.json` | 33 signatures and keys, for the strict rules |
 | `node_key.json` | Proofs of node keys |
 | `receipt.json` | A signed receipt with its input and output |
-| `sink.json` | MCP tools of a body, methods of a request, conditions of guards, and URIs of declassifiers |
+| `sink.json` | MCP tools of a body, methods of a request, names of reserved headers, conditions of guards, and URIs of declassifiers |
 
 ## Related documents
 

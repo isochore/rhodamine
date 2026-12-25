@@ -17,7 +17,6 @@ use crate::{
     nonces,
 };
 
-const HEADER_PREFIX: &str = "x-laminar-";
 const DECLASSIFIER_HEADER: &str = "x-laminar-declassifier-uri";
 const TOKEN_VARIABLE: &str = "ENFORCER_TOKEN";
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -228,7 +227,7 @@ impl HttpContext for Stream {
             (!all.is_empty()).then(|| all.join(&b','))
         };
         for (name, _) in &headers {
-            if name.starts_with(HEADER_PREFIX) {
+            if lattice::is_reserved(name) {
                 self.set_http_request_header(name, None);
             }
         }

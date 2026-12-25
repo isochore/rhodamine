@@ -160,7 +160,7 @@ fn reserved(headers: &HeaderMap) -> Vec<String> {
     headers
         .keys()
         .map(|n| n.as_str().to_owned())
-        .filter(|n| n.starts_with("x-laminar-"))
+        .filter(|n| n.contains("laminar"))
         .collect()
 }
 

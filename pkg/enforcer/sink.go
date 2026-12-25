@@ -14,6 +14,40 @@ import (
 // This file is the same code as crates/lattice/src/sink.rs, and
 // test/vectors/sink.json keeps the two equal.
 
+// hasPrefix reports whether some server reads the name of a header as one that starts
+// with prefix. A server that makes a variable from the name, as CGI does, reads _ as -.
+// Some servers do this with each character that is not a letter or a digit. The names
+// are in lowercase.
+func hasPrefix(name, prefix string) bool {
+	if len(name) < len(prefix) {
+		return false
+	}
+	for i := range len(prefix) {
+		c := name[i]
+		isAlphanumeric := 'a' <= c && c <= 'z' || '0' <= c && c <= '9'
+		if c != prefix[i] && (prefix[i] != '-' || isAlphanumeric) {
+			return false
+		}
+	}
+	return true
+}
+
+// isReserved reports whether only Laminar can set the header with this name, in lowercase.
+func isReserved(name string) bool {
+	return hasPrefix(name, headerPrefix)
+}
+
+// headerValues returns the values that some server reads for a header.
+func headerValues(headers map[string]string, name string) []string {
+	var values []string
+	for n, value := range headers {
+		if len(n) == len(name) && hasPrefix(n, name) {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
 // requestMethods returns each method that a server can use for a request: the
 // method of the request, and the values of the headers with which some frameworks
 // replace it. The result is empty if a value has a character that no guard can have
@@ -22,7 +56,11 @@ func requestMethods(method string, headers map[string]string) []string {
 	var methods []string
 	separator := func(r rune) bool { return strings.ContainsRune(", \t", r) }
 	other := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && r != '-' }
-	for _, value := range []string{method, headers["x-http-method-override"], headers["x-http-method"], headers["x-method-override"]} {
+	values := []string{method}
+	for _, name := range []string{"x-http-method-override", "x-http-method", "x-method-override"} {
+		values = append(values, headerValues(headers, name)...)
+	}
+	for _, value := range values {
 		for _, item := range strings.FieldsFunc(value, separator) {
 			if strings.ContainsFunc(item, other) {
 				return nil
@@ -76,10 +114,11 @@ func globMatches(pattern, text []rune) bool {
 // header in the same way, so the result is then false. A repeated header has its
 // values in one list with commas.
 func isUTF8(headers map[string]string) bool {
-	if coding, ok := headers["content-encoding"]; ok && !strings.EqualFold(coding, "identity") {
+	codings := headerValues(headers, "content-encoding")
+	if len(codings) > 1 || len(codings) == 1 && !strings.EqualFold(codings[0], "identity") {
 		return false
 	}
-	contentType := headers["content-type"]
+	contentType := strings.Join(headerValues(headers, "content-type"), ",")
 	unusual := func(r rune) bool {
 		return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && !strings.ContainsRune(" \t\"+-./:;=_", r)
 	}

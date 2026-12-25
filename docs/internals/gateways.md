@@ -18,7 +18,7 @@ The gateway is optional. Use it if the owner of the sink must select the guards,
 
 ## Components
 
-Two components have the same checks. They share the [test vectors](envelope.md#test-vectors) for envelopes, and `test/vectors/sink.json` for the conditions of a guard.
+Two components have the same checks. They share the [test vectors](envelope.md#test-vectors) for envelopes, and `test/vectors/sink.json` for the conditions of a guard and the names of headers.
 
 | | `enforcer` | `envoy-filter` |
 | :--- | :--- | :--- |
@@ -72,6 +72,15 @@ These properties are necessary for a correct change:
 
 The filter removes the headers before the checks and keeps the envelope in its memory. The enforcer gives Envoy a list of headers to remove. If a request has two envelope headers, both components join the two values with a comma. The result is not correct base64, so the check denies the request.
 
+### Names of headers
+
+Some servers make a variable from the name of a header, as CGI does. WSGI and Rack do this too. `X_Laminar_Lease` and `x-laminar-lease` are then the same header for the application. Some servers also replace each other character that is not a letter or a digit. The enforcer, the filter, and the wire proxy thus compare names with one rule: each such character is equal to `-`. The rule applies to these headers:
+
+* the reserved headers `x-laminar-*`, which the components remove in each form
+* the headers that replace the method, and the content type and the content coding of a body for `mcpTools`
+
+A component reads an envelope or a lease only from the name with `-`.
+
 ### Variants of a guard
 
 A route refers to a guard by the name `<namespace>/<policy>/<guard>`. The controller sends one policy set for each policy, also if the policy selects no pod. An incorrect policy thus has no effect on the guards of the other policies.
@@ -80,7 +89,7 @@ If a component receives two versions of a guard with the same name, it keeps bot
 
 ### Conditions of a guard
 
-`httpMethods` uses the method of the request and each method in the headers `x-http-method-override`, `x-http-method`, and `x-method-override`. Many frameworks take the method from one of them. Each item of a list with commas counts. If a value has a character that no method in a guard can have, the methods are `UNKNOWN`. Envoy, for example, gives the enforcer the text `POST!` for the bytes `POST\xa0`, and a framework can remove the last byte.
+`httpMethods` uses the method of the request and each method in the headers `x-http-method-override`, `x-http-method`, and `x-method-override`, in each [form of the name](#names-of-headers). Many frameworks take the method from one of them. Each item of a list with commas counts. If a value has a character that no method in a guard can have, the methods are `UNKNOWN`. Envoy, for example, gives the enforcer the text `POST!` for the bytes `POST\xa0`, and a framework can remove the last byte.
 
 `mcpTools` needs the body, and the algorithm for the names of the tools is the same as in the wire proxy. See [MCP and A2A](wire-proxy-protocols.md#mcp-and-a2a).
 

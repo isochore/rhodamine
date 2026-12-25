@@ -272,7 +272,7 @@ func (s *Server) permitted(headers map[string]string, from subject) *authv3.Chec
 	// Envoy sets headers before it removes headers, so a name must not be in both lists.
 	remove := map[string]bool{lattice.FlowHeader: true, leaseHeader: true}
 	for name := range headers {
-		if strings.HasPrefix(name, headerPrefix) {
+		if isReserved(name) {
 			remove[name] = true
 		}
 	}

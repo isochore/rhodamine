@@ -46,17 +46,32 @@
     {"name": "gzip", "headers": [["content-type", "application/json"], ["content-encoding", "gzip"]], "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null},
     {"name": "identity", "headers": [["content-type", "application/json"], ["content-encoding", "Identity"]], "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": ["payout"]},
     {"name": "identity_and_gzip", "headers": [["content-type", "application/json"], ["content-encoding", "identity, gzip"]], "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null},
+    {"name": "charset_with_an_underscore", "headers": [["content-type", "application/json"], ["content_type", "application/json; charset=utf-7"]], "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null},
+    {"name": "gzip_with_an_underscore", "headers": [["content_encoding", "gzip"]], "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null},
     {"name": "two_content_encodings", "headers": [["content-encoding", "identity"], ["content-encoding", "identity"]], "body": "{\"method\":\"tools/call\",\"params\":{\"name\":\"payout\"}}", "want": null}
   ],
   "request_methods": [
     {"name": "no_override", "method": "GET", "headers": {"x-other": "POST"}, "want": ["GET"]},
     {"name": "each_header", "method": "POST", "headers": {"x-http-method-override": "DELETE", "x-http-method": "PUT", "x-method-override": "PATCH"}, "want": ["DELETE", "PATCH", "POST", "PUT"]},
+    {"name": "names_for_cgi", "method": "POST", "headers": {"x_http_method_override": "DELETE", "x.http-method": "PUT", "x-method_override": "PATCH", "x-http-methods": "GET", "xhttp-method": "GET"}, "want": ["DELETE", "PATCH", "POST", "PUT"]},
     {"name": "list", "method": "GET", "headers": {"x-http-method-override": " DELETE,\tget ,,VERSION-CONTROL"}, "want": ["DELETE", "GET", "VERSION-CONTROL", "get"]},
     {"name": "empty_value", "method": "GET", "headers": {"x-http-method-override": ""}, "want": ["GET"]},
     {"name": "character_from_envoy", "method": "GET", "headers": {"x-http-method-override": "DELETE!"}, "want": []},
     {"name": "not_ascii", "method": "GET", "headers": {"x-http-method-override": "DELETE\u00a0"}, "want": []},
     {"name": "not_ascii_in_a_list", "method": "GET", "headers": {"x-http-method": "DELETE, \u00e9"}, "want": []},
     {"name": "not_ascii_in_a_different_header", "method": "GET", "headers": {"x-other": "\u00e9"}, "want": ["GET"]}
+  ],
+  "is_reserved": [
+    {"name": "x-laminar-lease", "want": true},
+    {"name": "x_laminar_label_workload", "want": true},
+    {"name": "x-laminar_lease", "want": true},
+    {"name": "x.laminar~lease", "want": true},
+    {"name": "x-laminar-", "want": true},
+    {"name": "x-laminar", "want": false},
+    {"name": "x-laminarxlease", "want": false},
+    {"name": "x-lamina_-lease", "want": false},
+    {"name": "x0laminar-lease", "want": false},
+    {"name": "my-x-laminar-lease", "want": false}
   ],
   "guard_applies": [
     {"name": "no_condition", "http_methods": [], "mcp_tools": [], "methods": ["GET"], "tools": [], "want": true},

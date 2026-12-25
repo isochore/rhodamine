@@ -510,6 +510,7 @@ func testReplay(t *testing.T, g *gateway) {
 func testHeaders(t *testing.T, g *gateway) {
 	spoofed := map[string]string{
 		"x-laminar-lease": "lease", "X-Laminar-Label-Secrecy": "0", "x-laminar-label-other": "x", "x-laminar-hop": "x", "x-other": "x",
+		"X_Laminar_Label_Workload": "x",
 	}
 	for name, want := range map[string]http.Header{
 		"filter/changes": {},
@@ -522,6 +523,7 @@ func testHeaders(t *testing.T, g *gateway) {
 		// The upstream of a route without a check must not receive an envelope for the gateway.
 		"none/no-check": {
 			"X-Laminar-Lease": {"lease"}, "X-Laminar-Label-Secrecy": {"0"}, "X-Laminar-Label-Other": {"x"}, "X-Laminar-Hop": {"x"},
+			"X_laminar_label_workload": {"x"},
 		},
 	} {
 		got, err := g.send(t.Context(), name, request{method: "GET", flow: []string{sign(t, tainted, "GET", nil)}, headers: spoofed})
@@ -531,7 +533,7 @@ func testHeaders(t *testing.T, g *gateway) {
 		if got.status != http.StatusOK || got.upstream.Get("x-other") != "x" {
 			t.Errorf("%s: status = %d, headers = %v", name, got.status, got.upstream)
 		}
-		maps.DeleteFunc(got.upstream, func(name string, _ []string) bool { return !strings.HasPrefix(name, "X-Laminar-") })
+		maps.DeleteFunc(got.upstream, func(name string, _ []string) bool { return !strings.Contains(strings.ToLower(name), "laminar") })
 		if !maps.EqualFunc(got.upstream, want, slices.Equal[[]string]) {
 			t.Errorf("%s: the upstream received %v, want %v", name, got.upstream, want)
 		}

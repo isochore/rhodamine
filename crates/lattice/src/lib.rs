@@ -16,7 +16,8 @@ pub use envelope::{
 pub use label::{Guard, Label, OutOfRange, Transform, declassify};
 pub use signature::VerifyingKey;
 pub use sink::{
-    Members, declassifier_uri, guard_applies, is_utf8, mcp_tools, members, request_methods,
+    Members, declassifier_uri, guard_applies, is_reserved, is_utf8, mcp_tools, members,
+    request_methods, same_header,
 };
 pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError};
 

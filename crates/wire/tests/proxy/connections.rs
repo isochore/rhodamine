@@ -981,12 +981,9 @@ async fn http_removes_reserved_headers_and_carries_labels() {
         .await;
     let echo = |request: Request<Incoming>| async move {
         let mut names = reserved(request.headers());
-        names.extend(
-            request
-                .headers()
-                .get("x-forwarded-for")
-                .map(|v| v.to_str().unwrap().to_owned()),
-        );
+        let forwarded = ["x-forwarded-for", "x_forwarded_for"].map(|n| request.headers().get(n));
+        let forwarded = forwarded.into_iter().flatten();
+        names.extend(forwarded.map(|v| v.to_str().unwrap().to_owned()));
         let response = Response::builder()
             .header(FLOW_HEADER, "Zm9yZ2Vk")
             .header("x-laminar-declassify", "secrecy=0");
@@ -997,12 +994,19 @@ async fn http_removes_reserved_headers_and_carries_labels() {
     client.taint(PII);
     server.taint(SECRET);
     for (to, want) in [
-        (external.at(80), String::new()),
+        (external.at(80), "forged".into()),
         (server.at(80), client.ip.to_string()),
     ] {
         let mut http = http1(client.dial(to).unwrap()).await;
         let mut request = get("/");
-        for name in [FLOW_HEADER, "x-laminar-lease", "x-laminar-label-secrecy"] {
+        for name in [
+            FLOW_HEADER,
+            "x-laminar-lease",
+            "x-laminar-label-secrecy",
+            "x_laminar_label_workload",
+            "ce_laminarflow",
+            "x_forwarded_for",
+        ] {
             request
                 .headers_mut()
                 .insert(name, "forged".parse().unwrap());
