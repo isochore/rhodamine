@@ -12,6 +12,7 @@ import (
 	"time"
 
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"golang.org/x/net/dns/dnsmessage"
 	"google.golang.org/grpc"
 )
 
@@ -22,12 +23,13 @@ type received struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
 	Body   string `json:"body"`
-	// Header has only the headers with the prefix X-.
+	// Header has only Authorization and the headers with the prefix X-.
 	Header map[string]string `json:"header"`
 }
 
 // serve answers HTTP on the port 8080, and TCP and UDP on the port 9000 with the
-// same data.
+// same data. With a certificate in /data, it also answers HTTPS on the port 8443. With
+// NAME and ADDRESS in its environment, it is also a DNS server for this name.
 func serve() error {
 	tcp, err := net.Listen("tcp", ":9000")
 	if err != nil {
@@ -69,7 +71,48 @@ func serve() error {
 	mux.HandleFunc("/", echo)
 	server := &http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { failed <- server.ListenAndServe() }()
+	if _, err := os.Stat("/data/tls.crt"); err == nil {
+		server := &http.Server{Addr: ":8443", Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() { failed <- server.ListenAndServeTLS("/data/tls.crt", "/data/tls.key") }()
+	}
+	if name := os.Getenv("NAME"); name != "" {
+		go func() { failed <- serveNames(name+".", net.ParseIP(os.Getenv("ADDRESS")).To4()) }()
+	}
 	return <-failed
+}
+
+// serveNames answers each DNS query. Only the name has an address.
+func serveNames(name string, address net.IP) error {
+	conn, err := net.ListenPacket("udp", ":53")
+	if err != nil {
+		return err
+	}
+	b := make([]byte, 1<<16)
+	for {
+		n, from, err := conn.ReadFrom(b)
+		if err != nil {
+			return err
+		}
+		var m dnsmessage.Message
+		if err := m.Unpack(b[:n]); err != nil || len(m.Questions) != 1 {
+			continue
+		}
+		q := m.Questions[0]
+		m = dnsmessage.Message{Header: dnsmessage.Header{ID: m.ID, Response: true, RecursionAvailable: true}, Questions: m.Questions}
+		if strings.EqualFold(q.Name.String(), name) && q.Type == dnsmessage.TypeA {
+			m.Answers = []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, TTL: 60},
+				Body:   &dnsmessage.AResource{A: [4]byte(address)},
+			}}
+		}
+		answer, err := m.Pack()
+		if err != nil {
+			return err
+		}
+		if _, err := conn.WriteTo(answer, from); err != nil {
+			return err
+		}
+	}
 }
 
 // echo refuses a body that starts with "refuse", as a declassifier does.
@@ -85,7 +128,7 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := received{Method: r.Method, Path: r.URL.Path, Body: string(body), Header: map[string]string{}}
 	for name := range r.Header {
-		if strings.HasPrefix(name, "X-") {
+		if name == "Authorization" || strings.HasPrefix(name, "X-") {
 			answer.Header[name] = r.Header.Get(name)
 		}
 	}
