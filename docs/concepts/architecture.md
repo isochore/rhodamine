@@ -115,7 +115,7 @@ sequenceDiagram
     Note over K: The pod has a network
 ```
 
-The containers of the pod can start while this occurs. An application that connects too early does not get an error, because TCP and DNS clients send lost packets again.
+The containers of the pod can start while this occurs. An application that connects too early does not get an error, because TCP and DNS clients send lost packets again. The first probe of the kubelet can fail: TCP sends its packet again after one second, and this is also the default timeout of a probe. [A probe fails](../operations/troubleshooting.md#a-probe-fails) has the correction.
 
 The agent finds the configuration in this order:
 
