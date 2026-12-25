@@ -100,23 +100,39 @@ Lampson [4] described the confinement problem: a program can send data through c
 | Flume, 2007 [9] | Labels for processes on a standard operating system, with a monitor in user space. | Unmodified Linux, and existing applications. | On Flume, an application changes its labels explicitly. On Rhodamine, an application does not know that it has a label. |
 | DStar, 2008 [10] | Labels go between machines that do not trust each other. | Labels go between nodes, with keys for each node. | DStar divides the trust between machines. Rhodamine trusts each node for the labels of its own pods. |
 
+### Networks and clusters
+
+These systems apply the idea to cloud services and to the traffic between machines:
+
+| Work | Idea | In Rhodamine | Difference |
+| :--- | :--- | :--- | :--- |
+| CamFlow, 2015 [11] | A Linux security module enforces labels for secrecy and integrity on processes and files. A middleware applies them to messages. | Labels for cloud services on Linux. | On CamFlow, only an explicit request of a process changes its label. On Rhodamine, the label rises when data arrives. |
+| Montag, 2020 [12] | On Kubernetes with Istio, a header carries labels with each HTTP request and response. The sidecar proxy checks them. | Labels go between pods with the data, and a proxy checks requests. | Montag supports only HTTP. The application must forward the ID of the request, and it can replace the label. In the default scope, Rhodamine needs no help from the application. Montag can label each row of a database, and Rhodamine gives one label to the full database. |
+| P4Control, 2024 [13] | eBPF programs keep labels for processes and files, and put them into packets. Programmable switches enforce the policies. | eBPF programs join labels automatically, and packets can carry them between nodes. | P4Control needs programmable switches, and decides one time for each flow. Rhodamine enforces on the node, and checks each packet. P4Control also gives a label to a file that a process writes. Rhodamine does not. |
+
 ### Agents with a language model
 
 A language model cannot separate instructions from data reliably, so recent work applies information flow control to agents:
 
-* Wu, Cecchetti, and Xiao [11] divide the system into a planner and an executor. A monitor prevents that untrusted input gets to the planner.
-* CaMeL [12] takes the control flow and the data flow from the trusted request of the user, and executes them in an interpreter. Each value has capabilities that limit where it can go.
-* FIDES [13] is a planner that keeps labels for confidentiality and integrity, and that can hide a value from the model.
+* Wu, Cecchetti, and Xiao [14] divide the system into a planner and an executor. A monitor prevents that untrusted input gets to the planner.
+* CaMeL [15] takes the control flow and the data flow from the trusted request of the user, and executes them in an interpreter. Each value has capabilities that limit where it can go.
+* FIDES [16] is a planner that keeps labels for confidentiality and integrity, and that can hide a value from the model.
 
 These systems operate in the agent. They know each value, and can thus be precise. Rhodamine operates outside of the agent. It knows only that the pod received data, so its label is less precise. It also applies if the agent itself has a fault, or if a tool runs hostile code. The two methods do not conflict: an agent with such a planner can run in a governed pod.
 
 ### What is different in Rhodamine
 
-The enforcement is at the network boundary, and not in a language or at each system call. Most cloud applications get and send data through the network, and one mechanism thus covers each language. The cost is precision, because Rhodamine cannot see which data a process puts into a message.
+The model and the enforcement on network traffic are not new. Montag and P4Control also enforce labels there, and P4Control also raises labels automatically. The difference is the combination of the properties below.
 
-The subject is a unit of Kubernetes: a pod, a process, or a request. The [scope](lattice.md#scopes) is a choice between precision and the assumptions that it needs.
+In the default scope, the label does not depend on the application. The kernel joins the label of new data into the label of the pod, and a hijacked application cannot remove it. The other [scopes](lattice.md#scopes) are more precise, but they need assumptions about the application.
 
-The operator writes the policies, and not the application. An application cannot select its label and gets no interface for it, except for the lease of a request. A policy can thus apply to software that the operator did not write.
+The node enforces the policies, without a special switch, a sidecar, or a change to the kernel. It checks each packet, so a label that rises also applies to a connection that is already open.
+
+The policies are Kubernetes resources that select pods, Services, DNS names, and MCP tools. The operator writes them, so they can apply to software that the operator did not write.
+
+Only an attested [declassifier](../guides/declassification.md) lowers a label. A grant limits what it can lower, and each operation has a signed receipt.
+
+The cost is precision. Rhodamine sees that a pod received data, but it cannot see which data a process puts into a message.
 
 ## A complete example
 
@@ -233,8 +249,8 @@ Rhodamine does not claim this property. It enforces a weaker one, for the data t
 
 These flows are the difference:
 
-* Declassification sends a part of the secret data out on purpose. The strict definition does not permit this. Rushby [14] describes the extension for flows that are permitted only through a given component.
-* A label that rises automatically is itself a channel, as the example below shows. Krohn and Tromer [15] describe this channel in Asbestos. They prove noninterference for Flume, where a process changes its label only explicitly.
+* Declassification sends a part of the secret data out on purpose. The strict definition does not permit this. Rushby [17] describes the extension for flows that are permitted only through a given component.
+* A label that rises automatically is itself a channel, as the example below shows. Krohn and Tromer [18] describe this channel in Asbestos. They prove noninterference for Flume, where a process changes its label only explicitly.
 * A pod can encode data in the time between permitted packets, in their size, or in the selection of a permitted destination.
 * Pods of one node share the CPU, the caches, and the maps of the kernel. One pod can measure the load of a different one.
 * In `TaskScope` and `ContextLeaseScope`, the application must keep its subjects apart. Rhodamine cannot examine this.
@@ -263,11 +279,14 @@ An explicit change of the label closes this channel, but the application must th
 8. N. Zeldovich, S. Boyd-Wickizer, E. Kohler, D. Mazières. [*Making Information Flow Explicit in HiStar*](https://www.usenix.org/conference/osdi-06/making-information-flow-explicit-histar). OSDI 2006.
 9. M. Krohn et al. [*Information Flow Control for Standard OS Abstractions*](https://doi.org/10.1145/1294261.1294293). SOSP 2007.
 10. N. Zeldovich, S. Boyd-Wickizer, D. Mazières. [*Securing Distributed Systems with Information Flow Control*](https://www.usenix.org/conference/nsdi-08/securing-distributed-systems-information-flow-control). NSDI 2008.
-11. F. Wu, E. Cecchetti, C. Xiao. [*System-Level Defense against Indirect Prompt Injection Attacks: An Information Flow Control Perspective*](https://arxiv.org/abs/2409.19091). arXiv:2409.19091, 2024.
-12. E. Debenedetti et al. [*Defeating Prompt Injections by Design*](https://arxiv.org/abs/2503.18813). arXiv:2503.18813, 2025.
-13. M. Costa et al. [*Securing AI Agents with Information-Flow Control*](https://arxiv.org/abs/2505.23643). arXiv:2505.23643, 2025.
-14. J. Rushby. [*Noninterference, Transitivity, and Channel-Control Security Policies*](https://www.csl.sri.com/papers/csl-92-2). SRI International, CSL-92-02, 1992.
-15. M. Krohn, E. Tromer. [*Noninterference for a Practical DIFC-Based Operating System*](https://doi.org/10.1109/SP.2009.23). IEEE Symposium on Security and Privacy, 2009.
+11. T. F. J.-M. Pasquier, J. Singh, D. Eyers, J. Bacon. [*CamFlow: Managed Data-Sharing for Cloud Services*](https://arxiv.org/abs/1506.04391). IEEE Transactions on Cloud Computing, 2015.
+12. H. Wang. [*Montag: Cloud Native Data Tainting and Policy Enforcement*](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2020/EECS-2020-105.html). University of California, Berkeley, UCB/EECS-2020-105, 2020.
+13. O. Bajaber, B. Ji, P. Gao. [*P4Control: Line-Rate Cross-Host Attack Prevention via In-Network Information Flow Control Enabled by Programmable Switches and eBPF*](https://arxiv.org/abs/2405.14970). IEEE Symposium on Security and Privacy, 2024.
+14. F. Wu, E. Cecchetti, C. Xiao. [*System-Level Defense against Indirect Prompt Injection Attacks: An Information Flow Control Perspective*](https://arxiv.org/abs/2409.19091). arXiv:2409.19091, 2024.
+15. E. Debenedetti et al. [*Defeating Prompt Injections by Design*](https://arxiv.org/abs/2503.18813). arXiv:2503.18813, 2025.
+16. M. Costa et al. [*Securing AI Agents with Information-Flow Control*](https://arxiv.org/abs/2505.23643). arXiv:2505.23643, 2025.
+17. J. Rushby. [*Noninterference, Transitivity, and Channel-Control Security Policies*](https://www.csl.sri.com/papers/csl-92-2). SRI International, CSL-92-02, 1992.
+18. M. Krohn, E. Tromer. [*Noninterference for a Practical DIFC-Based Operating System*](https://doi.org/10.1109/SP.2009.23). IEEE Symposium on Security and Privacy, 2009.
 
 ## Related documents
 
