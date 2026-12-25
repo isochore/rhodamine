@@ -163,7 +163,26 @@ The proxy supports the compression types `gzip`, `snappy`, `lz4`, and `zstd`, tr
 
 The signature includes the subject. A server can deliver a message on a different subject, for example because of a subject mapping. The envelope is then not valid, and the consumer does not get the message. This does not apply if the server sends the original subject in the header `Nats-Subject`, as JetStream does for a direct read of a message.
 
+The same applies if the server changes the payload or leaves it out. JetStream does this for scheduled messages with a different subject, for counters, and for consumers with `headers_only`. The function `Keys` of the KV clients uses such a consumer, so it does not find a key that a governed pod wrote. Use `Watch` or `WatchAll`.
+
 If a JetStream consumer has an acknowledgment policy, the server sends a rejected message again, because the consumer does not acknowledge it. Set a maximum number of deliveries.
+
+### Operations of JetStream
+
+The envelope is in the headers of a stored message. A governed pod can thus use only the operations of the JetStream API that keep the headers, also with the prefix of a domain:
+
+| Object | Operations |
+| :--- | :--- |
+| Account | `INFO` |
+| Stream | `CREATE`, `UPDATE`, `NAMES`, `LIST`, `INFO`, `DELETE`, `PURGE` |
+| Message | `STREAM.MSG.GET`, `STREAM.MSG.DELETE`, `DIRECT.GET` |
+| Consumer | `CREATE`, `DURABLE.CREATE`, `NAMES`, `LIST`, `INFO`, `DELETE`, `PAUSE`, `RESET`, `UNPIN`, `MSG.NEXT` |
+
+These are the operations of the usual clients for streams, consumers, KV, and object stores. Snapshots, restores, and the administration of servers are not permitted. Make the backup of a stream with a pod that has no policy.
+
+The proxy also refuses a message with a JSON object that has the member `no_hdr` or `deliver_subject` at its top level. `no_hdr` asks for a stored message without its headers, and `deliver_subject` for a snapshot. This applies to each subject, because a server can map each subject to the JetStream API. The configuration of a consumer has `deliver_subject` at a lower level, so push consumers operate.
+
+After a request that is not permitted, the proxy closes the connection and writes the warning `NATS request refused`.
 
 ## CloudEvents over HTTP
 

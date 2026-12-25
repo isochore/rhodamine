@@ -458,6 +458,8 @@ kubectl logs --namespace laminar-system node-7xk2p --container wire | grep 'reje
 | `VIOLATION` at the producer, with the broker as the destination | A guard does not accept the label of the producer. The broker did not get the message. | See [Correct a violation](#correct-a-violation). |
 | `VIOLATION` at the consumer, with the broker as the destination | The label of the consumer increased, and it cannot send its requests to the broker. | Use one consumer for each type of data. |
 | No event, but `NATS message rejected` with the error `there is no current key ring` | The proxy started, and did not have the public keys of the producers yet. Core NATS does not send a message again. | Use JetStream with an acknowledgment policy. |
+| The connection to NATS closes, and the wire proxy writes `NATS request refused` | The client used an operation that gives messages without their envelopes, for example a snapshot. | Use the [permitted operations](../guides/events-and-storage.md#operations-of-jetstream). |
+| `Keys` of a NATS KV client finds no key | The client asks for messages without a payload, and the envelope is not valid for them. | Use `Watch` or `WatchAll`. |
 | A Kafka client cannot connect | The client needs a version of `Produce` or `Fetch` above 12. | Use a client that supports version 12. |
 
 [Messages without a valid envelope](../guides/events-and-storage.md#messages-without-a-valid-envelope) has the behavior of each protocol.

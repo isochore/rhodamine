@@ -23,6 +23,30 @@ const MAX_PAYLOAD: usize = 64 << 20;
 const HEADROOM: u64 = 2048;
 const TLS_HANDSHAKE: u8 = 0x16;
 const STORED_MESSAGE: &[u8] = br#"{"type":"io.nats.jetstream.api.v1.stream_msg_get_response""#;
+/// JetStream operations that give no stored messages, or give them with their headers.
+const OPERATIONS: &[&str] = &[
+    "INFO",
+    "STREAM.CREATE",
+    "STREAM.UPDATE",
+    "STREAM.NAMES",
+    "STREAM.LIST",
+    "STREAM.INFO",
+    "STREAM.DELETE",
+    "STREAM.PURGE",
+    "STREAM.MSG.GET",
+    "STREAM.MSG.DELETE",
+    "DIRECT.GET",
+    "CONSUMER.CREATE",
+    "CONSUMER.DURABLE.CREATE",
+    "CONSUMER.NAMES",
+    "CONSUMER.LIST",
+    "CONSUMER.INFO",
+    "CONSUMER.DELETE",
+    "CONSUMER.PAUSE",
+    "CONSUMER.RESET",
+    "CONSUMER.UNPIN",
+    "CONSUMER.MSG.NEXT",
+];
 
 /// The connection changes to TLS, so the proxy cannot read the messages.
 ///
@@ -108,6 +132,8 @@ async fn publish(
             "PUB" | "HPUB" => {
                 let message = Message::read(&mut client, args, op == "HPUB", hooks).await?;
                 let headers = Headers::parse(&message.headers)?;
+                check_request(message.subject, &message.payload)
+                    .inspect_err(|error| tracing::warn!(%error, "NATS request refused"))?;
                 let topic = headers.subject.unwrap_or(message.subject);
                 let digest = Sha256::digest(&message.payload).into();
                 let envelope = hooks.stamp(topic, headers.event_id, digest)?;
@@ -164,6 +190,74 @@ async fn deliver(
     Ok(client.shutdown().await?)
 }
 
+/// Refuses a request for stored messages without their headers, which have the envelopes.
+fn check_request(subject: &str, payload: &[u8]) -> Result<()> {
+    ensure!(
+        is_permitted(subject),
+        "the JetStream operation is not permitted"
+    );
+    // The server can map each subject to an operation, but it does not change the payload.
+    ensure!(
+        !asks_without_headers(payload),
+        "a request with no_hdr or deliver_subject is not permitted"
+    );
+    Ok(())
+}
+
+fn is_permitted(subject: &str) -> bool {
+    let Some(rest) = subject.strip_prefix("$JS.") else {
+        return true;
+    };
+    if rest.starts_with("ACK.") || rest.starts_with("FC.") {
+        return true;
+    }
+    let in_domain = || rest.split_once('.')?.1.strip_prefix("API.");
+    let operation = rest.strip_prefix("API.").or_else(in_domain);
+    let is = |name: &&str| {
+        let rest = operation.and_then(|operation| operation.strip_prefix(*name));
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    OPERATIONS.iter().any(is)
+}
+
+/// Finds `no_hdr` of a read or `deliver_subject` of a snapshot in an object at the top level.
+///
+/// The server accepts more than one value and ignores the case of names. It also accepts text that
+/// `serde_json` rejects, so this function does not need valid JSON.
+fn asks_without_headers(payload: &[u8]) -> bool {
+    let mut rest = payload.trim_ascii_start();
+    if !rest.starts_with(b"{") && !rest.starts_with(b"null") {
+        return false;
+    }
+    let mut depth = 0_usize;
+    while let Some(start) = rest.iter().position(|b| b"{}[]\"".contains(b)) {
+        let (byte, text) = (rest[start], &rest[start..]);
+        rest = &text[1..];
+        match byte {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {
+                let mut escaped = false;
+                let end = rest.iter().position(|b| {
+                    let is_end = *b == b'"' && !escaped;
+                    escaped = *b == b'\\' && !escaped;
+                    is_end
+                });
+                let Some(end) = end else { return false };
+                rest = &rest[end + 1..];
+                if depth == 1 && rest.trim_ascii_start().starts_with(b":") {
+                    let name = serde_json::from_slice::<String>(&text[..end + 2]);
+                    let name = name.unwrap_or_default().to_uppercase();
+                    if name == "NO_HDR" || name == "DELIVER_SUBJECT" {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn observe(message: &Message, hooks: &impl MessageHooks) -> Result<()> {
     observe_parts(message.subject, &message.headers, &message.payload, hooks)?;
     // The JetStream API can return a stored message in JSON. Its label is in that JSON.
@@ -184,6 +278,11 @@ fn observe(message: &Message, hooks: &impl MessageHooks) -> Result<()> {
         if let Some(stored) = response.message {
             let headers = from_base64(&stored.hdrs)?;
             let payload = from_base64(&stored.data)?;
+            // A stream can store an answer. The label of the message in it would be lost.
+            ensure!(
+                !payload.starts_with(STORED_MESSAGE),
+                "a stored message is an answer with a stored message"
+            );
             observe_parts(&stored.subject, utf8(&headers)?, &payload, hooks)?;
         }
     }
@@ -532,6 +631,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drops_a_stored_message_in_a_stored_response() {
+        let response = |payload: &str| {
+            let message = STANDARD.encode(payload);
+            let message = format!(r#"{{"subject":"a","seq":1,"data":"{message}"}}"#);
+            let start = str::from_utf8(STORED_MESSAGE).unwrap();
+            format!(r#"{start},"message":{message}}}"#)
+        };
+        for (payload, delivered) in [(response("x"), true), (response(&response("x")), false)] {
+            let answer = format!("{INFO}MSG a 1 {}\r\n{payload}\r\n", payload.len());
+            let (result, client, _) = run(&Recorder::default(), CONNECT, &answer).await;
+            result.unwrap();
+            assert_eq!(client.contains("MSG"), delivered, "{payload}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_requests_for_messages_without_headers() {
+        let publish = async |subject: &str, payload: &str| {
+            let input = format!(
+                "{CONNECT}PUB {subject} r {}\r\n{payload}\r\n",
+                payload.len()
+            );
+            let (result, _, server) = run(&Recorder::default(), &input, INFO).await;
+            assert_eq!(result.is_ok(), server.contains("HPUB"), "{subject}");
+            result.is_ok()
+        };
+        for subject in [
+            "$JS.API.INFO",
+            "$JS.API.STREAM.CREATE.S",
+            "$JS.API.STREAM.NAMES",
+            "$JS.API.STREAM.MSG.GET.S",
+            "$JS.API.DIRECT.GET.S",
+            "$JS.API.DIRECT.GET.S.orders.1",
+            "$JS.API.CONSUMER.CREATE.S.c.orders.>",
+            "$JS.API.CONSUMER.MSG.NEXT.S.c",
+            "$JS.hub.API.CONSUMER.MSG.NEXT.S.c",
+            "$JS.ACK.S.c.1.2.3.4.5",
+            "$JS.ACK.API.c.1.2.3.4.5",
+            "$JS.FC.S.c.x",
+            "$KV.b.k",
+            "orders",
+        ] {
+            assert!(publish(subject, "").await, "{subject}");
+        }
+        for subject in [
+            "$JS.API.STREAM.SNAPSHOT.S",
+            "$JS.hub.API.STREAM.SNAPSHOT.S",
+            "$JS.API.STREAM.RESTORE.S",
+            "$JS.SNAPSHOT.RESTORE.S.x",
+            "$JS.API.STREAM.CREATED.S",
+            "$JS.API.API.INFO",
+            "$JS.a.b.API.INFO",
+            "$JS.API",
+            "$JS.",
+        ] {
+            assert!(!publish(subject, "").await, "{subject}");
+        }
+        for (payload, permitted) in [
+            (r#"{"seq":1}"#, true),
+            (r#"{"seq":1,"no_hdr":true}"#, false),
+            (r#"{"deliver_subject":"x"}"#, false),
+            (r#" {"a\"{":[{"b":"}"}],"No_\u0048dr" : true}"#, false),
+            (r#"null {"seq":1} {"no_hdr":true}"#, false),
+            (
+                "{\"\\ud800\":\"\u{e9}\",\"deliver_\u{17f}ubject\":\"x\"}",
+                false,
+            ),
+            (r#"{"seq":1,"no_hdr":true"#, false),
+            (r#"{"config":{"deliver_subject":"x"}}"#, true),
+            (r#"{"a":"no_hdr","b":["no_hdr"]}"#, true),
+            (r#"[{"no_hdr":true}]"#, true),
+            (r#"{"a":"\"no_hdr\":true"}"#, true),
+            (r#"the "no_hdr": {"no_hdr":true}"#, true),
+            (r#"{"no_hdr"#, true),
+        ] {
+            for subject in ["$JS.API.STREAM.MSG.GET.S", "mapped"] {
+                assert_eq!(publish(subject, payload).await, permitted, "{payload}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn drops_a_message_that_is_not_valid() {
         let hooks = Recorder::default();
         let delivered = [
@@ -643,7 +824,7 @@ mod tests {
                 CONNECT, "PUB a 2\r\nhi\r\n", "HPUB a 12 12\r\nNATS/1.0\r\n\r\n\r\n", "HPUB",
                 "MSG a 1 2\r\nhi\r\n", "HMSG a 1 12 13\r\nNATS/1.0\r\n\r\nx\r\n", "INFO {}\r\n",
                 " ", "\r\n", "\n", "NATS/1.0", ":", "0", "9", "-1", "+OK", "\u{e9}", INFO,
-                "x-laminar-flow-bin: Zm9y\r\n", "a", "\t",
+                "x-laminar-flow-bin: Zm9y\r\n", "a", "\t", "PUB a 9\r\n{\"\\\"{}\":[\r\n",
             ]), 0..16),
         ) {
             let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();

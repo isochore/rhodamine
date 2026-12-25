@@ -279,6 +279,7 @@ These messages show a state that needs an action:
 | Wire proxy | `declassifier not available` | The guard stopped the request. |
 | Wire proxy | `the certificate of the server is not trusted` | `reason` has the cause. |
 | Wire proxy | `Kafka records rejected`, `NATS message rejected` | The consumer did not get these messages. |
+| Wire proxy | `NATS request refused` | `error` has the cause. The proxy closed the connection. |
 
 With the levels `info`, `warn`, and `error`, the logs do not have the header fields, the paths, or the bodies of requests. They have names of pods, addresses, and DNS names of policies.
 

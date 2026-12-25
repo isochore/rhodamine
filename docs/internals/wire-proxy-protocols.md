@@ -207,7 +207,7 @@ NATS has text lines. The proxy reads the line, the headers, and the payload of e
 
 | Direction | Message | Handling |
 | :--- | :--- | :--- |
-| Client to server | `PUB`, `HPUB` | Changes `PUB` to `HPUB`, removes all envelopes, and adds one |
+| Client to server | `PUB`, `HPUB` | Changes `PUB` to `HPUB`, removes all envelopes, and adds one. Closes the connection if the message asks JetStream for data without headers. |
 | Server to client | `MSG`, `HMSG` | Verifies the envelope, and joins its label. The envelope stays in the message. Drops the message if the envelope is not valid. |
 | Server to client | `INFO` | Reduces `max_payload` by 2,048 bytes, so that the envelope has space |
 | Client to server | `CONNECT` | Requires headers |
@@ -217,7 +217,16 @@ A server or a client without headers cannot carry a label, so the proxy closes t
 
 If the server requires TLS, or the client starts it, the proxy cannot read the messages. It then applies the guards for opaque data, and the data has the label of the connection.
 
-JetStream can give a stored message inside a JSON answer, with its headers in base64. The proxy reads this form too. The line has 64 KiB at most, and the payload has 64 MiB.
+The line has 64 KiB at most, and the payload has 64 MiB.
+
+JetStream can give a stored message inside a JSON answer, with its headers in base64. The proxy reads this form too. A stream can store such an answer, and JetStream can then put it into a second answer. The proxy drops an answer with a second layer.
+
+Some requests give stored messages without their headers, and the proxy cannot see this in the answer. After a read with `no_hdr`, the message is the same as one from a pod without a policy. The parts of a snapshot can go to a different subject or into a stream. The proxy thus examines the request and not the answer, in two steps:
+
+1. For a subject in `$JS.`, only the [operations that keep the headers](../guides/events-and-storage.md#operations-of-jetstream) can continue. A new operation of a later server is not in the list.
+2. For each subject, a JSON payload with `no_hdr` or `deliver_subject` at its top level cannot continue. A mapping or an import in the server can change the subject of a request, but not its payload.
+
+The second step does not use a JSON parser. The server reads more than one value from a payload, ignores the case of names, and accepts text that is not valid Unicode. If the proxy had a stricter parser, a request with such a text would continue.
 
 [Kafka and NATS](../limits.md#kafka-and-nats) has the limits of both adapters.
 
