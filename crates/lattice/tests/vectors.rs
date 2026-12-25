@@ -311,7 +311,7 @@ fn sinks() {
         want: String,
     }
     #[derive(Deserialize)]
-    struct Reserved {
+    struct Name {
         name: String,
         want: bool,
     }
@@ -319,7 +319,8 @@ fn sinks() {
     struct Vectors {
         mcp_tools: Vec<Tools>,
         request_methods: Vec<Methods>,
-        is_reserved: Vec<Reserved>,
+        is_reserved: Vec<Name>,
+        is_identity: Vec<Name>,
         guard_applies: Vec<Applies>,
         json_fields: Vec<Fields>,
         declassifier_uri: Vec<Uri>,
@@ -342,6 +343,9 @@ fn sinks() {
     }
     for c in v.is_reserved {
         assert_eq!(lattice::is_reserved(&c.name), c.want, "{}", c.name);
+    }
+    for c in v.is_identity {
+        assert_eq!(lattice::is_identity(&c.name), c.want, "{}", c.name);
     }
     for c in v.guard_applies {
         let guard = proto::SinkGuard {

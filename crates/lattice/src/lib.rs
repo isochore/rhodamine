@@ -18,8 +18,8 @@ pub use json::{JsonFields, Scan};
 pub use label::{Guard, Label, OutOfRange, Transform, declassify};
 pub use signature::VerifyingKey;
 pub use sink::{
-    Members, declassifier_uri, guard_applies, has_prefix, is_json, is_reserved, is_utf8, mcp_tools,
-    members, request_methods, same_header,
+    Members, declassifier_uri, guard_applies, has_prefix, is_identity, is_json, is_reserved,
+    is_utf8, mcp_tools, members, request_methods, same_header,
 };
 pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, VerifyError};
 

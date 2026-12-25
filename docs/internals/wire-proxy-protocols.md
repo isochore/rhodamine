@@ -173,7 +173,7 @@ The certificate of the server must be valid for the name in the TLS handshake. M
 
 An enforced guard is also closed for a host that only a guard in the mode `Audit` has. If all guards are in this mode, the proxy reports the request and sends it without a change. It does not add the credential to it. The status 503 is the same in both modes, because it is not a decision of a guard.
 
-The words of a name show an identity, for example `key`, `token`, `auth`, or `cookie`. No list can have the header names of all servers. `idempotency-key`, `sec-websocket-key`, and a token for a page of a list are not an identity. The proxy removes such a header, because many client libraries always send one. It refuses such a name in the query, because servers do not agree about the parts of a query. The proxy also removes such an item from `Sec-WebSocket-Protocol`, because some servers accept a key there.
+The words of a name show an identity, for example `key`, `token`, `auth`, or `cookie`. A word can also have more than one part, for example `apikey`. No list can have the header names of all servers. `idempotency-key`, `sec-websocket-key`, and a token for a page of a list are not an identity. The proxy removes such a header, because many client libraries always send one. It refuses such a name in the query, because servers do not agree about the parts of a query. The proxy also removes such an item from `Sec-WebSocket-Protocol`, because some servers accept a key there.
 
 The controller sends the value and the policy set separately. The value has the hosts that it is for, so a new value never goes to the host of an old policy set.
 

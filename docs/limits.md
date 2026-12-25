@@ -167,7 +167,7 @@ These limits apply to a guard with a [`credential`](concepts/policies.md#credent
 | Limit | Effect | What to do |
 | :--- | :--- | :--- |
 | A guard sets one header. | An API that needs two secret headers is not supported. | Use a proxy of your own that adds the second header. |
-| The proxy finds a credential of the application from the name of a header or a query parameter. | A server can also accept a key in the path, the body, a message of a WebSocket, or a header with an unusual name. An attacker can then use a different account. | Read in the documentation of the server how it accepts a key. |
+| The proxy finds a credential of the application from the name of a header or a query parameter. | A server can also accept a key in the path, the body, or a message of a WebSocket. It can also use a header or a query parameter with an unusual name, for example `code` of Azure Functions. An attacker can then use a different account. | Read in the documentation of the server how it accepts a key. |
 | The proxy removes or refuses each name with a word for an identity, for example `signature` or `key`. | A request that needs such a header or query parameter for a different purpose fails. | Use a different destination for these requests. |
 | A server can return the headers of a request. | The application can read the credential in the answer. | Do not use a credential for a server with a function to show requests. |
 | The credential goes to the endpoints of a Service. | A person who can change the Service or its endpoints can get the credential. | Use `tls.mode: Originate`, because the server then needs a certificate for the name. Limit write access with RBAC. |

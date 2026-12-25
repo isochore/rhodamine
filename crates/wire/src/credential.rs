@@ -10,28 +10,6 @@ use percent_encoding::percent_decode_str;
 use crate::policy::Sink;
 use crate::web::{self, Problem};
 
-/// The words that show an identity in each position.
-const IDENTITIES: [&str; 18] = [
-    "accesskey",
-    "accesstoken",
-    "apikey",
-    "auth",
-    "authentication",
-    "authorization",
-    "authtoken",
-    "bearer",
-    "cookie",
-    "credential",
-    "credentials",
-    "jwt",
-    "oauth",
-    "passwd",
-    "password",
-    "secret",
-    "sig",
-    "signature",
-];
-
 /// A header with a secret value.
 #[derive(Debug)]
 pub struct Credential {
@@ -60,14 +38,15 @@ impl Credential {
     /// Removes the header, and each other header that a server could use as an identity.
     pub fn remove(&self, headers: &mut HeaderMap) {
         web::remove_headers(headers, |name| {
-            is_identity(name) || lattice::same_header(name, self.header.as_str())
+            lattice::is_identity(name) || lattice::same_header(name, self.header.as_str())
         });
         // The application can offer a key as the name of a protocol.
         let offers = headers.get_all(SEC_WEBSOCKET_PROTOCOL).iter();
         let offers = offers.map(|value| String::from_utf8_lossy(value.as_bytes()));
         let offers = Vec::from_iter(offers).join(",");
         let kept = offers.split(',').map(str::trim);
-        let kept = Vec::from_iter(kept.filter(|item| !item.is_empty() && !is_identity(item)));
+        let kept =
+            Vec::from_iter(kept.filter(|item| !item.is_empty() && !lattice::is_identity(item)));
         headers.remove(SEC_WEBSOCKET_PROTOCOL);
         if !kept.is_empty()
             && let Ok(value) = kept.join(", ").try_into()
@@ -115,32 +94,7 @@ pub fn select<'a>(
 pub fn is_in_query(query: &str) -> bool {
     query.split(['&', ';']).any(|parameter| {
         let name = parameter.split('=').next().unwrap_or_default();
-        is_identity(&percent_decode_str(name).decode_utf8_lossy())
-    })
-}
-
-/// Reports whether a server could use the value with this name as an identity. The words of the name
-/// decide, because no list has the names of all servers.
-fn is_identity(name: &str) -> bool {
-    let mut split = String::new();
-    for c in name.chars() {
-        if c.is_ascii_uppercase() && !split.ends_with(|last: char| last.is_ascii_uppercase()) {
-            split.push('-');
-        }
-        split.push(c);
-    }
-    // Some servers ignore the case, so a capital letter can also be in a word.
-    [name, &split].into_iter().any(|name| {
-        let name = name.to_ascii_lowercase();
-        let words = name.split(|c: char| !c.is_ascii_lowercase());
-        let words = Vec::from_iter(words.filter(|word| !word.is_empty()));
-        let before = std::iter::once("").chain(words.iter().copied());
-        before.zip(&words).any(|(before, word)| match *word {
-            "key" => !matches!(before, "idempotency" | "websocket"),
-            // These tokens select a part of a list.
-            "token" => !matches!(before, "continuation" | "next" | "page" | "sync"),
-            word => IDENTITIES.contains(&word),
-        })
+        lattice::is_identity(&percent_decode_str(name).decode_utf8_lossy())
     })
 }
 
@@ -158,52 +112,11 @@ mod tests {
     }
 
     #[test]
-    fn words_show_an_identity() {
-        for name in [
-            "authorization",
-            "proxy-authorization",
-            "x-api-key",
-            "x_api_key",
-            "api-key",
-            "x-goog-api-key",
-            "ocp-apim-subscription-key",
-            "x-amz-security-token",
-            "x-hub-signature-256",
-            "cookie",
-            "key",
-            "kEy",
-            "key[]",
-            "apiKey",
-            "APIKEY",
-            "api_key2",
-            "accessToken",
-            "access.token",
-            "AWSAccessKeyId",
-            "client_secret",
-            "sig",
-        ] {
-            assert!(is_identity(name), "{name}");
-        }
-        for name in [
-            "accept",
-            "anthropic-version",
-            "author",
-            "content-type",
-            "idempotency-key",
-            "idempotencyKey",
-            "sec-websocket-key",
-            "mcp-session-id",
-            "max_tokens",
-            "monkey",
-            "nextPageToken",
-            "page_token",
-            "",
-        ] {
-            assert!(!is_identity(name), "{name}");
-        }
+    fn names_of_parameters() {
         for (query, want) in [
             ("a=key&b=token", false),
             ("a=1&%6bey=2", true),
+            ("api_%E2%84%AAey=1", true),
             ("a=1;key=2", true),
             ("key", true),
             ("api+key=1", true),

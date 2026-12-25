@@ -28,6 +28,70 @@ pub fn is_reserved(name: &str) -> bool {
     has_prefix(name, "x-rhodamine-")
 }
 
+/// Reports whether a server could use the header or the query parameter with this name
+/// as an identity. The words of the name decide, because no list has the names of all
+/// servers. A word can also have more than one part, as in `apikey`.
+#[must_use]
+pub fn is_identity(name: &str) -> bool {
+    const ENDS: [&str; 15] = [
+        "auth",
+        "authentication",
+        "authorization",
+        "bearer",
+        "cookie",
+        "credential",
+        "credentials",
+        "jwt",
+        "passphrase",
+        "passwd",
+        "password",
+        "pwd",
+        "secret",
+        "sig",
+        "signature",
+    ];
+    const KEYS: [&str; 11] = [
+        "access",
+        "account",
+        "api",
+        "app",
+        "auth",
+        "client",
+        "license",
+        "private",
+        "secret",
+        "shared",
+        "subscription",
+    ];
+    // These tokens select a part of a list.
+    const LISTS: [&str; 6] = ["continuation", "delta", "next", "page", "skip", "sync"];
+    let has_end = |word: &str, ends: &[&str]| ends.iter().any(|end| word.ends_with(end));
+    let mut split = String::new();
+    for c in name.chars() {
+        if c.is_uppercase() && !split.ends_with(char::is_uppercase) {
+            split.push('-');
+        }
+        split.push(c);
+    }
+    // Some servers ignore the case, so a capital letter can also be in a word.
+    [name, &split].into_iter().any(|name| {
+        let name: String = name.chars().map(fold_case).collect();
+        let mut before = "";
+        name.split(|c: char| !c.is_ascii_lowercase())
+            .filter(|word| !word.is_empty())
+            .any(|word| {
+                let owner = std::mem::replace(&mut before, word);
+                match (word.strip_suffix("key"), word.strip_suffix("token")) {
+                    (Some(""), _) => !matches!(owner, "idempotency" | "websocket"),
+                    (Some(rest), _) => has_end(rest, &KEYS),
+                    (_, Some("")) => !has_end(owner, &LISTS),
+                    (_, Some(rest)) => !has_end(rest, &LISTS),
+                    _ => has_end(word, &ENDS),
+                }
+            })
+    })
+}
+
 /// Returns each method that a server can use for a request: the method of the
 /// request, and the values of the headers with which some frameworks replace it.
 /// The result is empty if a value has a character that no guard can have in a
