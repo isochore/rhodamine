@@ -148,6 +148,9 @@ func execute(c Call, r *Result) (err error) {
 		data := make([]byte, 1<<20)
 		for rest := 0; ; {
 			n, err := unix.Read(c.FD, data[rest:])
+			if err == unix.EINTR { // from a signal of the Go runtime
+				continue
+			}
 			if err != nil || n == 0 {
 				return nil
 			}
