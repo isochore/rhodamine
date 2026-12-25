@@ -285,7 +285,7 @@ kubectl logs --namespace laminar-system node-7xk2p --container wire | grep 'not 
 | `the upstream is not available`, without this message | The server does not run, refuses the connection, or closes it before the response. With `tls.mode: Originate`, the server can also have no TLS on this port. In the first seconds of a client, see also [Traffic between governed pods](../limits.md#traffic-between-governed-pods). | Examine the server and the NetworkPolicies. |
 | `the label of the response is not valid`, with an event `ENVELOPE_REJECTED` at the client | The envelope of the response is not valid. | See [Reasons of a rejected envelope](#reasons-of-a-rejected-envelope). |
 | The same text, without an event | A CloudEvent or a JSON response of an MCP server is not valid, or it is larger than 4 MiB and has no envelope. | Examine the response of the server. |
-| `the response of the application is not valid` | The proxy of the server cannot read a JSON response or a CloudEvent that must get a label, for example because the application ended it too early. | Examine the log of the application. |
+| `the response of the application is not valid` | The proxy of the server cannot read a JSON response or a CloudEvent that must get a label. One cause is an application that ended it too early. | Examine the log of the application. |
 
 The proxy writes the other causes only with the log level `debug`. Set `--log-level wire=debug`, and find the message `upstream failed` with the field `kind`. This setting starts the proxy again and ends its connections.
 

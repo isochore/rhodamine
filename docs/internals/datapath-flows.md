@@ -106,7 +106,7 @@ read the label again, and apply the guards again
 
 The copy comes before the label. If the pod puts sensitive data into the memory after the copy, the packet does not have this data. If the pod did this before the copy, its label already contains the label of the new data. The second check uses the same functions as the egress program, and it reports only a packet that it drops.
 
-The kernel sets the flag `SKBFL_SHARED_FRAG` for such a packet. For TCP, the program copies only packets with this flag, so data from `send` has no second copy. Not all kernels set the flag for UDP. The program thus copies each packet that is not TCP and that has data outside its linear part, for example a UDP packet with GSO (generic segmentation offload). It does the same for a packet without a socket, which comes from a network namespace inside the pod. No guard applies to such a packet.
+The kernel sets the flag `SKBFL_SHARED_FRAG` for such a packet. For TCP, the program copies only packets with this flag, so data from `send` has no second copy. Not all kernels set the flag for UDP. The program thus copies each other packet that has data outside its linear part. An example is a UDP packet with GSO (generic segmentation offload). It does the same for a packet without a socket, which comes from a network namespace inside the pod. No guard applies to such a packet.
 
 The wire proxy reads the data of a process into its own memory before it reads the label, and it sends from that memory. The loopback interface thus does not need the program.
 
@@ -141,13 +141,13 @@ sockops, close:      delete flows[key]
 
 The copy is in the storage of the accepted socket. The wire proxy reads it with the file descriptor of the socket, and not with an address. The application can close its socket, and a different process can then get the same source port. The wire proxy still sees the first pod and the first destination.
 
-The entry in `flows` ends when the socket enters `TIME_WAIT`. A later connection with the same addresses and ports thus finds no entry of the earlier one, and it does not get its label or its destination.
+The entry in `flows` ends when the socket enters `TIME_WAIT`. A later connection with the same addresses and ports thus does not get the label or the destination of the earlier one.
 
 The entry also has the policy set, the cgroup ID of the pod, and the cookie of the initiator. It has the numbers of the rules that matched. The wire proxy uses the numbers to apply the same rules for a DNS name, also if the entry in `fqdn_rules` ended.
 
 The wire proxy opens its own connections in the network namespace of the pod. The programs see the cgroup of the wire proxy, and not the pod, so the guards of the pod do not apply to these packets. The wire proxy applies them itself.
 
-For a DNS query over UDP, no `accept` exists. The egress program makes the entry when the query leaves, and the wire proxy reads it with the source address and port of the query. A socket has one entry. If its source changes, the program makes the new entry, replaces the key in `socks` under a lock, and deletes the entry of the key that it replaced. Two threads that send from one socket thus leave no entry behind.
+For a DNS query over UDP, no `accept` exists. The egress program makes the entry when the query leaves, and the wire proxy reads it with the source address and port of the query. A socket has one entry. If its source changes, the program makes the new entry and replaces the key in `socks` under a lock. It then deletes the entry of the key that it replaced. Two threads that send from one socket thus leave no entry behind.
 
 ### Stamp of a packet
 
@@ -281,9 +281,9 @@ One number does not identify these volumes:
 * A volume with the same device as the directories of the kubelet, for example a directory of the local disk.
 * A volume in which a different file system is mounted. Its files have more than one device.
 
-The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, if the pod has a running container before the entries exist, or if the node has no process hooks. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-laminar-does-not-see).
+The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, or if the node has no process hooks. It also applies if a container of the pod runs before the entries exist. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-laminar-does-not-see).
 
-The agent finds a volume by the name of its directory. This is the name of the PersistentVolume for a claim, and the name in the pod for each other volume. If a claim and a different volume have the same name, the controller adds the label of the claim to the initial label of the pod. The agent cannot find this case alone, because a block device has no directory there. If the agent finds a name in the directories of two plugins, the label also joins the pod at the registration.
+The agent finds a volume by the name of its directory. This is the name of the PersistentVolume for a claim, and the name in the pod for each other volume. If a claim and a different volume have the same name, the controller adds the label of the claim to the initial label. The agent cannot find this case alone, because a block device has no directory there. If the agent finds a name in the directories of two plugins, the label also joins the pod at the registration.
 
 [Secrets and volumes](../guides/secrets-and-volumes.md) has the annotations and the limits.
 

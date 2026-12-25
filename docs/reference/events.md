@@ -56,7 +56,7 @@ The enforcer sends no events. It writes a [log message](../operations/observabil
 | :--- | :--- | :--- |
 | `KIND_VIOLATION` | Kernel, wire proxy | A label does not agree with a guard, or a packet cannot carry its label. If `blocked` is false, the guard is in audit mode and the flow continued. |
 | `KIND_LABEL_CHANGE` | Kernel, wire proxy | The label of the pod increased. |
-| `KIND_UNREGISTERED` | Kernel, agent | A pod used the network, or a Unix socket of a different pod, before its registration, or the wire proxy did not confirm a new pod. |
+| `KIND_UNREGISTERED` | Kernel, agent | A pod used the network, or a Unix socket of a different pod, before its registration. This is also the event if the wire proxy did not confirm a new pod. |
 | `KIND_FAIL_OPEN` | Kernel | The wire proxy does not operate, and a guard with `FailOpenWithAlert` permitted a new flow. |
 | `KIND_ENVELOPE_REJECTED` | Wire proxy | The label of a request or a message is not valid, or a connection has no tunnel. |
 | `KIND_DECLASSIFIED` | Wire proxy | A declassifier made an output with a different label. The pod is the declassifier. |

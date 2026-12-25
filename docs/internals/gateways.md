@@ -106,7 +106,7 @@ The enforcer applies an update of the stream only when it is [complete](control-
 
 The parser in each language gets the headers together with the body, so no caller can forget the encoding. Envoy gives a repeated header to the enforcer as one value with commas. The rule thus refuses a repeated header and a comma in the same way. If the configuration of Envoy excludes `content-type` or `content-encoding`, the enforcer sees the same request as without the header. Correct requests without these headers exist, so the enforcer cannot refuse them. The [guide](../guides/gateways.md#envoy) thus forbids this configuration.
 
-The filter applies the guards without `mcpTools` before Envoy sends the headers to the server. It asks for the body only if a guard of the route has `mcpTools`, and it keeps the headers in memory until the body is complete. The server can thus receive the headers of a request that a guard with `mcpTools` denies, but no byte of its body.
+The filter applies the guards without `mcpTools` before Envoy sends the headers to the server. It asks for the body only if a guard of the route has `mcpTools`. It then keeps the headers in memory until the body is complete. The server can thus receive the headers of a request that a guard with `mcpTools` denies, but no byte of its body.
 
 The filter cannot hold these headers. By default, Envoy gives no body to a filter that stops at the headers. The option `allow_on_headers_stop_iteration` changes this, but the filter cannot see if it is set, and without it each request with a body would stop. The guard loses no protection: it permits a request with the same headers that calls a different tool.
 

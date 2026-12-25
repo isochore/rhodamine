@@ -356,7 +356,7 @@ The egress program does these checks for each packet. The first line that matche
 
 A packet that steps 7 to 9 would drop or report still passes if it is a [reply to a process of the node](datapath-flows.md#replies-to-the-node).
 
-The hooks for `connect` and `sendmsg` do the steps 6 to 10 before the packet exists, so that the application gets `EPERM`. The egress program is the check that decides. It also sees raw sockets, and packets of connections that were open before the label increased. If a packet refers to memory that the pod can change, the program `copy_pages` copies the data and then does the steps 5 to 10 again.
+The hooks for `connect` and `sendmsg` do the steps 6 to 10 before the packet exists, so that the application gets `EPERM`. The egress program is the check that decides. It also sees raw sockets, and packets of connections that were open before the label increased. A packet can refer to memory that the pod can change. The program `copy_pages` then copies the data and does the steps 5 to 10 again.
 
 Example: a pod has the label (192, {PII}, 0) and sends to a destination with one guard, which permits the secrecy 64. The guard has `httpMethods: [POST]`.
 

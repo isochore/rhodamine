@@ -223,7 +223,7 @@ The proxy adds an envelope to these messages for a destination in the cluster:
 
 The HTTP header `x-laminar-flow-bin` has the same envelope. The proxy of the receiver removes both before the application receives the message.
 
-The body must have the content type `application/json` and no content encoding, and the proxy reads it as UTF-8. If a body is larger than 4 MiB, or if the proxy finds no message in it because it has a different `charset`, only the HTTP header has the envelope. A batch can have 4096 of these messages. With more, a request gets the status 413 and a response gets the status 502.
+The body must have the content type `application/json` and no content encoding, and the proxy reads it as UTF-8. Only the HTTP header has the envelope if a body is larger than 4 MiB. This is also true if the proxy finds no message in the body because of a different `charset`. A batch can have 4096 of these messages. With more, a request gets the status 413 and a response gets the status 502.
 
 ## Memory
 

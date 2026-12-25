@@ -449,7 +449,7 @@ It compares the digest of each image that ran in the pod, and also the fields of
 
 Alternative: only the digest of the image. The field `command`, a variable, a probe, or a file in a volume can start a different program in the same image.
 
-Alternative: only the images of the containers that the runtime has now. A container with a different image can leave a program in an `emptyDir`, and the kubelet removes old containers. The agent thus keeps a record of the images. To find a container that is not in the record, it counts the files for termination messages, because the kubelet makes one file for each container and removes them only with the pod. The restart count of a container is not sufficient: it starts again at zero after the kubelet removed all containers with this name.
+Alternative: only the images of the containers that the runtime has now. A container with a different image can leave a program in an `emptyDir`, and the kubelet removes old containers. The agent thus keeps a record of the images. To find a container that is not in the record, it counts the files for termination messages. The kubelet makes one file for each container, and removes them only with the pod. The restart count of a container is not sufficient: it starts again at zero after the kubelet removed all containers with this name.
 
 ### Who calculates the label of the output?
 

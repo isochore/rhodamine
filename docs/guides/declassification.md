@@ -84,7 +84,7 @@ The pods have these conditions:
 * They use a ServiceAccount that no other workload uses.
 * No container or init container changes the program or its settings, see below.
 * They have no ephemeral container. `kubectl debug` on such a pod stops the declassification.
-* Each image that ran in the pod has a digest in the binding, also the image of an init container and of a container that stopped.
+* Each image that ran in the pod has a digest in the binding. This includes init containers and containers that stopped.
 
 A receipt states that the digest of the image identifies the program. The image must thus contain the full command and all settings of the declassifier. Laminar refuses the declassification if a container or an init container has one of these fields:
 

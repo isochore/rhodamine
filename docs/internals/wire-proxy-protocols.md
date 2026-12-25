@@ -127,7 +127,7 @@ A consumer can return an event in its response, and the broker then stores this 
 
 A broker without a policy connects directly to the consumer, unless the consumer is in `ContextLeaseScope`. See [Inbound connections](wire-proxy.md#inbound-connections).
 
-One function selects the mode for all these messages. Libraries for CloudEvents do not agree on the mode: some look at the content type first, and others at the headers. Each message that a library could read as an event is thus an event for the proxy, and the proxy refuses it if it cannot be sure of the same result:
+One function selects the mode for all these messages. Libraries for CloudEvents do not agree on the mode: some look at the content type first, and others at the headers. Each message that a library could read as an event is thus an event for the proxy. The proxy refuses the message if it cannot be sure of the same result:
 
 | Message | Risk |
 | :--- | :--- |
@@ -267,7 +267,7 @@ redirect(r, violated guards):
 
 ### Node of the declassifier
 
-The label of the response comes from the proxy of the declassifier, and not from its application. This proxy sets the flag `DECLASSIFIED` only if the agent attested the pod: the ServiceAccount and the digests of its images are the ones in the binding. The proxy does not use an attestation while it has no connection to the agent, because the pod can get a different image at that time.
+The label of the response comes from the proxy of the declassifier, and not from its application. This proxy sets the flag `DECLASSIFIED` only if the agent attested the pod: the ServiceAccount and the digests of its images are the ones in the binding. The proxy does not use an attestation without a connection to the agent, because the pod can get a different image at that time.
 
 ```text
 answer(a from the application of the declassifier):

@@ -322,7 +322,7 @@ A new CA certificate exists for some weeks before the controller signs with it. 
 
 A label has bits, and the dictionary gives a name to each bit. If a compartment moves to a different bit, all labels in the system have the old meaning. [Change of the dictionary](../concepts/label-algorithms.md#change-of-the-dictionary) has the two translations and the reason why they are safe. This section describes the sequence.
 
-The controller accepts a dictionary only in these conditions. A Secret has the accepted epoch, the one before it, and the names of the removed compartments with their last bits, so that a user cannot avoid the rule with a deletion of the object.
+The controller accepts a dictionary only in these conditions. A Secret has the accepted epoch, the one before it, and the names of the removed compartments with their last bits. A user thus cannot avoid the rule with a deletion of the object.
 
 | Change | Condition |
 | :--- | :--- |
@@ -335,7 +335,7 @@ If the conditions are not true, the stored dictionary stays in use, and the cond
 
 The last rule has no end. A label in use keeps its bits until the pod ends, and other pods can join it. No component knows when the last label with a bit is gone. If a different name got the bit, a guard for this name would permit the data of the removed compartment.
 
-The nodes and the gateways get the removed names together with the names in use. An agent can miss an epoch, because the controller sends only the newest state to a slow node, or because the agent stopped during two changes. It then translates its labels from an older epoch, and must find each name of that epoch. The nodes thus also keep the dictionary after you delete the object. The policy compiler gets only the names in use. A removed name in a policy or in an annotation is thus the same as an unknown name.
+The nodes and the gateways get the removed names together with the names in use. An agent can miss an epoch, because the controller sends only the newest state to a slow node. An agent that stopped during two changes also misses one. It then translates its labels from an older epoch, and must find each name of that epoch. The nodes thus also keep the dictionary after you delete the object. The policy compiler gets only the names in use. A removed name in a policy or in an annotation is thus the same as an unknown name.
 
 After the change, the nodes do not change at the same time. Each step keeps the labels correct:
 

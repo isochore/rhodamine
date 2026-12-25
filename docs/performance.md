@@ -91,7 +91,7 @@ A hash map has the same time for each number of rules. For a request with 10,000
 
 ### Copy of shared memory
 
-The program `copy_pages` copies the data of a packet that [shares memory with its sender](internals/datapath-flows.md#memory-that-a-packet-shares-with-its-sender). In this test, a client in a pod with a policy and a label sends to a server without a policy on the same machine, over a `veth` device and a bridge. The amd64 machine is an `n2-standard-8` (Intel Xeon 2.60 GHz), and the arm64 machine is a `c4a-standard-8` (Google Axion), with Linux 7.0. Each value is the median of 15 runs. The two processes use the same CPU for the request, and two different ones for the throughput. The file has 256 MiB and is in memory. A call sends 64 KiB with `send` and 1 MiB with `sendfile`. A UDP packet has 1,400 bytes, and with GSO a call sends 45 of them.
+The program `copy_pages` copies the data of a packet that [shares memory with its sender](internals/datapath-flows.md#memory-that-a-packet-shares-with-its-sender). In this test, a client in a pod with a policy and a label sends to a server without a policy. Both are on one machine, and the path is a `veth` device and a bridge. The amd64 machine is an `n2-standard-8` (Intel Xeon 2.60 GHz), and the arm64 machine is a `c4a-standard-8` (Google Axion), with Linux 7.0. Each value is the median of 15 runs. The two processes use the same CPU for the request, and two different ones for the throughput. The file has 256 MiB and is in memory. A call sends 64 KiB with `send` and 1 MiB with `sendfile`. A UDP packet has 1,400 bytes, and with GSO a call sends 45 of them.
 
 | | amd64, without the program | amd64, with it | arm64, without the program | arm64, with it |
 | :--- | ---: | ---: | ---: | ---: |
@@ -478,7 +478,7 @@ hack/linux.sh go test -exec sudo -run '^$' -bench Programs -count 7 ./pkg/datapa
 hack/linux.sh go test -run '^$' -bench SignAndVerify -count 7 ./pkg/lattice
 ```
 
-The tests for the times of system calls, the Geneve option, rules from DNS answers, the copy of shared memory, and Unix sockets are not in the repository.
+Some tests are not in the repository: the times of system calls, the Geneve option, rules from DNS answers, the copy of shared memory, and Unix sockets.
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 
