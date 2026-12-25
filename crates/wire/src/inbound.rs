@@ -343,6 +343,10 @@ impl Inbound {
         } else {
             Err(web::stream(body))
         };
+        if body.is_ok() {
+            // The label can become higher during the body.
+            intake.chunk().map_err(internal)?;
+        }
         let mut has_calls = false;
         let mut input = None;
         let body = match body {

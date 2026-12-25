@@ -1097,3 +1097,54 @@ async fn declassifier_lowers_the_label() {
     );
     assert_eq!(text(response).await.0, StatusCode::PRECONDITION_REQUIRED);
 }
+
+/// The proxy keeps the input of a declassifier in memory, and the label can become higher during
+/// this time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn declassifier_gets_the_label_at_the_end_of_its_input() {
+    let host = TestNode::new().await;
+    let scrubber = host.pod_with("scrubber", sandbox(1, vec![]), |pod| {
+        pod.binding = "ns/scrubber".into();
+        pod.attested = true;
+    });
+    let scrubber = scrubber.await;
+    let binding = DeclassifierBinding {
+        namespace: "ns".into(),
+        name: "scrubber".into(),
+        service_account: "scrubber".into(),
+        max_integrity: 255,
+        ..Default::default()
+    };
+    let binding = resource::Kind::Binding(binding);
+    host.apply([("binding/ns/scrubber".to_owned(), binding)])
+        .await;
+    serve(scrubber.listen(80), |request| async {
+        Response::new(web::stream(request.into_body()))
+    });
+    let client = host.pod("client", sandbox(2, only(&scrubber))).await;
+    let mut http = http1(client.dial(scrubber.at(80)).unwrap()).await;
+    let (sender, body) = channel();
+    let request = Request::post("/").header("host", "scrubber.test");
+    let request = request.body(body).unwrap();
+    let answer = tokio::spawn(async move { text(send(&mut http, request).await).await });
+    sender.send(Frame::data("a ".into())).await.unwrap();
+    let both = "laminar_wire_http_requests_total 2\n";
+    while !host.node.metrics.text().contains(both) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    client.taint(SECRET);
+    sender.send(Frame::data("secret".into())).await.unwrap();
+    drop(sender);
+    let answer = answer.await.unwrap();
+    assert_eq!(answer, (StatusCode::OK, "a secret".into()));
+    assert_eq!(scrubber.label(), SECRET);
+    let receipt = host.report(|r| match r {
+        Report::Receipt(r) => serde_json::from_slice::<Value>(&r.dsse_json).ok(),
+        _ => None,
+    });
+    let statement = STANDARD.decode(receipt.await["payload"].as_str().unwrap());
+    let statement: Value = serde_json::from_slice(&statement.unwrap()).unwrap();
+    let secrecy = &statement["predicate"]["inputLabel"]["secrecy"];
+    assert_eq!(*secrecy, json!(SECRET.secrecy));
+}
