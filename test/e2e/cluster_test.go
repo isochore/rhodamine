@@ -398,8 +398,8 @@ func (p pod) remove(t *testing.T) {
 	remove(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: p.namespace, Name: p.name}})
 }
 
+// TestCommands does not run in parallel. The other tests make policies, and status fails until the controller accepts them.
 func TestCommands(t *testing.T) {
-	t.Parallel()
 	for _, args := range [][]string{{"check", "--image", strings.Replace(image, "/e2e:", "/agent:", 1), "-n", systemNamespace}, {"status"}} {
 		out, err := rhodaminectl(t.Context(), args...)
 		t.Logf("rhodaminectl %s:\n%s", args[0], out)
