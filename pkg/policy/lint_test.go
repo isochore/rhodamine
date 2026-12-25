@@ -80,7 +80,7 @@ func TestLint(t *testing.T) {
 				Dictionary: testDictionary,
 				Settings:   settings(),
 				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {
-					Groups: [][]netip.Addr{{netip.MustParseAddr("10.2.0.1")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {443, 443, protoTCP, 0}},
+					Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.2.0.1/32")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {443, 443, protoTCP, 0}},
 				}},
 			})
 			var got []Code
@@ -150,7 +150,7 @@ func TestCostAtLimits(t *testing.T) {
 	for i := range 256 {
 		blocks.ExcludeCIDRs = append(blocks.ExcludeCIDRs, v1alpha1.CIDR(fmt.Sprintf("::%x/128", i)))
 	}
-	service := Service{Groups: [][]netip.Addr{{netip.MustParseAddr("10.2.0.1")}}}
+	service := Service{Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.2.0.1/32")}}}
 	for port := uint16(100); port != 0; port++ {
 		service.Ports = append(service.Ports, ServicePort{port, port, protoTCP, 0})
 	}

@@ -81,6 +81,7 @@ type Agent struct {
 	connected bool
 	lost      time.Time          // the start of the time without a controller
 	endStream context.CancelFunc // of the stream to the controller
+	addresses []string           // see localAddresses
 	wire      *wireSession
 	wireKeys  *pb.PublicKeys
 }
@@ -130,6 +131,7 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	a.checkAddresses()
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("watching cgroups: %w", err)
@@ -144,6 +146,7 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 	})
 	g.Go(func() error { return a.followController(ctx) })
 	g.Go(func() error { return a.watchLinks(ctx) })
+	g.Go(func() error { return a.watchAddresses(ctx) })
 	g.Go(func() error { return a.watch(ctx, watcher) })
 	g.Go(func() error { return a.loop(ctx, watcher) })
 	return g.Wait()
@@ -204,7 +207,7 @@ func netnsCookie() (uint64, error) {
 }
 
 // followController keeps the stream to the controller. The controller reads the
-// capabilities only at the start of a stream, so a change of them starts a new one.
+// first message only at the start of a stream, so a change of it starts a new one.
 func (a *Agent) followController(ctx context.Context) error {
 	for ctx.Err() == nil {
 		stream, cancel := context.WithCancel(ctx)
@@ -213,6 +216,7 @@ func (a *Agent) followController(ctx context.Context) error {
 		hello := &pb.Hello{
 			Role: pb.Hello_ROLE_NODE, Version: a.opts.Version, Capabilities: a.capabilities(),
 			BootId: a.bootID, EnforcedSince: timestamppb.New(a.datapath.EnforcedSince()),
+			Addresses: a.addresses,
 		}
 		a.mu.Unlock()
 		client := &configstream.Client{

@@ -230,6 +230,7 @@ A person with root on a node, or an attacker who leaves a container, controls al
 * Read the key of the interception CA, if a policy uses the TLS mode `Intercept`. A node without such a pod can get the key also, because it can make a mirror pod that the policy selects. This CA is the same for the full cluster. With access to the network path, the attacker can read the TLS traffic of each application that trusts the CA.
 * Read the Secrets that the kubelet gave to the pods of the node.
 * Report the address of a pod of a different node, or an external address, as the address of its own pod. The proxies of all nodes then expect the compromised node at this address. TCP connections from governed pods to the address fail. If the attacker also controls the network path, the attacker receives their data.
+* Report external addresses, or addresses of a different node, as addresses of its own node. A policy for a Service then also applies to them at the numbers of its node ports. See [Node and node](../internals/threat-model.md#2-node-and-node).
 * If a pod of the controller runs on the node, use its ServiceAccount token to read all Secrets of the cluster. Run the controller on nodes that have no pods of tenants. The values `controller.nodeSelector` and `controller.tolerations` select these nodes.
 
 The attacker cannot sign with the key of a different node, change the policies, or lower a label on a different node.

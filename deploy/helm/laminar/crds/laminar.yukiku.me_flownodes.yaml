@@ -68,6 +68,15 @@ spec:
           status:
             description: FlowNodeStatus is the state of a node.
             properties:
+              addresses:
+                description: |-
+                  Addresses are the addresses at which the node accepts a node port, except loopback
+                  and link-local IPv6 addresses. One example is the address of the CNI bridge.
+                items:
+                  type: string
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
               agentVersion:
                 description: AgentVersion is the version of the agent.
                 type: string

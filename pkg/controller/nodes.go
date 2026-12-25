@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -24,6 +25,7 @@ import (
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/configstream"
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
@@ -82,6 +84,17 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 		}
 		since = new(metav1.NewTime(t.AsTime()))
 	}
+	if n := len(hello.GetAddresses()); n > configstream.MaxAddresses {
+		return status.Errorf(codes.InvalidArgument, "the hello message has %d addresses, want at most %d", n, configstream.MaxAddresses)
+	}
+	var addrs []string
+	for _, a := range hello.GetAddresses() {
+		addr, err := netip.ParseAddr(a)
+		if err != nil || addr.Zone() != "" {
+			return status.Error(codes.InvalidArgument, "the hello message has an address that is not valid")
+		}
+		addrs = append(addrs, addr.Unmap().String())
+	}
 	if err := r.checkNode(ctx, node); err != nil {
 		return err
 	}
@@ -98,7 +111,7 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 			TaskScope:    reported.GetTaskScope(),
 			Geneve:       reported.GetGeneve(),
 		}
-		n.Status.BootID, n.Status.EnforcedSince = hello.GetBootId(), since
+		n.Status.BootID, n.Status.EnforcedSince, n.Status.Addresses = hello.GetBootId(), since, addrs
 		n.Status.Stream = stream
 		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, true, "StreamOpen", "")
 	})

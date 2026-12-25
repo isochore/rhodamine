@@ -333,7 +333,7 @@ func TestCheckRejectsAnEnvelopeForADifferentServer(t *testing.T) {
 				Spec:       v1alpha1.FlowLatticePolicySpec{SinkGuards: []v1alpha1.SinkGuard{{Name: v1alpha1.ItemName(name), Target: target}}},
 			}},
 			Services: map[types.NamespacedName]policy.Service{{Namespace: "prod", Name: "gateway"}: {
-				Groups: [][]netip.Addr{{gateway.Addr()}, {netip.MustParseAddr("10.0.1.7")}},
+				Groups: [][]netip.Prefix{{netip.PrefixFrom(gateway.Addr(), 32)}, {netip.MustParsePrefix("10.0.1.7/32")}},
 				Ports:  []policy.ServicePort{{Number: 8080, Protocol: 6}, {Number: 10080, Protocol: 6, Group: 1}},
 			}},
 		})

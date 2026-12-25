@@ -61,6 +61,14 @@ type FlowNodeStatus struct {
 	// +optional
 	EnforcedSince *metav1.Time `json:"enforcedSince,omitempty"`
 
+	// Addresses are the addresses at which the node accepts a node port, except loopback
+	// and link-local IPv6 addresses. One example is the address of the CNI bridge.
+	//
+	// +kubebuilder:validation:MaxItems=256
+	// +listType=atomic
+	// +optional
+	Addresses []string `json:"addresses,omitempty"`
+
 	// Keys are the public keys of the wire proxy.
 	//
 	// +listType=map

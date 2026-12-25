@@ -260,7 +260,8 @@ func relevant(e event.UpdateEvent) bool {
 	case *v1alpha1.FlowNode:
 		o, ok := e.ObjectNew.(*v1alpha1.FlowNode)
 		return !ok || hasGeneve(old) != hasGeneve(o) || old.Status.BootID != o.Status.BootID ||
-			!old.Status.EnforcedSince.Equal(o.Status.EnforcedSince) || !equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
+			!old.Status.EnforcedSince.Equal(o.Status.EnforcedSince) || !slices.Equal(old.Status.Addresses, o.Status.Addresses) ||
+			!equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
 	default:
 		return true
 	}

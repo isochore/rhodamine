@@ -40,6 +40,9 @@ const (
 // MaxDelta is the size at which a message is sent. One resource can be larger.
 const MaxDelta = 1 << 20
 
+// MaxAddresses is the limit for the addresses in a Hello.
+const MaxAddresses = 256
+
 // Divide returns the messages for upserts and then for removed, at least one. The last
 // message has the mark that the snapshot or the update is complete.
 func Divide(upserts []*pb.Resource, removed []string) []*pb.ConfigDelta {

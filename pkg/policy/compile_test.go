@@ -213,7 +213,7 @@ func directMatch(in Input, d v1alpha1.Destination, addr netip.Addr, s space) boo
 	}
 	service := in.Services[types.NamespacedName{Namespace: "ns", Name: d.KubernetesService.Name}]
 	return slices.ContainsFunc(service.Ports, func(p ServicePort) bool {
-		return p.Number == s.port && p.Protocol == s.protocol && slices.Contains(service.Groups[p.Group], addr) &&
+		return p.Number == s.port && p.Protocol == s.protocol && slices.ContainsFunc(service.Groups[p.Group], func(q netip.Prefix) bool { return q.Contains(addr) }) &&
 			(len(d.Ports) == 0 || slices.Contains(d.Ports, int32(p.Service)))
 	})
 }
@@ -307,7 +307,11 @@ func (g generator) policy(i int) *v1alpha1.FlowLatticePolicy {
 }
 
 func (g generator) service() Service {
-	s := Service{Groups: [][]netip.Addr{many(g, 3, g.addr), many(g, 3, g.addr)}}
+	prefix := func() netip.Prefix {
+		addr := g.addr()
+		return netip.PrefixFrom(addr, addr.BitLen()-pick(g, 0, 0, 0, 2, 4)).Masked()
+	}
+	s := Service{Groups: [][]netip.Prefix{many(g, 3, prefix), many(g, 3, prefix)}}
 	s.Ports = many(g, 6, func() ServicePort {
 		return ServicePort{uint16(g.port()), uint16(g.port()), pick[uint8](g, protoTCP, protoUDP), g.IntN(2)}
 	})
@@ -362,6 +366,39 @@ func TestCompileEqualsDirectEvaluation(t *testing.T) {
 		slices.Reverse(shuffled.Policies)
 		if diff := cmp.Diff(set, mustCompile(t, shuffled), protocmp.Transform()); diff != "" {
 			t.Fatalf("seed %d: the result depends on the order of the policies:\n%s", seed, diff)
+		}
+	}
+}
+
+// A compromised node can report false addresses. They must not remove a rule or make it weaker.
+func TestAddressesOnlyAddRules(t *testing.T) {
+	for seed := range uint64(1000) {
+		g := generator{rand.New(rand.NewPCG(seed, 1))}
+		in := Input{Dictionary: testDictionary, Settings: settings(), Policies: []*v1alpha1.FlowLatticePolicy{g.policy(0), g.policy(1)}}
+		compile := func(service Service) *pb.PolicySet {
+			in.Services = map[types.NamespacedName]Service{{Namespace: "ns", Name: "a"}: service}
+			return mustCompile(t, in)
+		}
+		service := g.service()
+		before := compile(service)
+		for i := range service.Groups {
+			service.Groups[i] = append(service.Groups[i], hostPrefixes(many(g, 3, g.addr))...)
+		}
+		after := compile(service)
+		for _, addr := range many(g, 40, g.addr) {
+			for _, s := range []space{{80, protoTCP}, {443, protoUDP}, {9092, protoTCP}} {
+				got, want := newResult(), newResult()
+				for _, sp := range []space{{}, s} {
+					got.add(t, lookup(after, addr, sp))
+					want.add(t, lookup(after, addr, sp))
+					want.add(t, lookup(before, addr, sp))
+				}
+				got.finish()
+				want.finish()
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Fatalf("seed %d, %v port %v: more addresses removed a part of the rules (-want +got):\n%s", seed, addr, s, diff)
+				}
+			}
 		}
 	}
 }
@@ -442,7 +479,7 @@ func TestNames(t *testing.T) {
 	set := mustCompile(t, Input{
 		Settings: settings(),
 		Services: map[types.NamespacedName]Service{
-			{Namespace: "tools", Name: "scraper"}: {Groups: [][]netip.Addr{{netip.MustParseAddr("10.1.0.1")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {81, 81, protoTCP, 0}}},
+			{Namespace: "tools", Name: "scraper"}: {Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.1.0.1/32")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {81, 81, protoTCP, 0}}},
 			{Namespace: "ns", Name: "partner"}:    {Names: []string{"partner.example.net"}},
 		},
 		Policies: []*v1alpha1.FlowLatticePolicy{newPolicy("p", []v1alpha1.Source{
@@ -700,11 +737,11 @@ func TestCompileRejectsInvalidInput(t *testing.T) {
 func TestCompileLimits(t *testing.T) {
 	name := func(name string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: name} }
 	service := func(addresses int) Service {
-		addrs := make([]netip.Addr, addresses)
+		addrs := make([]netip.Prefix, addresses)
 		for i := range addrs {
-			addrs[i] = netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)})
+			addrs[i] = netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), 32)
 		}
-		return Service{Groups: [][]netip.Addr{addrs}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {81, 81, protoTCP, 0}}, Names: []string{"a.example.com"}}
+		return Service{Groups: [][]netip.Prefix{addrs}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {81, 81, protoTCP, 0}}, Names: []string{"a.example.com"}}
 	}
 	refer := func(target string, ports ...int32) v1alpha1.SinkGuard {
 		return guard(v1alpha1.ItemName(target), v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: target}, Ports: ports})
@@ -758,13 +795,13 @@ func TestCompileLimits(t *testing.T) {
 }
 
 func BenchmarkCompile(b *testing.B) {
-	addrs := make([]netip.Addr, 5000)
+	addrs := make([]netip.Prefix, 5000)
 	for i := range addrs {
-		addrs[i] = netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)})
+		addrs[i] = netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), 32)
 	}
 	in := Input{
 		Settings: settings(),
-		Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "a"}: {Groups: [][]netip.Addr{addrs}, Ports: []ServicePort{{80, 8080, protoTCP, 0}}}},
+		Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "a"}: {Groups: [][]netip.Prefix{addrs}, Ports: []ServicePort{{80, 8080, protoTCP, 0}}}},
 		Policies: []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil,
 			guard("a", v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "a"}}), guard("b", cidrs("0.0.0.0/0")))},
 	}

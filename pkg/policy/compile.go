@@ -383,7 +383,7 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 		for _, s := range portSpaces(server.ports(d)) {
 			switch {
 			case server.addr.IsValid():
-				c.addAddress(s, server.addr, index)
+				c.addAddress(s, hostPrefix(server.addr), index)
 			case server.name != "":
 				c.addName(s, server.name, index)
 			}
@@ -399,8 +399,8 @@ func (c *compiler) space(s space) marks {
 	return c.prefixes[s]
 }
 
-func (c *compiler) addAddress(s space, addr netip.Addr, item int) {
-	m := c.space(s).at(hostPrefix(addr))
+func (c *compiler) addAddress(s space, addr netip.Prefix, item int) {
+	m := c.space(s).at(mapped(addr))
 	m.addresses = append(m.addresses, item)
 }
 

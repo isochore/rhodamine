@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,8 +85,8 @@ func startController(t *testing.T, c *testController) configstream.Options {
 	return o
 }
 
-// The controller reads the capabilities at the start of a stream, so the agent
-// starts a new one after it attached to the Geneve device.
+// The controller reads the first message at the start of a stream, so the agent starts a
+// new one after it attached to the Geneve device, and after the node has a new address.
 func TestRun(t *testing.T) {
 	requireRoot(t)
 	r, socket := startRuntime(t)
@@ -96,6 +97,7 @@ func TestRun(t *testing.T) {
 	p := makePod(t, o, "a")
 	r.sandboxes[p.sandbox] = p.status("a", "10.0.0.2")
 	addGeneve(t)
+	bridge := addDummy(t, "agenttest1", "10.244.9.1/24")
 
 	begin := time.Now()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -118,6 +120,9 @@ func TestRun(t *testing.T) {
 		t.Error("the first hello reports Geneve before the agent has a key")
 	}
 	caps := h.Capabilities
+	if !slices.Contains(h.Addresses, "10.244.9.1") || slices.Contains(h.Addresses, "127.0.0.1") {
+		t.Errorf("the addresses are %v, want 10.244.9.1 and no loopback address", h.Addresses)
+	}
 	if caps.Kernel == "" || h.Role != pb.Hello_ROLE_NODE {
 		t.Errorf("the first hello is %v", h)
 	}
@@ -133,6 +138,10 @@ func TestRun(t *testing.T) {
 	}
 	if h = hello(); !h.Capabilities.Geneve {
 		t.Error("the second hello does not report Geneve")
+	}
+	addAddress(t, bridge, "10.244.9.2/24")
+	if h = hello(); !slices.Contains(h.Addresses, "10.244.9.2") {
+		t.Errorf("the addresses are %v, want also 10.244.9.2", h.Addresses)
 	}
 	if err := withAgent(filepath.Join(o.StateDir, SocketName), func(local pb.NodeLocalClient) error {
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {

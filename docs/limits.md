@@ -57,7 +57,7 @@ A guard with `cidrBlocks: ["0.0.0.0/0"]` includes this address.
 | A pod with a label sends a UDP datagram that is larger than the MTU, and the data comes from `sendfile`, `splice`, `MSG_ZEROCOPY`, or more than one call (`MSG_MORE`, `UDP_CORK`). | The kernel drops the datagram, and Laminar makes no event. The kernel cannot find the guard for a part of a datagram without a port. | Send the datagram with one call of `sendmsg`, or use smaller datagrams. |
 | A node has no process hooks. | A container with the capability `CAP_NET_RAW`, which many container runtimes give by default, can open `AF_PACKET` sockets. No guard applies to their packets. The packets can also go to the wire proxy as data of a different process of the same network namespace. Data in a Unix socket between two pods has no label. | Use nodes with process hooks, or use the Pod Security level `restricted`, which removes this capability. |
 | A pod runs in a sandbox with its own network stack, such as Kata Containers (`runtimeClassName`). | Laminar cannot apply the guards to the pod. With some runtimes, a pod that a policy selects has no network, or its containers stop. The condition `PodsConfined` of the policy is false. This condition does not find a sandbox that is the default runtime of the node, because the pod then has no `runtimeClassName`. | See [Sandbox runtimes](#sandbox-runtimes). |
-| A pod uses the network of the node (`hostNetwork: true`). | The pod is never blocked before its registration. It does not get the labels of other governed pods through the wire proxy. | Do not use the network of the node for governed pods. The level `baseline` rejects it. |
+| A pod uses the network of the node (`hostNetwork: true`). | The pod is never blocked before its registration. It does not get the labels of other governed pods through the wire proxy. No guard and no source applies to loopback addresses, and `kube-proxy` can accept a node port there. | Do not use the network of the node for governed pods. The level `baseline` rejects it. |
 | A person has root on a node. | The person controls the labels of this node, and can sign an envelope with each label and each workload ID. | See [Root on a node](operations/security.md#root-on-a-node). |
 | The controller has the permission to list Secrets. | RBAC cannot limit this permission to metadata. | Limit the access to the namespace of Laminar. |
 | A person can change or delete a `FlowLatticePolicy`. | The person can remove its guards. | Limit write access with RBAC. |
@@ -137,7 +137,7 @@ The controller has these limits for each namespace. Without them, a user who can
 An entry is an address block, an excluded block, an address of a Service, or a DNS name, for one port and one protocol. It counts for each source and each guard that has it:
 
 * If a source or a guard has `ports`, each block and each name uses two entries for each port: TCP and UDP. If it has a block, Laminar adds one entry for each port and protocol.
-* A Service uses one entry for each address and port at which a client can connect to it. These are the [addresses that a Service selects](concepts/policies.md#services), so a node port uses one entry for each address of a node.
+* A Service uses one entry for each address and port at which a client can connect to it. These are the [addresses that a Service selects](concepts/policies.md#services), so a node port uses one entry for each address of a node, and one for `fe80::/10`. If a cluster has a CNI bridge, each node has at least two addresses.
 * Each URL in `mcpServers` uses two entries, or two for each port in `ports`. If it has the name of a Service, it also uses the entries of the Service.
 * Each policy uses two entries, and one for each block in `internalCIDRs`.
 
@@ -196,6 +196,14 @@ In these conditions, `kube-proxy` replaces the address of the sender with the ad
 | A pod connects to an external address that Laminar does not [assign to the Service](#addresses-of-a-service). | The labels are lost in the same way as for a node port. | Use the cluster address. Add a guard and a source with `kubernetesService` for each such Service. |
 | A pod sends UDP to an external address or to the load balancer address of a Service. | The kernel stops the packet if the pod has a label. The label of the endpoint is lost in the reply, because the endpoint sends the reply to the address of a node. | Use the cluster address. |
 | `kube-proxy` operates with `masqueradeAll`. | The label of a UDP packet to the cluster address is lost in both directions. TCP through the wire proxy keeps its label. | Do not use this setting. If you must use it, use only TCP between governed pods. |
+
+These limits apply to the addresses of a node at which a guard or a source with `kubernetesService` includes the node ports:
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A node has no agent, or has more than 256 addresses. | The guards and the sources do not apply to the node ports at the addresses that the controller does not know. If there are too many addresses, the log of the agent has a warning. | Run the agent on all nodes, or permit node ports only at the addresses of the nodes with the setting `nodePortAddresses` of `kube-proxy`. |
+| A node has a local route for a block of addresses. | The agent reports only routes for one address. | Use `nodePortAddresses`. |
+| A node gets a new address. | The agent finds it after at most 5 seconds. The rules do not include it until then. | Use `nodePortAddresses`. |
 
 ### Open connections and DNS names
 

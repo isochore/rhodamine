@@ -22,7 +22,8 @@ func TestResolveService(t *testing.T) {
 			Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"fd00::1", "not-an-address"}}},
 		},
 	}
-	nodes := []netip.Addr{netip.MustParseAddr("10.9.0.1")}
+	hosts := func(addrs ...string) []netip.Prefix { return hostPrefixes(parseAddrs(addrs)) }
+	nodes := hosts("10.9.0.1")
 	port := corev1.ServicePort{Name: "http", Port: 80, NodePort: 30080, Protocol: corev1.ProtocolTCP}
 	ports := func(numbers ...uint16) []ServicePort {
 		var out []ServicePort
@@ -47,8 +48,8 @@ func TestResolveService(t *testing.T) {
 			},
 			want: Service{
 				Names: []string{"lb.example.com"},
-				Groups: [][]netip.Addr{
-					parseAddrs([]string{"10.2.0.1", "fd02::1", "198.51.100.1", "203.0.113.1"}), nodes, parseAddrs([]string{"10.1.0.1"}), parseAddrs([]string{"fd00::1"}),
+				Groups: [][]netip.Prefix{
+					hosts("10.2.0.1", "fd02::1", "198.51.100.1", "203.0.113.1"), nodes, hosts("10.1.0.1"), hosts("fd00::1"),
 				},
 				Ports: ports(80, 30080, 8080, 8081),
 			},
@@ -56,7 +57,7 @@ func TestResolveService(t *testing.T) {
 		{
 			name: "headless",
 			svc:  corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: "None", ClusterIPs: []string{"None"}, Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}},
-			want: Service{Groups: [][]netip.Addr{parseAddrs([]string{"10.1.0.1"}), parseAddrs([]string{"fd00::1"})}, Ports: ports(8080, 8081)},
+			want: Service{Groups: [][]netip.Prefix{hosts("10.1.0.1"), hosts("fd00::1")}, Ports: ports(8080, 8081)},
 		},
 		{
 			name: "external_name",

@@ -25,7 +25,7 @@ func mapped(p netip.Prefix) netip.Prefix {
 }
 
 func hostPrefix(addr netip.Addr) netip.Prefix {
-	return netip.PrefixFrom(netip.AddrFrom16(addr.As16()), 128)
+	return netip.PrefixFrom(addr, addr.BitLen())
 }
 
 // mark has the items that select one prefix. excludeCIDRs applies only to cidrBlocks,

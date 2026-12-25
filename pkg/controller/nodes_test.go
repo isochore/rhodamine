@@ -201,6 +201,7 @@ func TestRelevant(t *testing.T) {
 		"geneve_ends":       {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.Capabilities.Geneve = false }), true},
 		"agent_in_new_boot": {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.BootID = "b" }), true},
 		"programs_again":    {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.EnforcedSince = new(metav1.Unix(11, 0)) }), true},
+		"new_address":       {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.Addresses = []string{"10.0.0.1"} }), true},
 		"only_condition": {same, flowNode(func(s *v1alpha1.FlowNodeStatus) {
 			s.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionConnected}}
 		}), false},

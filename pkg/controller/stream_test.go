@@ -277,6 +277,9 @@ func TestAuthentication(t *testing.T) {
 		{"no_hello", valid, []*pb.NodeReport{keys(response)}, codes.InvalidArgument},
 		{"long_boot_id", valid, badHello(func(h *pb.Hello) { h.BootId = strings.Repeat("a", 257) }), codes.InvalidArgument},
 		{"invalid_start_of_enforcement", valid, badHello(func(h *pb.Hello) { h.EnforcedSince.Nanos = -1 }), codes.InvalidArgument},
+		{"address_with_zone", valid, badHello(func(h *pb.Hello) { h.Addresses = []string{"fd00::1%" + strings.Repeat("a", 100)} }), codes.InvalidArgument},
+		{"block_in_place_of_address", valid, badHello(func(h *pb.Hello) { h.Addresses = []string{"10.0.0.0/8"} }), codes.InvalidArgument},
+		{"too_many_addresses", valid, badHello(func(h *pb.Hello) { h.Addresses = slices.Repeat([]string{"10.0.0.1"}, 257) }), codes.InvalidArgument},
 		{"key_of_other_node", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(foreign)}, codes.PermissionDenied},
 		{"short_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(short)}, codes.InvalidArgument},
 		{"response_key", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_NODE), keys(response)}, codes.InvalidArgument},
@@ -362,6 +365,9 @@ func TestKeys(t *testing.T) {
 	}
 	if s := flowNode.Status; s.BootID != "boot" || s.EnforcedSince == nil || s.EnforcedSince.Unix() != 1_800_000_000 {
 		t.Errorf("boot %q with the enforcement since %v, want the values of the hello message", s.BootID, s.EnforcedSince)
+	}
+	if got, want := flowNode.Status.Addresses, []string{"10.244.0.1", "10.244.0.2"}; !slices.Equal(got, want) {
+		t.Errorf("addresses = %v, want %v", got, want)
 	}
 	if err := condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionTrue, "StreamOpen"); err != nil {
 		t.Error(err)

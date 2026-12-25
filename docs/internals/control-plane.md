@@ -38,7 +38,7 @@ Two replicas must not compile different sets from the same objects. The compiler
 | `Secret` (only metadata), `PersistentVolumeClaim` | Labels from annotations |
 | `Service`, `EndpointSlice` | Addresses in `kubernetesService`, governed Services |
 | `Node` | Node names, node addresses for node ports, removal of nodes |
-| `FlowNode` | Public keys and capabilities |
+| `FlowNode` | Public keys, capabilities, more node addresses for node ports |
 
 ### Build of a state
 
@@ -77,7 +77,7 @@ The compiler makes one policy set from all policies that select a pod.
 
 The steps are:
 
-1. Change each source and each guard into items with address blocks, names, and ports. A Service becomes the cluster IPs with the service port, the endpoints with the target port, and the nodes with the node port. External addresses and the names of a load balancer are also included.
+1. Change each source and each guard into items with address blocks, names, and ports. A Service becomes the cluster IPs with the service port, the endpoints with the target port, and the [addresses of the nodes](#addresses-of-the-nodes) with the node port. External addresses and the names of a load balancer are also included.
 2. Add the default external label as a source for all addresses except the internal blocks.
 3. [Fold](datapath.md#folded-prefixes) the prefixes of each port, and fold the wildcards of the names in the same way.
 4. Make one rule for each different set of items, with the join, the meets, and the flags.
@@ -93,6 +93,20 @@ A user who can write a Service can put each address into it. If the controller t
 
 * The controller ignores it if it is a cluster IP or the address of a pod.
 * If two Services have the same address, port, and protocol, the older Service has it.
+
+### Addresses of the nodes
+
+`kube-proxy` accepts a node port at each address in the local routing table of a node. The status of the `Node` object has only some of them. The address of the CNI bridge is one that it does not have, and pods on all nodes can connect to it.
+
+Each agent thus reads this table every 5 seconds and reports the addresses. Most CNIs give the same address to the devices of all pods, so a new pod does not change the report. The agent does not report these addresses:
+
+* Loopback addresses, because no guard applies to them.
+* Link-local IPv6 addresses. Each device has a different one, and only its own link can use it. The compiler uses `fe80::/10` in their place.
+* The addresses of the device `kube-ipvs0`. `kube-proxy` puts the address of each Service there, and gives them no node port.
+
+A compromised node can report false addresses. The controller uses a reported address only for node ports. A rule for a Service always has a port, and a lookup [combines it with the rule for all ports](datapath.md#lookup). The report can thus add a source or a guard to an address, but cannot remove one. The default external label also stays, because it is in the rule for all ports.
+
+Alternative: a rule for all internal blocks with the port. It needs no report, but it also applies to each server that has the same port number, for example a node port of a different cluster.
 
 ### Limits for a namespace
 
@@ -114,7 +128,7 @@ Agents and enforcers open the gRPC stream `StreamNodeConfig` to a replica, in bo
 sequenceDiagram
     participant A as agent
     participant C as controller
-    A->>C: Hello: role, capabilities, boot ID, start of the enforcement
+    A->>C: Hello: role, capabilities, boot ID, start of the enforcement, addresses
     Note over C: Compares the role with the credential<br/>Reads the Node object if the node is new
     C->>A: Changes to an empty state
     C->>A: Last part of the snapshot, synced = true
@@ -361,7 +375,7 @@ A receipt is a signed statement about a declassification. The wire proxy puts th
 | `FlowLatticePolicy` | `Accepted`, `ResolvedRefs`, `PodsConfined` | The last build |
 | `DeclassifierBinding` | `Accepted`, and the effective transform | The last build |
 | `CompartmentDictionary` | `Accepted`, the present and the previous epoch | The stored epochs |
-| `FlowNode` | `Connected`, public keys, capabilities, boot ID | The stream of the node |
+| `FlowNode` | `Connected`, public keys, capabilities, boot ID, addresses | The stream of the node |
 
 A condition shows what the controller compiled, and not what each node applied. The condition `Connected` becomes false when the stream ends, but the programs on the node continue.
 

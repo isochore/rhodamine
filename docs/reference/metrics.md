@@ -79,6 +79,7 @@ The label `operation` has these values:
 | `geneve` | Attach the programs to the Geneve device, or write a key |
 | `dictionary` | Move the compartments in the labels after a change of the dictionary |
 | `scan` | Read the pods from the cgroups of the node |
+| `addresses` | Read the local addresses of the node |
 | `steer` | Set the steering of a pod after a restart |
 | `save` | Write the configuration to the disk of the node |
 

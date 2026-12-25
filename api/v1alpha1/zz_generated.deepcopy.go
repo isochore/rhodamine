@@ -574,6 +574,11 @@ func (in *FlowNodeStatus) DeepCopyInto(out *FlowNodeStatus) {
 		in, out := &in.EnforcedSince, &out.EnforcedSince
 		*out = (*in).DeepCopy()
 	}
+	if in.Addresses != nil {
+		in, out := &in.Addresses, &out.Addresses
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Keys != nil {
 		in, out := &in.Keys, &out.Keys
 		*out = make([]NodeKey, len(*in))

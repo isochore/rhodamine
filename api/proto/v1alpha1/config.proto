@@ -67,6 +67,9 @@ message Hello {
   // agent, but not after a restart of the machine.
   string boot_id = 4;
   google.protobuf.Timestamp enforced_since = 5;
+  // For ROLE_NODE only. The addresses at which the node accepts a node port, except
+  // loopback and link-local IPv6 addresses. At most 256.
+  repeated string addresses = 6;
 }
 
 message Capabilities {

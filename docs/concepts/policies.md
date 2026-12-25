@@ -92,13 +92,14 @@ The API server rejects these combinations:
 A Service selects these addresses:
 
 * the service ports on its cluster addresses, external addresses, and load balancer addresses
-* the node ports on the addresses of all nodes
+* the node ports on the addresses of all nodes, also on those that are not in the status of the `Node` object, for example the address of the CNI bridge
 * the target ports on the addresses of its endpoints
+* the node ports on `fe80::/10`, because each network device of a node has a link-local address
 * the DNS names of an `ExternalName` Service and of a load balancer that has a host name
 
 A Service selects only its declared ports. An application can listen on a different port of the same pod, and the Service does not select that port.
 
-The controller updates the addresses when the Service, its endpoints, or the nodes change.
+The controller updates the addresses when the Service, its endpoints, or the nodes change. See [Node ports](../limits.md#node-ports-and-replaced-source-addresses) for the addresses of a node that it does not know.
 
 ### DNS names and CIDR blocks
 

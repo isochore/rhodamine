@@ -634,6 +634,9 @@ type Hello struct {
 	// agent, but not after a restart of the machine.
 	BootId        string                 `protobuf:"bytes,4,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
 	EnforcedSince *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=enforced_since,json=enforcedSince,proto3" json:"enforced_since,omitempty"`
+	// For ROLE_NODE only. The addresses at which the node accepts a node port, except
+	// loopback and link-local IPv6 addresses. At most 256.
+	Addresses     []string `protobuf:"bytes,6,rep,name=addresses,proto3" json:"addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -699,6 +702,13 @@ func (x *Hello) GetBootId() string {
 func (x *Hello) GetEnforcedSince() *timestamppb.Timestamp {
 	if x != nil {
 		return x.EnforcedSince
+	}
+	return nil
+}
+
+func (x *Hello) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
 	}
 	return nil
 }
@@ -3146,13 +3156,14 @@ const file_config_proto_rawDesc = "" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fSTATE_LISTENING\x10\x01\x12\x12\n" +
-	"\x0eSTATE_RELEASED\x10\x02\"\xab\x02\n" +
+	"\x0eSTATE_RELEASED\x10\x02\"\xc9\x02\n" +
 	"\x05Hello\x120\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x1c.laminar.v1alpha1.Hello.RoleR\x04role\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12B\n" +
 	"\fcapabilities\x18\x03 \x01(\v2\x1e.laminar.v1alpha1.CapabilitiesR\fcapabilities\x12\x17\n" +
 	"\aboot_id\x18\x04 \x01(\tR\x06bootId\x12A\n" +
-	"\x0eenforced_since\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\renforcedSince\"6\n" +
+	"\x0eenforced_since\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\renforcedSince\x12\x1c\n" +
+	"\taddresses\x18\x06 \x03(\tR\taddresses\"6\n" +
 	"\x04Role\x12\r\n" +
 	"\tROLE_NODE\x10\x00\x12\x10\n" +
 	"\fROLE_GATEWAY\x10\x01\x12\r\n" +

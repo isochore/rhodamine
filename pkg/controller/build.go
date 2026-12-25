@@ -352,15 +352,7 @@ func (b *stateBuilder) resolve(o objects) map[types.NamespacedName]policy.Servic
 			referenced[name] = struct{}{}
 		}
 	}
-	var nodes []netip.Addr
-	for _, n := range o.nodes {
-		for _, a := range n.Status.Addresses {
-			if addr, err := netip.ParseAddr(a.Address); err == nil {
-				nodes = append(nodes, addr.Unmap())
-			}
-		}
-	}
-	slices.SortFunc(nodes, netip.Addr.Compare)
+	nodes := nodeAddresses(o)
 	out := make(map[types.NamespacedName]policy.Service, len(referenced))
 	for _, s := range o.services {
 		name := client.ObjectKeyFromObject(s)
@@ -369,6 +361,36 @@ func (b *stateBuilder) resolve(o objects) map[types.NamespacedName]policy.Servic
 		}
 	}
 	return out
+}
+
+// linkLocal has an address for each device of a node or a pod. Each pod can add a device to
+// its node, so the rules have the block and not the addresses.
+var linkLocal = netip.MustParsePrefix("fe80::/10")
+
+// nodeAddresses returns the addresses at which the nodes accept a node port. A compromised
+// node can report false ones, but the address of a Service can only add rules.
+func nodeAddresses(o objects) []netip.Prefix {
+	nodes := []netip.Prefix{linkLocal}
+	add := func(value string) {
+		if addr, err := netip.ParseAddr(value); err == nil {
+			nodes = append(nodes, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
+		}
+	}
+	for _, n := range o.nodes {
+		for _, a := range n.Status.Addresses {
+			add(a.Address)
+		}
+	}
+	for _, n := range o.flowNodes {
+		if o.nodes[n.Name] == nil {
+			continue
+		}
+		for _, a := range n.Status.Addresses {
+			add(a)
+		}
+	}
+	slices.SortFunc(nodes, netip.Prefix.Compare)
+	return slices.Compact(nodes)
 }
 
 // pass has the data of one build.

@@ -256,6 +256,64 @@ func TestBuildAfterChange(t *testing.T) {
 	}
 }
 
+// kube-proxy accepts a node port at each local address of a node, for example at the
+// address of the CNI bridge.
+func TestNodePortAddresses(t *testing.T) {
+	m := newMemoryCache(t)
+	flowNode := func(name string, addrs ...string) *v1alpha1.FlowNode {
+		return &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.FlowNodeStatus{Addresses: addrs}}
+	}
+	m.put(t, testPod("a", "1", nil), egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.SinkGuards = nil
+		p.Spec.Sources = []v1alpha1.Source{{
+			Name: "records", Match: v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "s"}},
+			ApplyLabel: v1alpha1.LatticeLabel{SecrecyTier: 128, IntegrityTier: 200},
+		}}
+	}),
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s"}, Spec: corev1.ServiceSpec{
+			ClusterIP: "10.1.0.1", Ports: []corev1.ServicePort{{Port: 80, NodePort: 30080}},
+		}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{
+			{Address: "10.2.0.1"}, {Address: "198.51.100.1"}, {Address: "host.example.com"},
+		}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
+		flowNode("n", "10.2.0.1", "10.244.0.1", "203.0.113.1", "invalid"),
+		flowNode("other", "10.244.0.1", "10.244.1.1"),
+		flowNode("deleted", "10.244.2.1"))
+	source := []string{"ns/p/records"}
+	want := map[string][]string{
+		"10.2.0.1/32": source, "10.244.0.1/32": source, "10.244.1.1/32": source,
+		"198.51.100.1/32": source, "203.0.113.1/32": source, "fe80::/10": source,
+	}
+	st := build(t, newBuilder(m))
+	if diff := cmp.Diff(want, sourcesAt(st, 30080)); diff != "" {
+		t.Errorf("sources at the node port (-want +got):\n%s", diff)
+	}
+	// A false report must not remove the default external label of an external address.
+	want = map[string][]string{"::/0": {"external"}, "10.0.0.0/8": nil}
+	if diff := cmp.Diff(want, sourcesAt(st, 0)); diff != "" {
+		t.Errorf("sources for all ports (-want +got):\n%s", diff)
+	}
+}
+
+// sourcesAt returns the sources of each prefix that a policy set has for a port.
+func sourcesAt(st *state, port uint32) map[string][]string {
+	out := map[string][]string{}
+	for _, r := range st.global.all() {
+		set := r.GetPolicySet()
+		for _, p := range set.GetPrefixes() {
+			if p.Port == port {
+				addr, bits := netip.AddrFrom16([16]byte(p.Address)), int(p.Length)
+				if addr.Is4In6() {
+					addr, bits = addr.Unmap(), bits-96
+				}
+				out[netip.PrefixFrom(addr, bits).String()] = set.Rules[p.Rule-1].Sources
+			}
+		}
+	}
+	return out
+}
+
 // The lists of the cache have no order, and the compilation of a set needs much time.
 func TestBuildWithoutChange(t *testing.T) {
 	m := newMemoryCache(t)

@@ -339,7 +339,7 @@ func dial(ctx context.Context, t *testing.T, replica int, token string) grpc.Bid
 func hello(role pb.Hello_Role) *pb.NodeReport {
 	return &pb.NodeReport{Report: &pb.NodeReport_Hello{Hello: &pb.Hello{
 		Role: role, Version: "test", Capabilities: &pb.Capabilities{Kernel: "6.8.0", Architecture: "arm64", Hooks: pb.Capabilities_HOOKS_FMOD_RET, Geneve: true},
-		BootId: "boot", EnforcedSince: timestamppb.New(time.Unix(1_800_000_000, 5e8)),
+		BootId: "boot", EnforcedSince: timestamppb.New(time.Unix(1_800_000_000, 5e8)), Addresses: []string{"10.244.0.1", "::ffff:10.244.0.2"},
 	}}}
 }
 

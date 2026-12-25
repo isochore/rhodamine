@@ -21,7 +21,7 @@ const (
 type Service struct {
 	// Groups are lists of addresses with the same ports. A list of all pairs could be
 	// much larger than the objects in the API.
-	Groups [][]netip.Addr
+	Groups [][]netip.Prefix
 	// Ports is in the order of the service ports.
 	Ports []ServicePort
 	// Names are DNS names outside the cluster: an external name, or the host names of
@@ -40,14 +40,14 @@ type ServicePort struct {
 // Equal reports whether a policy set for s is also correct for other.
 func (s Service) Equal(other Service) bool {
 	return slices.Equal(s.Names, other.Names) && slices.Equal(s.Ports, other.Ports) &&
-		slices.EqualFunc(s.Groups, other.Groups, slices.Equal[[]netip.Addr])
+		slices.EqualFunc(s.Groups, other.Groups, slices.Equal[[]netip.Prefix])
 }
 
 // ResolveService returns the addresses of a Service: the service port on its
 // cluster, external, and load balancer addresses, the node port on each node, and
 // the target port on each endpoint. It includes endpoints that are not ready,
 // because clients can still reach them.
-func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice, nodes []netip.Addr) Service {
+func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice, nodes []netip.Prefix) Service {
 	var out Service
 	if svc.Spec.Type == corev1.ServiceTypeExternalName {
 		if name := normalizeName(svc.Spec.ExternalName); name != "" {
@@ -61,7 +61,7 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 		}
 	}
 	slices.Sort(out.Names)
-	add := func(addrs []netip.Addr, ports []ServicePort) {
+	add := func(addrs []netip.Prefix, ports []ServicePort) {
 		if len(addrs) == 0 || len(ports) == 0 {
 			return
 		}
@@ -81,12 +81,12 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 			node = append(node, p)
 		}
 	}
-	add(append(ClusterIPs(svc), ExternalIPs(svc)...), service)
+	add(hostPrefixes(append(ClusterIPs(svc), ExternalIPs(svc)...)), service)
 	add(nodes, node)
 	for _, slice := range endpoints {
-		var addrs []netip.Addr
+		var addrs []netip.Prefix
 		for _, endpoint := range slice.Endpoints {
-			addrs = append(addrs, parseAddrs(endpoint.Addresses)...)
+			addrs = append(addrs, hostPrefixes(parseAddrs(endpoint.Addresses))...)
 		}
 		var targets []ServicePort
 		for _, target := range slice.Ports {
@@ -146,6 +146,14 @@ func parseAddrs(values []string) []netip.Addr {
 		}
 	}
 	return addrs
+}
+
+func hostPrefixes(addrs []netip.Addr) []netip.Prefix {
+	out := make([]netip.Prefix, len(addrs))
+	for i, addr := range addrs {
+		out[i] = hostPrefix(addr)
+	}
+	return out
 }
 
 func normalizeName(name string) string {
