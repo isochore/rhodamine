@@ -9,6 +9,7 @@
 #include <bpf/bpf_tracing.h>
 #include "sock.h"
 #include "unix.h"
+#include "border.h"
 #include "volume.h"
 
 #define EPERM 1
@@ -35,9 +36,6 @@
 #define PASS 1
 
 char _license[] SEC("license") = "Dual BSD/GPL";
-
-extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym __weak;
-extern void *bpf_rdonly_cast(const void *p, __u32 type) __ksym __weak;
 
 /*
  * The verifier must see one constant on each path of an LSM program. Clang can
@@ -237,13 +235,14 @@ static __always_inline int check_packet(struct __sk_buff *skb, const struct subj
 		struct rule_key key = make_key(s->pod.policy, &p->remote);
 		struct sock_state *state;
 
-		sk = full_sock(skb);
+		sk = is_frame(at) ? NULL : full_sock(skb);
 		state = find_state(sk);
 		if (peer && labeled && !carries_label(s, p, peer, &l))
 			v.denied = true;
 		else
 			check_rules(&key, state, &l, select_route(&p->remote, peer, false), &v);
-		if ((v.denied || v.audited) && replies_to_node(skb, sk, s, p, at))
+		if ((v.denied || v.audited) &&
+		    (is_frame(at) ? guest_replies_to_node(skb, s, p) : replies_to_node(skb, sk, s, p, at)))
 			return PASS;
 	}
 	/* The receiver sees a different source address if this is a reply from a Service. */
@@ -343,13 +342,21 @@ static __always_inline bool has_shared_pages(struct __sk_buff *skb)
 	return BPF_CORE_READ(b, sk, sk_protocol) != IPPROTO_TCP || BPF_CORE_READ(info, flags) & SKBFL_SHARED_FRAG;
 }
 
+/* This is also true for a packet of a virtual machine that refers to the memory of the machine. */
+static __always_inline bool refers_to_pages(struct __sk_buff *skb)
+{
+	struct sk_buff *b = bpf_cast_to_kern_ctx(skb);
+	struct skb_shared_info *info = bpf_rdonly_cast(b->head + b->end, bpf_core_type_id_kernel(struct skb_shared_info));
+
+	return info->flags & SKBFL_SHARED_FRAG;
+}
+
 /*
  * With sendfile(), splice(), and MSG_ZEROCOPY, a packet refers to pages that the pod can
- * change after egress. The receiver can read them much later. This program gives the
+ * change after egress. The receiver can read them much later. This function gives the
  * packet its own copy and then applies the guards again.
  */
-SEC("tc")
-int copy_pages(struct __sk_buff *skb)
+static __always_inline int copy_shared(struct __sk_buff *skb)
 {
 	struct packet p = {};
 	struct subject s;
@@ -372,6 +379,12 @@ int copy_pages(struct __sk_buff *skb)
 	if (parse(skb, AT_TC, &p))
 		return packet_label(skb, &s, true, &l) || !is_bottom(&l) ? TC_ACT_SHOT : TC_ACT_UNSPEC;
 	return check_packet(skb, &s, &p, AT_TC) == DROP ? TC_ACT_SHOT : TC_ACT_UNSPEC;
+}
+
+SEC("tc")
+int copy_pages(struct __sk_buff *skb)
+{
+	return copy_shared(skb);
 }
 
 /* With TCP_SAVE_SYN, a process can read all headers of the first packet of a client. */
@@ -842,6 +855,37 @@ static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct f
 	return false;
 }
 
+/*
+ * The proxy accepted a connection from a guest. No socket on the node started it, so
+ * flows has no entry, and the ends of the connection are the original ones.
+ */
+static __always_inline void accept_guest(struct bpf_sock_ops *ctx, struct bpf_sock *sk, const struct flow_key *ends,
+					 struct flow *flow)
+{
+	struct border *b = find_border(ends->netns, &ends->saddr);
+	struct remote to = {.port = bpf_htons(ends->dport), .protocol = IPPROTO_TCP};
+	struct sock_state *state;
+	struct rule_key key;
+	struct pod *pod;
+
+	pod = b ? bpf_map_lookup_elem(&pods, &b->cgroup_id) : NULL;
+	state = pod ? bpf_sk_storage_get(&socks, sk, 0, BPF_SK_STORAGE_GET_F_CREATE) : NULL;
+	if (!state)
+		return;
+	read_local(ctx, &to.addr);
+	key = make_key(pod->policy, &to);
+	if (record_rules(&key, state, false))
+		return;
+	*flow = (struct flow){
+		.daddr = to.addr,
+		.dport = to.port,
+		.policy = key.policy,
+		.cgroup_id = b->cgroup_id,
+		.cookie = bpf_get_socket_cookie(ctx),
+	};
+	__builtin_memcpy(flow->rules, state->flow.rules, sizeof(flow->rules));
+}
+
 /* Connects an accepted socket to the flow of its client, which can close at any time. */
 static __always_inline void accept_flow(struct bpf_sock_ops *ctx, __u32 slot)
 {
@@ -858,6 +902,8 @@ static __always_inline void accept_flow(struct bpf_sock_ops *ctx, __u32 slot)
 	key.dport = ctx->local_port;
 	read_remote(ctx, &key.saddr);
 	if (read_entry(&flows, &key, (__u64 *)&flow, sizeof(flow) / 8) != 1 || !flow.cookie || has_ended(flow.cookie)) {
+		if (copy)
+			accept_guest(ctx, sk, &key, copy);
 		if (copy || !has_data)
 			return;
 		flow = (struct flow){.cookie = INITIATOR_LOST};
@@ -967,6 +1013,38 @@ int sock_release(struct bpf_sock *ctx)
 	return PASS;
 }
 
+static __always_inline void read_addresses(struct bpf_sk_lookup *ctx, struct addr *local, struct addr *remote)
+{
+	/*
+	 * For IPv4, these fields are zero. Without a separate load of the last word,
+	 * clang selects the address of the field, and the verifier rejects that.
+	 */
+	local->w[0] = ctx->local_ip6[0];
+	local->w[1] = ctx->local_ip6[1];
+	local->w[2] = ctx->local_ip6[2];
+	local->w[3] = READ_ONCE(ctx->local_ip6[3]);
+	remote->w[0] = ctx->remote_ip6[0];
+	remote->w[1] = ctx->remote_ip6[1];
+	remote->w[2] = ctx->remote_ip6[2];
+	remote->w[3] = READ_ONCE(ctx->remote_ip6[3]);
+	if (ctx->family == AF_INET) {
+		set_mapped(local, ctx->local_ip4);
+		set_mapped(remote, ctx->remote_ip4);
+	}
+}
+
+/* Selects the socket of the proxy. Without one, the kernel looks for a socket. */
+static __always_inline int select_listener(struct bpf_sk_lookup *ctx, struct bpf_sock *listener)
+{
+	long err;
+
+	if (!listener)
+		return SK_PASS;
+	err = bpf_sk_assign(ctx, listener, 0);
+	bpf_sk_release(listener);
+	return err ? SK_DROP : SK_PASS;
+}
+
 /*
  * Steers inbound connections to the proxy. The proxy connects to the application
  * from the address of the pod, so equal addresses are not steered.
@@ -974,35 +1052,13 @@ int sock_release(struct bpf_sock *ctx)
 static __always_inline int steer(struct bpf_sk_lookup *ctx, bool all_clients)
 {
 	struct addr local, remote;
-	struct bpf_sock *listener;
-	long err;
 
 	if (ctx->protocol != IPPROTO_TCP)
 		return SK_PASS;
-	/*
-	 * For IPv4, these fields are zero. Without a separate load of the last word,
-	 * clang selects the address of the field, and the verifier rejects that.
-	 */
-	local.w[0] = ctx->local_ip6[0];
-	local.w[1] = ctx->local_ip6[1];
-	local.w[2] = ctx->local_ip6[2];
-	local.w[3] = READ_ONCE(ctx->local_ip6[3]);
-	remote.w[0] = ctx->remote_ip6[0];
-	remote.w[1] = ctx->remote_ip6[1];
-	remote.w[2] = ctx->remote_ip6[2];
-	remote.w[3] = READ_ONCE(ctx->remote_ip6[3]);
-	if (ctx->family == AF_INET) {
-		set_mapped(&local, ctx->local_ip4);
-		set_mapped(&remote, ctx->remote_ip4);
-	}
+	read_addresses(ctx, &local, &remote);
 	if (is_equal(&local, &remote) || (!all_clients && !bpf_map_lookup_elem(&peers, &remote)))
 		return SK_PASS;
-	listener = find_entry(&listeners, &local);
-	if (!listener)
-		return SK_PASS;
-	err = bpf_sk_assign(ctx, listener, 0);
-	bpf_sk_release(listener);
-	return err ? SK_DROP : SK_PASS;
+	return select_listener(ctx, find_entry(&listeners, &local));
 }
 
 SEC("sk_lookup")
@@ -1035,6 +1091,16 @@ static __always_inline bool is_visible(int family, int protocol)
 	return false;
 }
 
+/*
+ * The network of a sandbox needs sockets that are not visible. The border applies the
+ * policy to a packet socket. The runtime of a virtual machine controls it with AF_VSOCK.
+ */
+static __always_inline bool is_from_runtime(const struct subject *s, int family, __u64 netns)
+{
+	return family == AF_PACKET ? has_border(netns)
+				   : family == AF_VSOCK && s->pod.flags & POD_SANDBOX && netns == host_netns;
+}
+
 static __always_inline void report_socket(const struct subject *s, enum event_kind kind)
 {
 	struct remote none = {};
@@ -1060,24 +1126,31 @@ static __always_inline void report_socket(const struct subject *s, enum event_ki
 SEC("lsm/socket_create")
 int BPF_PROG(socket_create, int family, int type, int protocol, int kern)
 {
+	struct bpf_pidns_info id;
 	struct subject s;
-	struct task_struct *task;
 
+	/*
+	 * Frames of AF_XDP do not go through the programs of the border. A packet socket with a
+	 * protocol gets frames before bind, and a process of a container must not have one.
+	 */
+	if (node_pidns_ino && !kern && (family == AF_PACKET || family == AF_XDP) && has_border(current_netns()))
+		RETURN_ERRNO(family == AF_XDP || protocol ||
+				     bpf_get_ns_current_pid_tgid(node_pidns_dev, node_pidns_ino, &id, sizeof(id)),
+			     EPERM);
 	if (kern || !find_subject(NULL, current_ancestor, &s))
 		return 0;
 	if (!s.registered) {
 		/* A packet socket that opens now would stay open after registration. */
 		if (!block_unregistered || is_visible(family, protocol))
 			return 0;
-		task = (struct task_struct *)bpf_get_current_task();
-		if (BPF_CORE_READ(task, nsproxy, net_ns, net_cookie) == host_netns)
+		if (current_netns() == host_netns)
 			return 0;
 	} else {
 		if (!s.pod.policy)
 			return 0;
 		/* The packets of MPTCP belong to subflows, which have no process. */
 		RETURN_ERRNO((s.pod.flags & POD_TASK_SCOPE) && protocol == MPTCP, ENOPROTOOPT);
-		if (is_visible(family, protocol))
+		if (is_visible(family, protocol) || is_from_runtime(&s, family, current_netns()))
 			return 0;
 	}
 	report_socket(&s, EVENT_VIOLATION);
@@ -1242,7 +1315,8 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 		return 0;
 	}
 	/* The socket can be older than the registration of the pod. */
-	if (s.registered && !is_visible(sk->__sk_common.skc_family, sk->sk_protocol)) {
+	if (s.registered && !is_visible(sk->__sk_common.skc_family, sk->sk_protocol) &&
+	    !is_from_runtime(&s, sk->__sk_common.skc_family, sock_netns(sk))) {
 		report_socket(&s, EVENT_VIOLATION);
 		RETURN_ERRNO(true, EPERM);
 	}
@@ -1801,3 +1875,5 @@ int move_compartments(struct __sk_buff *skb)
 	bpf_for_each_map_elem(&peers, move_peer, NULL, 0);
 	return 0;
 }
+
+#include "guest.h"

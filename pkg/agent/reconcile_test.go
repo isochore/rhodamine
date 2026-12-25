@@ -1530,7 +1530,7 @@ func TestRestartWithoutPins(t *testing.T) {
 	n.attach()
 	p := n.governed("a", "set/1", "10.0.0.2")
 	n.runtime.addContainer(p, cri.ContainerState_CONTAINER_RUNNING)
-	if err := datapath.Cleanup(n.opts.PinPath); err != nil {
+	if err := datapath.Cleanup(n.opts.PinPath, netnsDir); err != nil {
 		t.Fatal(err)
 	}
 	n.restart()

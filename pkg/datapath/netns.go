@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -69,7 +70,7 @@ func (d *Datapath) AttachNetns(path string, allClients bool) error {
 
 func (d *Datapath) attachCopies(t *transaction, pin string) error {
 	p := d.core.Programs[coreProgCopyPages]
-	devices, err := netlink.LinkList()
+	devices, err := complete(netlink.LinkList)
 	if err != nil {
 		return fmt.Errorf("listing the interfaces: %w", err)
 	}
@@ -94,6 +95,18 @@ func (d *Datapath) attachCopies(t *transaction, pin string) error {
 		}
 	}
 	return nil
+}
+
+// complete repeats a list that is not complete because the network changed at the same time.
+// For example, the kernel can end the check of a new IPv6 address at each moment.
+func complete[T any](list func() ([]T, error)) ([]T, error) {
+	// A pod can make a list long, and change it without an end.
+	for end := time.Now().Add(holdShare / 2); time.Now().Before(end); {
+		if all, err := list(); !errors.Is(err, netlink.ErrDumpInterrupted) {
+			return all, err
+		}
+	}
+	return list()
 }
 
 // attachFilter replaces the filter of an earlier call in one atomic step.
@@ -176,6 +189,14 @@ func (d *Datapath) DetachNetns(path string) error {
 // application from the address of the pod, and all destinations share the address of the
 // proxy. Without this, the ports of the pod are thus the limit for all of them together.
 func ReuseTimeWaitPorts(path string) error {
+	if err := inNetns(path, func() error { return setSysctl("net/ipv4/tcp_tw_reuse", "1") }); err != nil {
+		return fmt.Errorf("network namespace %s: %w", path, err)
+	}
+	return nil
+}
+
+// setSysctl changes a value of the present network namespace.
+func setSysctl(name, value string) error {
 	// The container of the agent has a read-only /proc/sys.
 	config, err := unix.Fsopen("proc", unix.FSOPEN_CLOEXEC)
 	if err != nil {
@@ -190,13 +211,24 @@ func ReuseTimeWaitPorts(path string) error {
 		return fmt.Errorf("mounting procfs: %w", err)
 	}
 	defer func() { _ = unix.Close(proc) }()
+	return os.WriteFile(fmt.Sprintf("/proc/thread-self/fd/%d/sys/%s", proc, name), []byte(value), 0)
+}
+
+// NetnsCookie returns the number of a network namespace. The kernel never uses it again.
+func NetnsCookie(path string) (cookie uint64, err error) {
 	err = inNetns(path, func() error {
-		return os.WriteFile(fmt.Sprintf("/proc/self/fd/%d/sys/net/ipv4/tcp_tw_reuse", proc), []byte("1"), 0)
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = unix.Close(fd) }()
+		cookie, err = unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("network namespace %s: %w", path, err)
+		return 0, fmt.Errorf("reading the network namespace %s: %w", path, err)
 	}
-	return nil
+	return cookie, nil
 }
 
 // inNetns runs f in a network namespace.

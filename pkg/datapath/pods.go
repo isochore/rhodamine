@@ -26,6 +26,7 @@ const (
 	TaskJoin   = uint32(corePodFlagPOD_TASK_JOIN)
 	Pending    = uint32(corePodFlagPOD_PENDING)
 	Closed     = uint32(corePodFlagPOD_CLOSED)
+	Sandbox    = uint32(corePodFlagPOD_SANDBOX) // SetGuest gave the pod its border
 )
 
 // Pod is the kernel entry of a pod.
@@ -166,6 +167,9 @@ func (d *Datapath) DeletePod(cgroupID uint64) error {
 func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 	m := d.core.Maps
 	d.settled = false
+	if err := d.forgetBorders(); err != nil {
+		return err
+	}
 	if err := errors.Join(
 		deleteMatches(m[coreMapVolumes], func(k *coreVolumeKey, _ *coreLabel) bool { return k.CgroupId == cgroupID }),
 		deleteMatches(m[coreMapVolumeLimits], func(k *coreVolumeKey, _ *coreVolumeLimits) bool { return k.CgroupId == cgroupID }),
@@ -207,6 +211,9 @@ func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 	return deleteKeys(m[coreMapPods], []uint64{cgroupID})
 }
 
+// kernelDevice returns the number of a device in the kernel.
+func kernelDevice(dev uint64) uint64 { return uint64(unix.Major(dev))<<20 | uint64(unix.Minor(dev)) }
+
 // ErrOtherLabel tells that a volume has a label, and that it stays. A program could find
 // no label while the kernel replaces it.
 var ErrOtherLabel = errors.New("the volume has a different label")
@@ -232,7 +239,7 @@ func (d *Datapath) SetVolume(cgroupID, dev uint64, l lattice.Label) error {
 }
 
 func volumeKey(cgroupID, dev uint64) coreVolumeKey {
-	return coreVolumeKey{CgroupId: cgroupID, Dev: unix.Major(dev)<<20 | unix.Minor(dev)}
+	return coreVolumeKey{CgroupId: cgroupID, Dev: uint32(kernelDevice(dev))}
 }
 
 // Bounds are the bounds of the guards of a volume. The zero value has no guard.

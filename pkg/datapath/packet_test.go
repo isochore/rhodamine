@@ -82,13 +82,17 @@ func unreachable(src, dst netip.AddrPort, payload string) []byte {
 
 // withChecksum completes an ICMP message for IPv4.
 func withChecksum(message []byte) []byte {
+	binary.BigEndian.PutUint16(message[2:], checksum(message))
+	return message
+}
+
+func checksum(data []byte) uint16 {
 	var sum uint32
-	for i, b := range message {
+	for i, b := range data {
 		sum += uint32(b) << (8 * (1 - i%2))
 	}
 	sum = sum>>16 + sum&0xffff
-	binary.BigEndian.PutUint16(message[2:], ^uint16(sum+sum>>16))
-	return message
+	return ^uint16(sum + sum>>16)
 }
 
 // programCall is a run of a packet program in the cgroup of a pod.
@@ -347,7 +351,7 @@ func (n *node) mover(t *testing.T) *Datapath {
 		t.Fatal(err)
 	}
 	maps.DeleteFunc(spec.Programs, func(name string, _ *ebpf.ProgramSpec) bool { return name != coreProgMoveCompartments })
-	c, err := (&transaction{dir: tempDir(t, bpfFS)}).load(spec, n.core.Maps)
+	c, err := (&transaction{dir: pinDir(t, t.TempDir())}).load(spec, n.core.Maps)
 	if err != nil {
 		t.Fatal(err)
 	}

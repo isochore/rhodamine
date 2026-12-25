@@ -74,10 +74,11 @@ func newNode(t testing.TB, options ...nodeOption) *node {
 	root := makeCgroup(t, cgroupFS, "datapath-*")
 	space := startProcess(t, processConfig{name: "bridge", cgroup: root})
 	n.netns, n.bridge = space.netns, handleAt(t, space.netns)
+	netnsDir := t.TempDir()
 	n.cfg = Config{
-		PinPath: tempDir(t, bpfFS), CgroupRoot: root,
+		PinPath: pinDir(t, netnsDir), CgroupRoot: root,
 		KubepodsCgroupID: inode(t, mkdir(t, root, "kubepods")), BlockUnregistered: true,
-		HostNetns: netnsCookie(t, n.netns), MaxPods: 256,
+		HostNetns: netnsCookie(t, n.netns), MaxPods: 256, NetnsDir: netnsDir, Sandboxes: true,
 	}
 	if withoutTracing {
 		n.caps.SkipsTracing = true
@@ -175,6 +176,9 @@ func (n *node) pod(t testing.TB, name, class string) *pod {
 	cgroup := mkdir(t, parent, "pod-"+name)
 	p := &pod{cgroup: cgroup, id: inode(t, cgroup)}
 	p.process = n.start(t, processConfig{name: name, cgroup: mkdir(t, cgroup, "container")})
+	if err := os.Symlink(p.netns, filepath.Join(n.cfg.NetnsDir, name)); err != nil {
+		t.Fatal(err)
+	}
 	return p
 }
 
@@ -219,9 +223,16 @@ func (n *node) external(t testing.TB, name string) *process {
 func (n *node) start(t testing.TB, c processConfig) *process {
 	t.Helper()
 	p := startProcess(t, c)
+	p.v4, p.v6 = n.plug(t, p, "eth0")
+	return p
+}
+
+// plug gives a process an interface on the bridge.
+func (n *node) plug(t testing.TB, p *process, device string) (v4, v6 netip.Addr) {
+	t.Helper()
 	n.next++
-	p.v4 = netip.AddrFrom4([4]byte{10, 0, 0, byte(n.next)})
-	p.v6 = netip.AddrFrom16([16]byte{0: 0xfd, 15: byte(n.next)})
+	v4 = netip.AddrFrom4([4]byte{10, 0, 0, byte(n.next)})
+	v6 = netip.AddrFrom16([16]byte{0: 0xfd, 15: byte(n.next)})
 	space, err := netns.GetFromPath(p.netns)
 	if err != nil {
 		t.Fatal(err)
@@ -229,20 +240,20 @@ func (n *node) start(t testing.TB, c processConfig) *process {
 	defer func() { _ = space.Close() }()
 	veth := &netlink.Veth{
 		LinkAttrs: netlink.LinkAttrs{Name: fmt.Sprintf("veth%d", n.next), MasterIndex: n.index, Flags: net.FlagUp},
-		PeerName:  "eth0", PeerNamespace: netlink.NsFd(space),
+		PeerName:  device, PeerNamespace: netlink.NsFd(space),
 	}
 	if err := n.bridge.LinkAdd(veth); err != nil {
 		t.Fatal(err)
 	}
 	n.host[p] = veth
 	h := handleAt(t, p.netns)
-	for _, name := range []string{"lo", "eth0"} {
+	for _, name := range []string{"lo", device} {
 		l, err := h.LinkByName(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name == "eth0" {
-			for _, prefix := range []netip.Prefix{netip.PrefixFrom(p.v4, 16), netip.PrefixFrom(p.v6, 64)} {
+		if name == device {
+			for _, prefix := range []netip.Prefix{netip.PrefixFrom(v4, 16), netip.PrefixFrom(v6, 64)} {
 				addr := &netlink.Addr{IPNet: ipNet(prefix), Flags: unix.IFA_F_NODAD}
 				if err := h.AddrAdd(l, addr); err != nil {
 					t.Fatal(err)
@@ -253,7 +264,7 @@ func (n *node) start(t testing.TB, c processConfig) *process {
 			t.Fatal(err)
 		}
 	}
-	return p
+	return v4, v6
 }
 
 // guard returns a policy set with one rule for all destinations in prefix.
@@ -319,17 +330,10 @@ func ipNet(p netip.Prefix) *net.IPNet {
 	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
 }
 
-func netnsCookie(t testing.TB, path string) (cookie uint64) {
+func netnsCookie(t testing.TB, path string) uint64 {
 	t.Helper()
-	if err := inNetns(path, func() error {
-		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = unix.Close(fd) }()
-		cookie, err = unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
-		return err
-	}); err != nil {
+	cookie, err := NetnsCookie(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return cookie
@@ -353,14 +357,14 @@ func mkdir(t testing.TB, elements ...string) string {
 	return path
 }
 
-func tempDir(t testing.TB, parent string) string {
+func pinDir(t testing.TB, netnsDir string) string {
 	t.Helper()
-	dir, err := os.MkdirTemp(parent, "datapath-*")
+	dir, err := os.MkdirTemp(bpfFS, "datapath-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := Cleanup(dir); err != nil {
+		if err := Cleanup(dir, netnsDir); err != nil {
 			t.Errorf("Cleanup() = %v", err)
 		}
 	})

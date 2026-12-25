@@ -444,7 +444,7 @@ func (a *Agent) serveMetrics(ctx context.Context, reg *prometheus.Registry) erro
 // Cleanup removes the pinned programs and the saved state. Enforcement stops when
 // the pins are gone, also if an agent still runs.
 func Cleanup(pinPath, stateDir string) error {
-	if err := datapath.Cleanup(pinPath); err != nil {
+	if err := datapath.Cleanup(pinPath, netnsDir); err != nil {
 		return fmt.Errorf("removing the pinned programs: %w", err)
 	}
 	if err := os.Remove(filepath.Join(stateDir, configFile)); err != nil && !os.IsNotExist(err) {

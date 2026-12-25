@@ -39,6 +39,9 @@ const (
 	silence   = 200 * time.Millisecond
 )
 
+// lastFile is the file that the earlier call of a thread opened.
+const lastFile = -1
+
 // Call is one system call in a test process.
 type Call struct {
 	Op                     string
@@ -109,8 +112,6 @@ func executeFor(c Call, r *Result) error {
 
 func execute(c Call, r *Result) (err error) {
 	switch c.Op {
-	case "pid":
-		r.N = os.Getpid()
 	case "socket":
 		if r.N, err = unix.Socket(c.Family, c.Type|unix.SOCK_CLOEXEC, c.Protocol); err != nil {
 			return err
@@ -207,10 +208,16 @@ func execute(c Call, r *Result) (err error) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		for _, call := range c.Calls {
+			if call.FD == lastFile {
+				call.FD = r.N
+			}
 			if err := execute(call, r); err != nil {
 				return fmt.Errorf("%s: %w", call.Op, err)
 			}
 		}
+	case "unshare files": // The thread ends with the call.
+		runtime.LockOSThread()
+		return unix.Unshare(unix.CLONE_FILES)
 	case "crowd": // repeats Calls for one second in threads that share a CPU
 		return crowd(c)
 	case "stall", "send stalled", "send stalled second", "set stalled attribute", "wait for stall", "resume":
@@ -298,13 +305,17 @@ func execute(c Call, r *Result) (err error) {
 		return err
 	case "write pipe async", "register buffer", "read into buffer":
 		return useRing(c)
-	case "steer":
+	case "steer", "steer guest": // Addr has the port of the proxy
 		m, err := ebpf.LoadPinnedMap(c.Path, nil)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = m.Close() }()
-		return m.Put(newAddr(c.Addr.Addr()), uint32(c.FD))
+		addr := newAddr(c.Addr.Addr())
+		if c.Op == "steer" {
+			return m.Put(addr, uint32(c.FD))
+		}
+		return m.Put(coreGuestListener{Guest: addr, Port: c.Addr.Port(), Protocol: uint8(c.Protocol)}, uint32(c.FD))
 	case "mark", "flow":
 		m, err := ebpf.LoadPinnedMap(c.Path, nil)
 		if err != nil {
@@ -323,6 +334,20 @@ func execute(c Call, r *Result) (err error) {
 		defer func() { _ = unix.Close(other) }()
 		r.N, err = unix.PidfdGetfd(other, c.FD, 0)
 		return err
+	case "remove addresses": // of Interface, as the program Path or as the runtime of gVisor
+		if err := setThreadName(cmp.Or(c.Path, "runsc")); err != nil {
+			return err
+		}
+		return removeAllAddresses(int(c.Interface))
+	case "tap": // with the name Path
+		r.N, err = openTap(c.Path)
+		return err
+	case "vsock guest": // with the CID Interface, to the port Value of the node
+		r.N, err = connectAsGuest(uint64(c.Interface), uint32(c.Value), c.File == 1)
+		return err
+	case "pump": // copies the frames between FD and File until the process ends
+		go pump(c.FD, c.File)
+		go pump(c.File, c.FD)
 	case "spawn":
 		cmd := exec.Command("/proc/self/exe")
 		cmd.Env = []string{controlEnv + "=" + c.Path}
@@ -341,6 +366,35 @@ func execute(c Call, r *Result) (err error) {
 		}
 		_, err = unix.Wait4(int(pid), nil, 0, nil)
 		return err
+	case "bind and end": // Value times, in a child that the parent ends some time later
+		to := unix.RawSockaddrLinklayer{Family: unix.AF_PACKET, Ifindex: int32(c.Interface)}
+		for i := range c.Value {
+			pid, _, errno := unix.RawSyscall(unix.SYS_CLONE, uintptr(unix.SIGCHLD), 0, 0)
+			if errno != 0 {
+				return errno
+			}
+			if pid == 0 {
+				_, _, _ = unix.RawSyscall(unix.SYS_BIND, uintptr(c.FD), uintptr(unsafe.Pointer(&to)), unix.SizeofSockaddrLinklayer)
+				_, _, _ = unix.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
+			}
+			time.Sleep(time.Duration(i%1000) * time.Microsecond)
+			if err := unix.Kill(int(pid), unix.SIGKILL); err != nil {
+				return err
+			}
+			if _, err := unix.Wait4(int(pid), nil, 0, nil); err != nil {
+				return err
+			}
+		}
+	case "start gvisor": // as its runtime
+		if err := setThreadName("runsc"); err != nil {
+			return err
+		}
+		cmd := exec.Command("/proc/self/exe", "-test.run=^$")
+		cmd.Env = []string{} // without controlEnv
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Wait()
 	case "exec":
 		return execFromThread(c.Path)
 	case "run":
@@ -351,6 +405,16 @@ func execute(c Call, r *Result) (err error) {
 		return fmt.Errorf("unknown operation %q", c.Op)
 	}
 	return nil
+}
+
+// setThreadName gives the thread the name of a program. The thread ends with the call.
+func setThreadName(name string) error {
+	runtime.LockOSThread()
+	p, err := unix.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	return unix.Prctl(unix.PR_SET_NAME, uintptr(unsafe.Pointer(p)), 0, 0, 0)
 }
 
 // execFromThread starts the test binary again in this process. The thread that calls
@@ -729,6 +793,10 @@ func (c Call) sockaddr() unix.Sockaddr {
 	switch c.Family {
 	case unix.AF_UNIX:
 		return &unix.SockaddrUnix{Name: c.Path}
+	case unix.AF_VSOCK:
+		return &unix.SockaddrVM{CID: c.Interface, Port: uint32(c.Value)}
+	case unix.AF_PACKET:
+		return &unix.SockaddrLinklayer{Protocol: swapPort(unix.ETH_P_ALL), Ifindex: int(c.Interface)}
 	case unix.AF_INET:
 		return &unix.SockaddrInet4{Addr: c.Addr.Addr().Unmap().As4(), Port: int(c.Addr.Port())}
 	default:
@@ -771,10 +839,12 @@ type process struct {
 }
 
 type processConfig struct {
-	name   string
-	cgroup string
-	netns  string // empty: a new network namespace
-	userns bool   // a new user namespace
+	name    string
+	cgroup  string
+	netns   string  // empty: a new network namespace
+	program string  // empty: the name of the test
+	flags   uintptr // of clone()
+	userns  bool    // a new user namespace
 }
 
 func startProcess(t testing.TB, c processConfig) *process {
@@ -786,12 +856,20 @@ func startProcess(t testing.TB, c processConfig) *process {
 	defer func() { _ = cgroup.Close() }()
 	return control(t, c.name, func(path string) error {
 		cmd := exec.Command("/proc/self/exe")
+		if c.program != "" { // The kernel and the agent read the name from different places.
+			cmd.Path = filepath.Join(filepath.Dir(path), c.program)
+			cmd.Args = []string{cmd.Path}
+			if err := os.Symlink("/proc/self/exe", cmd.Path); err != nil {
+				return err
+			}
+		}
 		cmd.Env = []string{controlEnv + "=" + path}
 		cmd.Stderr = os.Stderr
 		cmd.SysProcAttr = &unix.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cgroup.Fd()), Pdeathsig: unix.SIGKILL}
 		start := cmd.Start
+		cmd.SysProcAttr.Cloneflags = c.flags
 		if c.netns == "" {
-			cmd.SysProcAttr.Cloneflags = unix.CLONE_NEWNET
+			cmd.SysProcAttr.Cloneflags |= unix.CLONE_NEWNET
 		} else {
 			start = func() error { return inNetns(c.netns, cmd.Start) }
 		}
@@ -803,7 +881,7 @@ func startProcess(t testing.TB, c processConfig) *process {
 		if err := start(); err != nil {
 			return err
 		}
-		t.Cleanup(func() { _ = cmd.Wait() })
+		t.Cleanup(func() { _, _ = cmd.Process.Kill(), cmd.Wait() }) // It can be stopped.
 		return nil
 	})
 }
@@ -832,13 +910,22 @@ func control(t testing.TB, name string, start func(path string) error) *process 
 	if err := start(path); err != nil {
 		t.Fatalf("starting %s: %v", name, err)
 	}
-	conn, err := listener.Accept()
+	conn, err := listener.AcceptUnix()
 	if err != nil {
 		t.Fatalf("starting %s: %v", name, err)
 	}
 	p := &process{name: name, client: rpc.NewClient(conn)}
 	t.Cleanup(func() { _ = p.client.Close() })
-	p.pid = p.must(t, Call{Op: "pid"}).N
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peer *unix.Ucred
+	err = errors.Join(raw.Control(func(fd uintptr) { peer, err = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.pid = int(peer.Pid)
 	p.netns = fmt.Sprintf("/proc/%d/ns/net", p.pid)
 	return p
 }

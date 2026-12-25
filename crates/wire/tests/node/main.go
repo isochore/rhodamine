@@ -188,7 +188,7 @@ func (n *node) makeBridge() error {
 func (n *node) close() error {
 	var err error
 	if n.datapath != nil {
-		err = errors.Join(n.datapath.Close(), datapath.Cleanup(n.config.PinPath))
+		err = errors.Join(n.datapath.Close(), datapath.Cleanup(n.config.PinPath, n.config.NetnsDir))
 	}
 	if n.uplink != nil {
 		// The kernel deletes it later than the processes, and then the next test has two routes.
