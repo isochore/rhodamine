@@ -84,6 +84,7 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | Use a connection that was open before the label increased | The check is for each packet, and for each part of a body in the proxy | None |
 | Use a raw socket, an `AF_PACKET` or `AF_VSOCK` socket, or an IPv4 address in an IPv6 socket | The packet hook sees raw sockets. A process hook denies the socket families that it does not see. Both address forms have one key. | On a node without process hooks, `CAP_NET_RAW` gives an `AF_PACKET` socket without a guard. |
 | Let the kernel send the data, as an ICMP error or as the answer to a false source address | The guards for the source address apply to each packet of a pod to itself. A pod with a label cannot send an ICMP error to a governed pod. | A permitted host that [answers to a false address](../limits.md#data-that-laminar-does-not-see). Use a CNI that drops such packets. |
+| Receive data in the headers of a packet, for example in TCP options | A packet without data also gives the label of its sender if a process can read text from its headers. | Some numbers in the headers, which are a [covert channel](#covert-and-side-channels) |
 | Change the data of a packet after the check, through memory from `sendfile`, `splice`, or `MSG_ZEROCOPY` | A program at each interface of the pod copies the data and applies the guards again. | An interface that the pod got after its registration, and [other conditions](../limits.md#data-that-laminar-does-not-see). Before Linux 6.6, `CAP_NET_ADMIN` can remove the program. |
 | Create a child cgroup to lose the label | The kernel finds the pod from the ancestor cgroup | None |
 | Send data to a different pod through a Unix socket in a shared volume | The other pod gets the label before it can read the data. A process hook denies messages with files between governed pods. | A pod without a policy, and a node without process hooks. See [Limits](../limits.md#data-that-laminar-does-not-see). |
@@ -222,6 +223,7 @@ Laminar controls the data in messages. An attacker who controls a governed pod, 
 | :--- | :--- | :--- |
 | Time between permitted packets, and their size | A destination whose guard accepts the label | Permit few destinations. |
 | Selection of a permitted destination, a path, or a header | The same | The same |
+| Numbers in the headers of TCP packets from an external sender, for example the window. A process in the pod reads them with `TCP_INFO`, and the pod gets no label. | An open connection to this sender | Permit few destinations. |
 | The rise of a label, which stops the traffic of a second pod | Two governed pods, of which one can use the internet | Give the first pod a guard for the second one. Limit the number of pods. |
 | Load of the CPU, the caches, or a map of the kernel | A second pod on the same node | Run sensitive pods on their own nodes. |
 | Hardware side channels | The same | The same |

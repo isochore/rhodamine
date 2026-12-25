@@ -58,6 +58,7 @@ struct sock {
 };
 
 struct tcp_sock {
+	__u8 save_syn : 2;
 	__u8 bpf_sock_ops_cb_flags;
 };
 

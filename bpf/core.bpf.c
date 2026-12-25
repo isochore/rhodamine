@@ -17,6 +17,7 @@
 #define AF_UNIX 1
 #define AF_NETLINK 16
 #define AF_ALG 38
+#define TCP_SAVED_SYN 28
 #define TCP_ZEROCOPY_RECEIVE 35
 
 #define SOCK_STREAM 1
@@ -323,6 +324,23 @@ int copy_pages(struct __sk_buff *skb)
 	return check_packet(skb, &s, &p, AT_TC) == DROP ? TC_ACT_SHOT : TC_ACT_UNSPEC;
 }
 
+/* A raw socket also gets the packets of TCP, and it gives all their headers to the process. */
+static __always_inline bool is_tcp(const struct bpf_sock *sk)
+{
+	return sk && sk->protocol == IPPROTO_TCP && sk->type == SOCK_STREAM;
+}
+
+/* With TCP_SAVE_SYN, a process can read all headers of the first packet of a client. */
+static __always_inline bool saves_syn(struct __sk_buff *skb, const struct bpf_sock *sk)
+{
+	struct tcp_sock *listener;
+
+	if (sk->state != BPF_TCP_LISTEN)
+		return false;
+	listener = (struct tcp_sock *)BPF_CORE_READ((struct sk_buff *)skb, sk);
+	return BPF_CORE_READ_BITFIELD_PROBED(listener, save_syn);
+}
+
 /* An accepted connection has no state from the connect hook. */
 static __always_inline int keep_accepted(struct bpf_sock *sk, const struct rule_key *key)
 {
@@ -335,8 +353,8 @@ static __always_inline int keep_accepted(struct bpf_sock *sk, const struct rule_
 }
 
 /* TaskScope: finds the process that gets the label of a packet. */
-static __always_inline int receive_task(struct __sk_buff *skb, const struct subject *s, const struct packet *p,
-					const struct label *src, bool fqdn)
+static __always_inline int receive_task(struct __sk_buff *skb, const struct subject *s, const struct bpf_sock *sk,
+					const struct packet *p, const struct label *src, bool fqdn)
 {
 	__u64 cookie = bpf_get_socket_cookie(skb);
 	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
@@ -348,7 +366,7 @@ static __always_inline int receive_task(struct __sk_buff *skb, const struct subj
 	 * the listener. The first recvmsg of the accepted socket finds the label
 	 * again. An FQDN rule can end before that, so the pod gets its label now.
 	 */
-	if (!t && p->remote.protocol == IPPROTO_TCP)
+	if (!t && is_tcp(sk))
 		return fqdn ? join_pod(s, src, &p->remote, 0, 0) : 0;
 	if (!t)
 		t = task_sock_get(cookie);
@@ -384,7 +402,7 @@ static __always_inline int receive_proxied(struct __sk_buff *skb, const struct s
 	}
 	if (!initiator || merge_label_to(initiator, &src))
 		return DROP;
-	return receive_task(skb, s, p, &src, false) ? DROP : PASS;
+	return receive_task(skb, s, sk, p, &src, false) ? DROP : PASS;
 }
 
 /* A redirected socket gets data only from the proxy. */
@@ -435,10 +453,10 @@ int ingress(struct __sk_buff *skb)
 		return receive_local(skb, &s);
 	if (parse(skb, AT_INGRESS, &p))
 		return DROP;
-	if (!p.payload)
+	sk = full_sock(skb);
+	if (!p.payload && is_tcp(sk) && !saves_syn(skb, sk))
 		return PASS;
 
-	sk = full_sock(skb);
 	state = find_state(sk);
 	key = make_key(s.pod.policy, &p.remote);
 	if (merge_peer(state, s.pod.policy, &p.remote, &p.local, &src)) {
@@ -452,7 +470,7 @@ int ingress(struct __sk_buff *skb)
 	if (is_bottom(&src.label) && !src.label.lineage)
 		return PASS;
 	if (s.pod.flags & POD_TASK_SCOPE)
-		return receive_task(skb, &s, &p, &src.label, src.has_fqdn) ? DROP : PASS;
+		return receive_task(skb, &s, sk, &p, &src.label, src.has_fqdn) ? DROP : PASS;
 	return join_pod(&s, &src.label, &p.remote, src.rule, 0) ? DROP : PASS;
 }
 
@@ -1207,14 +1225,15 @@ int BPF_PROG(socket_recvmsg, struct socket *sock)
 	return 0;
 }
 
-/* This option maps received data into the process without a call of recvmsg. */
+/* These options give received data or headers to the process without a call of recvmsg. */
 SEC("lsm/socket_getsockopt")
 int BPF_PROG(socket_getsockopt, struct socket *sock, int level, int optname)
 {
 	struct subject s;
 	struct sock *sk;
 
-	if (level != IPPROTO_TCP || optname != TCP_ZEROCOPY_RECEIVE)
+	if (!(level == IPPROTO_TCP && (optname == TCP_ZEROCOPY_RECEIVE || optname == TCP_SAVED_SYN)) &&
+	    !(level == IPPROTO_IPV6 && optname == IPV6_2292PKTOPTIONS))
 		return 0;
 	if (!find_governed(&s) || !(s.pod.flags & POD_TASK_SCOPE))
 		return 0;

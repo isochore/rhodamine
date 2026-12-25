@@ -223,7 +223,12 @@ func execute(c Call, r *Result) (err error) {
 		}
 		return err
 	case "setsockopt":
+		if c.Data != nil {
+			return unix.SetsockoptString(c.FD, c.Family, c.Type, string(c.Data))
+		}
 		return unix.SetsockoptInt(c.FD, c.Family, c.Type, c.Value)
+	case "getsockopt":
+		return getsockopt(c, r)
 	case "open":
 		r.Data, err = os.ReadFile(c.Path)
 		return err
@@ -321,6 +326,17 @@ func disconnect(fd int) error {
 	if _, _, errno := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&to)), unix.SizeofSockaddrInet4); errno != 0 {
 		return errno
 	}
+	return nil
+}
+
+func getsockopt(c Call, r *Result) error {
+	r.Data = make([]byte, 256)
+	size := uint32(len(r.Data))
+	if _, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(c.FD), uintptr(c.Family), uintptr(c.Type),
+		uintptr(unsafe.Pointer(&r.Data[0])), uintptr(unsafe.Pointer(&size)), 0); errno != 0 {
+		return errno
+	}
+	r.Data = r.Data[:size]
 	return nil
 }
 
@@ -704,6 +720,12 @@ func (s *sock) listen(t testing.TB, backlog int) {
 func (s *sock) set(t testing.TB, level, option, value int) {
 	t.Helper()
 	s.p.must(t, Call{Op: "setsockopt", FD: s.fd, Family: level, Type: option, Value: value})
+}
+
+// get returns the value of an option that is not a number.
+func (s *sock) get(t testing.TB, level, option int) string {
+	t.Helper()
+	return string(s.p.must(t, Call{Op: "getsockopt", FD: s.fd, Family: level, Type: option}).Data)
 }
 
 func (s *sock) cookie(t testing.TB) uint64 {

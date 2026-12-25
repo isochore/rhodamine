@@ -37,7 +37,7 @@ enum hook {
 struct packet {
 	struct remote remote;
 	struct addr local;
-	bool payload;
+	bool payload; /* also options of the IP header, which can have any content */
 	bool unlabeled; /* the ingress hook of the receiver may not see the packet */
 };
 
@@ -145,7 +145,7 @@ static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, en
  */
 static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct packet *p)
 {
-	bool egress = at != AT_INGRESS;
+	bool egress = at != AT_INGRESS, options;
 	struct addr src, dst;
 	__be16 ports[2] = {};
 	__u8 protocol;
@@ -165,6 +165,7 @@ static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct pac
 		set_mapped(&dst, ip.daddr);
 		protocol = ip.protocol;
 		offset = ip.ihl * 4;
+		options = ip.ihl != 5;
 	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
 		struct ipv6hdr ip;
 
@@ -176,6 +177,7 @@ static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct pac
 		offset = skip_extensions(skb, &protocol, at);
 		if (offset < 0)
 			return -1;
+		options = protocol != ip.nexthdr;
 	} else {
 		return -1;
 	}
@@ -189,7 +191,7 @@ static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct pac
 			return -1;
 		ports[0] = tcp.source;
 		ports[1] = tcp.dest;
-		p->payload = skb->len > (__u32)offset + tcp.doff * 4;
+		p->payload = options || skb->len > (__u32)offset + tcp.doff * 4;
 	} else if (has_ports(protocol)) {
 		if (load_bytes(skb, offset, ports, sizeof(ports), at))
 			return -1;

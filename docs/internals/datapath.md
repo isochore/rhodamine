@@ -382,7 +382,13 @@ For TCP between governed pods, the wire proxy joins the label. A direct TCP pack
 
 The program uses the present label of a pod on the same node, and not the label at the time of the packet. The present label is higher or equal, so this is safe.
 
-A packet without data, for example a TCP acknowledgment, joins nothing. The times and the sizes of such packets are a [covert channel](threat-model.md#covert-and-side-channels).
+A TCP packet without data, for example an acknowledgment, joins nothing. A connection that a pod opens or accepts thus gives no label before the first data. The headers of such a packet can also have text from the sender, in TCP options and in options of the IP header. The packet counts as data if a process can read this text:
+
+* The socket that gets the packet is a raw socket.
+* The packet has IPv4 options or IPv6 extension headers.
+* The packet goes to a listener with the socket option `TCP_SAVE_SYN`, which keeps all headers of the first packet.
+
+A process can also read some numbers from the headers, for example the TCP window. These numbers, and the times and the sizes of the packets, are a [covert channel](threat-model.md#covert-and-side-channels).
 
 ## Related documents
 

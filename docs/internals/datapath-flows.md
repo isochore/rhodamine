@@ -20,7 +20,7 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `sk_lookup` in the network namespace of a pod | Gives inbound connections to the wire proxy. | The destination port does not change, so a NetworkPolicy continues to apply. |
 | `socket_create` (LSM) | Denies socket families that the other programs do not see, such as `AF_PACKET`. | No later hook sees the packets of such a socket. |
 | `socket_sendmsg` (LSM) | Returns `EPERM` for a violation on an open socket. Records the label of the process in `TaskScope`. | It runs in the context of the process that sends. |
-| `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. |
+| `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. Three options of `getsockopt` give it data or headers: `TCP_ZEROCOPY_RECEIVE`, `TCP_SAVED_SYN`, and `IPV6_2292PKTOPTIONS`. |
 | `sock_splice_read` (fentry) | The same for `splice`. | No LSM hook sees this call. |
 | `file_open` (LSM) | Joins the label of a volume at the first open. | It runs before the process can read or map the file. |
 | `unix_stream_connect` (LSM) | Records the two pods of a [connection between Unix sockets](#unix-sockets-between-pods). | It is the only step that knows the listener and both ends. |
