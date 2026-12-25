@@ -54,7 +54,7 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | UDP-Lite, DCCP | Only the rules for all ports apply. |
 | ICMP and other protocols | Only the rules for all ports apply. The only ICMP messages that can carry a label to a governed pod are echo requests and replies. See [Answers of the kernel](#answers-of-the-kernel). |
 | Raw IP socket | The same as each other packet. |
-| SMC (shared memory communications) | Denied. SMC makes a TCP connection and then sends its data through shared memory or RDMA, so the packet hooks do not see the data. The egress program drops the `SYN` packet of a socket with SMC, because a process can also change a TCP socket to SMC with the option `TCP_ULP`. |
+| SMC (shared memory communications) | Denied. SMC makes a TCP connection and then sends its data through shared memory or RDMA, so the packet hooks do not see the data. A process can also change a TCP socket to SMC with the option `TCP_ULP`. The egress program thus drops the `SYN` packet of a socket with SMC. |
 | Other protocol with a number above 255 | `socket_create` denies it. The IP header has no such number, so it is not known if the packet hooks see the data. |
 | Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. `copy_pages` sees the fragments of the kernel. It drops a fragment without ports only if it must copy the fragment and the pod has a label. |
 | Packet that leaves with IPv4 options, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. IGMP can have the option Router Alert and no other option. |
@@ -263,7 +263,7 @@ If a pod changes from `TaskScope` to a different scope, the labels of its proces
 
 ### Calls that send data
 
-The present label of a process applies to the packets of a socket only while the process has an open call on this socket. Data that a process sent before it read a secret thus keeps its label. At the end of a call, the label joins `sent` before the record is deleted, so a packet that leaves at this time sees one of the two. If a process has an open call and no entry in `tasks`, the egress program drops the packet.
+The present label of a process applies to the packets of a socket only while the process has an open call on this socket. Data that a process sent before it read a secret thus keeps its label. At the end of a call, the label joins `sent` before the record is deleted. A packet that leaves at this time thus sees one of the two. If a process has an open call and no entry in `tasks`, the egress program drops the packet.
 
 For a flow to the wire proxy, the egress program joins the label of the process into `flow_labels` before the proxy gets the packet.
 
@@ -272,7 +272,7 @@ For a flow to the wire proxy, the egress program joins the label of the process 
 | Case | End |
 | :--- | :--- |
 | A second process has an open call on the same socket. | The end of the call |
-| A packet refers to the memory of the process: `sendfile`, `splice`, `vmsplice`, `MSG_ZEROCOPY`. | The kernel deletes the socket. For a flow to the wire proxy, it is the end of the process, because the proxy can read the memory after the end of the socket. |
+| A packet refers to the memory of the process: `sendfile`, `splice`, `vmsplice`, `MSG_ZEROCOPY`. | The end of the socket. For a flow to the wire proxy, the end of the process, because the proxy can read the memory later. |
 | The process sends data to a Unix socket of a different governed pod. The reader finds only the label of the pod. | The end of the process |
 
 The programs for the start and the end of a call run for each process of the node that sends data. The agent thus attaches them immediately before it registers the first pod in `TaskScope`. They stay attached when this pod ends.

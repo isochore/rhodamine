@@ -5,7 +5,7 @@ Laminar is information flow control for Kubernetes. It keeps a label for each po
 Your containers don't change. eBPF programs and a node proxy do the work outside the application.
 
 > [!NOTE]
-> Laminar is beta software with a `v1alpha1` API. There's no release yet. [Getting started](docs/getting-started.md) builds the images and runs them in a local cluster.
+> Laminar is beta software with a `v1alpha1` API. [Getting started](docs/getting-started.md) runs it in a local cluster, and [Installation](docs/installation.md) uses the images of a release.
 
 ## The problem
 

@@ -30,7 +30,7 @@ The pods `node` use the network of the node, `hostPath` volumes, and added capab
 
 ## Step 1: Get the images and laminarctl
 
-There are two sources of the images and the chart. Use the first one if no release is published.
+There are two sources of the images and the chart: the repository and a release.
 
 ### From the repository
 
