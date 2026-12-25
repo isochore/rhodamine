@@ -34,6 +34,8 @@ struct GuardDef {
     max_secrecy: u8,
     min_integrity: u8,
     allowed_compartments: u64,
+    #[serde(default)]
+    closed: bool,
 }
 
 #[derive(Deserialize)]

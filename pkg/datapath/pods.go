@@ -17,11 +17,13 @@ import (
 
 // Flags of a pod. SetPod adds TaskJoin when a pod leaves TaskScope. The network treats
 // a pod with Pending as unregistered, but its processes get labels, also from volumes.
+// A pod needs Closed if a guard of its policy set accepts no label.
 const (
 	TaskScope  = uint32(corePodFlagPOD_TASK_SCOPE)
 	LeaseScope = uint32(corePodFlagPOD_LEASE_SCOPE)
 	TaskJoin   = uint32(corePodFlagPOD_TASK_JOIN)
 	Pending    = uint32(corePodFlagPOD_PENDING)
+	Closed     = uint32(corePodFlagPOD_CLOSED)
 )
 
 // Pod is the kernel entry of a pod.

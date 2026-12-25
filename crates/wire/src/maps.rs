@@ -87,7 +87,8 @@ pub struct PodLabel {
 pub struct RawGuard {
     pub max_secrecy: u8,
     pub min_integrity: u8,
-    pub pad: [u8; 6],
+    pub closed: u8,
+    pub pad: [u8; 5],
     pub allowed: u64,
 }
 
@@ -288,7 +289,8 @@ impl From<Guard> for RawGuard {
         Self {
             max_secrecy: g.max_secrecy,
             min_integrity: g.min_integrity,
-            pad: [0; 6],
+            closed: g.closed.into(),
+            pad: [0; 5],
             allowed: g.allowed_compartments,
         }
     }
@@ -300,6 +302,7 @@ impl From<RawGuard> for Guard {
             max_secrecy: g.max_secrecy,
             min_integrity: g.min_integrity,
             allowed_compartments: g.allowed,
+            closed: g.closed != 0,
         }
     }
 }
@@ -902,7 +905,8 @@ mod tests {
         check!(RawLabel, "label", secrecy => "secrecy", integrity => "integrity", flags => "flags",
             lineage => "lineage", compartments => "compartments");
         check!(RawPodLabel, "pod_label", all => "all", direct => "direct");
-        check!(RawGuard, "guard", max_secrecy => "max_secrecy", min_integrity => "min_integrity", allowed => "allowed");
+        check!(RawGuard, "guard", max_secrecy => "max_secrecy", min_integrity => "min_integrity", closed => "closed",
+            allowed => "allowed");
         check!(RawRule, "rule", source => "source", guards => "guards", flags => "flags", index => "index");
         check!(RuleKey, "rule_key", prefixlen => "prefixlen", policy => "policy", port => "port",
             protocol => "protocol", addr => "addr");

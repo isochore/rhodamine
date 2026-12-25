@@ -614,6 +614,7 @@ pub fn covers(upper: Label, label: Label) -> bool {
         max_secrecy: upper.secrecy,
         min_integrity: upper.integrity,
         allowed_compartments: upper.compartments,
+        closed: false,
     })
 }
 

@@ -1353,6 +1353,7 @@ type Guard struct {
 	MaxSecrecy          uint32                 `protobuf:"varint,1,opt,name=max_secrecy,json=maxSecrecy,proto3" json:"max_secrecy,omitempty"`
 	MinIntegrity        uint32                 `protobuf:"varint,2,opt,name=min_integrity,json=minIntegrity,proto3" json:"min_integrity,omitempty"`
 	AllowedCompartments uint64                 `protobuf:"fixed64,3,opt,name=allowed_compartments,json=allowedCompartments,proto3" json:"allowed_compartments,omitempty"`
+	Closed              bool                   `protobuf:"varint,4,opt,name=closed,proto3" json:"closed,omitempty"` // accepts no label
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -1406,6 +1407,13 @@ func (x *Guard) GetAllowedCompartments() uint64 {
 		return x.AllowedCompartments
 	}
 	return 0
+}
+
+func (x *Guard) GetClosed() bool {
+	if x != nil {
+		return x.Closed
+	}
+	return false
 }
 
 // Rule is the folded effect of all sources and guards for one destination. An
@@ -3318,12 +3326,13 @@ const file_config_proto_rawDesc = "" +
 	"\x05fqdns\x18\x06 \x03(\v2\x1c.rhodamine.v1alpha1.FqdnRuleR\x05fqdns\x12#\n" +
 	"\rexternal_rule\x18\a \x01(\rR\fexternalRule\x12\x1b\n" +
 	"\tkernel_id\x18\b \x01(\rR\bkernelId\x12)\n" +
-	"\x10dictionary_epoch\x18\t \x01(\rR\x0fdictionaryEpoch\"\x80\x01\n" +
+	"\x10dictionary_epoch\x18\t \x01(\rR\x0fdictionaryEpoch\"\x98\x01\n" +
 	"\x05Guard\x12\x1f\n" +
 	"\vmax_secrecy\x18\x01 \x01(\rR\n" +
 	"maxSecrecy\x12#\n" +
 	"\rmin_integrity\x18\x02 \x01(\rR\fminIntegrity\x121\n" +
-	"\x14allowed_compartments\x18\x03 \x01(\x06R\x13allowedCompartments\"\xb1\x04\n" +
+	"\x14allowed_compartments\x18\x03 \x01(\x06R\x13allowedCompartments\x12\x16\n" +
+	"\x06closed\x18\x04 \x01(\bR\x06closed\"\xb1\x04\n" +
 	"\x04Rule\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\rR\x05index\x121\n" +
 	"\x06source\x18\x02 \x01(\v2\x19.rhodamine.v1alpha1.LabelR\x06source\x123\n" +

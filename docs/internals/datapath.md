@@ -328,6 +328,8 @@ A rule has four guards, because a policy can enforce or only report, and because
 
 A condition on the request is `httpMethods`, `mcpTools`, `jsonFields`, or the action `RedirectToDeclassifier`. For opaque data, each condition could match, so each guard applies. In `ContextLeaseScope`, all guards are only in the opaque pair, because only the wire proxy knows the label of a lease.
 
+A guard can be closed, and it then [accepts no label](../concepts/lattice.md#more-than-one-guard). If the guards of the opaque pair are closed, the data can go to the destination only through the wire proxy. This also applies to a pod with the lowest label. For such a pod, the egress program usually looks for no rule. The agent thus gives the flag `POD_CLOSED` to each pod with a closed guard in its policy set.
+
 The path of the data selects the pair:
 
 | Path | Guards |
@@ -349,8 +351,8 @@ The egress program does these checks for each packet. The first line that matche
 | 3 | The pod has no policy set. | Send |
 | 4 | The packet is on the loopback interface. | Check the [stamp](datapath-flows.md#stamp-of-a-packet). If the source is the address of a different host, do the steps 6 to 10 for this [source](datapath-flows.md#answers-of-the-kernel). |
 | 5 | The program cannot parse the packet. | Drop |
-| 6 | The label of the subject is $\bot$. | Send |
-| 7 | The destination is a governed pod, and the path does not carry the label. | Drop |
+| 6 | The label of the subject is $\bot$, and the policy set has no closed guard. | Send |
+| 7 | The label is not $\bot$, the destination is a governed pod, and the path does not carry the label. | Drop |
 | 8 | An enforce guard of the selected pair does not accept the label. | Drop |
 | 9 | An audit guard of the selected pair does not accept the label. | Report and send |
 | 10 | All guards accept the label, or no rule exists. | Send |

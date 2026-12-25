@@ -48,7 +48,8 @@ impl Label {
     /// Reports whether a sink with this guard accepts the label.
     #[must_use]
     pub fn satisfies(self, guard: Guard) -> bool {
-        self.secrecy <= guard.max_secrecy
+        !guard.closed
+            && self.secrecy <= guard.max_secrecy
             && self.integrity >= guard.min_integrity
             && self.compartments & !guard.allowed_compartments == 0
     }
@@ -101,6 +102,8 @@ pub struct Guard {
     pub min_integrity: u8,
     /// Permitted compartments.
     pub allowed_compartments: u64,
+    /// The guard accepts no label.
+    pub closed: bool,
 }
 
 impl Guard {
@@ -109,6 +112,7 @@ impl Guard {
         max_secrecy: u8::MAX,
         min_integrity: 0,
         allowed_compartments: u64::MAX,
+        closed: false,
     };
 
     /// Returns the guard that accepts a label only if both guards accept it.
@@ -118,6 +122,7 @@ impl Guard {
             max_secrecy: self.max_secrecy.min(other.max_secrecy),
             min_integrity: self.min_integrity.max(other.min_integrity),
             allowed_compartments: self.allowed_compartments & other.allowed_compartments,
+            closed: self.closed || other.closed,
         }
     }
 }
@@ -216,6 +221,7 @@ impl From<Guard> for proto::Guard {
             max_secrecy: g.max_secrecy.into(),
             min_integrity: g.min_integrity.into(),
             allowed_compartments: g.allowed_compartments,
+            closed: g.closed,
         }
     }
 }
@@ -230,6 +236,7 @@ impl TryFrom<Option<&proto::Guard>> for Guard {
                 max_secrecy: narrow(p.max_secrecy)?,
                 min_integrity: narrow(p.min_integrity)?,
                 allowed_compartments: p.allowed_compartments,
+                closed: p.closed,
             })
         })
     }

@@ -89,6 +89,6 @@ static __always_inline bool is_below(const struct label *l, const struct label *
 
 static __always_inline bool satisfies(const struct label *l, const struct guard *g)
 {
-	return l->secrecy <= g->max_secrecy && l->integrity >= g->min_integrity &&
+	return !g->closed && l->secrecy <= g->max_secrecy && l->integrity >= g->min_integrity &&
 	       !(l->compartments & ~g->allowed);
 }

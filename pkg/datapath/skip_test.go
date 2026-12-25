@@ -30,6 +30,7 @@ func TestWithoutTracingPrograms(t *testing.T) {
 		"shared pages":                TestTaskScopeSharedPages,
 		"end of the entries":          TestTaskScopeCleanup,
 		"volume":                      TestVolume,
+		"closed guard":                TestClosedGuard,
 		"datagram":                    TestUnixSocket,
 		"datagram of a process":       TestUnixSocketTaskScope,
 		"datagram with a file":        TestUnixSocketWithFile,

@@ -158,6 +158,7 @@ message Guard {
   uint32 max_secrecy = 1;
   uint32 min_integrity = 2;
   fixed64 allowed_compartments = 3;
+  bool closed = 4; // accepts no label
 }
 
 // Rule is the folded effect of all sources and guards for one destination. An

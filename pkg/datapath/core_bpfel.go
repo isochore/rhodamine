@@ -159,6 +159,7 @@ const (
 	corePodFlagPOD_LEASE_SCOPE corePodFlag = 2
 	corePodFlagPOD_TASK_JOIN   corePodFlag = 4
 	corePodFlagPOD_PENDING     corePodFlag = 8
+	corePodFlagPOD_CLOSED      corePodFlag = 16
 )
 
 type corePodLabel struct {
@@ -174,7 +175,8 @@ type coreRule struct {
 		_            structs.HostLayout
 		MaxSecrecy   uint8
 		MinIntegrity uint8
-		Pad          [6]uint8
+		Closed       uint8
+		Pad          [5]uint8
 		Allowed      uint64
 	}
 	Flags uint32

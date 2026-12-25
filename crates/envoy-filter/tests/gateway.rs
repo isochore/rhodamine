@@ -29,7 +29,7 @@ fn guard(name: &str) -> proto::SinkGuard {
         bounds: Some(proto::Guard {
             max_secrecy: 64,
             min_integrity: 128,
-            allowed_compartments: 0,
+            ..Default::default()
         }),
         ..Default::default()
     }

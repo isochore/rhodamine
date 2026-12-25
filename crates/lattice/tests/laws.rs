@@ -14,8 +14,13 @@ prop_compose! {
 }
 
 prop_compose! {
-    fn guard()(max_secrecy: u8, min_integrity: u8, allowed_compartments: u64) -> Guard {
-        Guard { max_secrecy, min_integrity, allowed_compartments }
+    fn guard()(
+        max_secrecy: u8,
+        min_integrity: u8,
+        allowed_compartments: u64,
+        closed: bool,
+    ) -> Guard {
+        Guard { max_secrecy, min_integrity, allowed_compartments, closed }
     }
 }
 
@@ -41,6 +46,7 @@ fn below(a: Label, b: Label) -> bool {
         max_secrecy: b.secrecy,
         min_integrity: b.integrity,
         allowed_compartments: b.compartments,
+        closed: false,
     })
 }
 

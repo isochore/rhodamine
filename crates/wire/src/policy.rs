@@ -421,6 +421,7 @@ mod tests {
             max_secrecy,
             min_integrity,
             allowed_compartments: u64::MAX,
+            closed: false,
         }
     }
 

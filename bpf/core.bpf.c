@@ -220,17 +220,19 @@ static __always_inline int check_packet(struct __sk_buff *skb, const struct subj
 	struct bpf_sock *sk;
 	struct peer *peer;
 	struct label l;
+	bool labeled;
 
 	if (packet_label(skb, s, p->payload, &l))
 		return DROP;
 	peer = bpf_map_lookup_elem(&peers, &p->remote.addr);
-	if (!is_bottom(&l)) {
+	labeled = !is_bottom(&l);
+	if (labeled || s->pod.flags & POD_CLOSED) {
 		struct rule_key key = make_key(s->pod.policy, &p->remote);
 		struct sock_state *state;
 
 		sk = full_sock(skb);
 		state = find_state(sk);
-		if (peer && !carries_label(s, p, peer, &l))
+		if (peer && labeled && !carries_label(s, p, peer, &l))
 			v.denied = true;
 		else
 			check_rules(&key, state, &l, select_route(&p->remote, peer, false), &v);
@@ -1238,8 +1240,8 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	 * so before_send records its label. Other hooks see an explicit destination.
 	 * They also see each packet.
 	 */
-	if (!s.registered || !connected || msg->msg_name || is_bottom(&l) || is_loopback(&e.remote.addr) ||
-	    is_equal(&e.remote.addr, &e.local))
+	if (!s.registered || !connected || msg->msg_name || is_loopback(&e.remote.addr) ||
+	    is_equal(&e.remote.addr, &e.local) || (is_bottom(&l) && !(s.pod.flags & POD_CLOSED)))
 		return 0;
 	peer = bpf_map_lookup_elem(&peers, &e.remote.addr);
 	v.denied = peer && e.remote.protocol == IPPROTO_TCP;
