@@ -34,7 +34,7 @@ Two replicas must not compile different sets from the same objects. The compiler
 | `FlowLatticePolicy` | Rules |
 | `CompartmentDictionary` | Bits of the compartments |
 | `DeclassifierBinding`, and the grants in the dictionary | Transforms that a node permits |
-| `Pod` | Selection by policies, initial label, addresses |
+| `Pod` | Selection by policies, initial label, addresses, host ports |
 | `Secret` (only metadata), `PersistentVolumeClaim` | Labels from annotations |
 | `Service`, `EndpointSlice` | Addresses in `kubernetesService`, governed Services |
 | `Node` | Node names, node addresses for node ports, removal of nodes |
@@ -77,7 +77,7 @@ The compiler makes one policy set from all policies that select a pod.
 
 The steps are:
 
-1. Change each source and each guard into items with address blocks, names, and ports. A Service becomes the cluster IPs with the service port, the endpoints with the target port, and the [addresses of the nodes](#addresses-of-the-nodes) with the node port. External addresses and the names of a load balancer are also included.
+1. Change each source and each guard into items with address blocks, names, and ports. A Service becomes the cluster IPs with the service port, the [endpoints](#addresses-of-the-endpoints) with the target port, and the [addresses of the nodes](#addresses-of-the-nodes) with the node port. External addresses and the names of a load balancer are also included.
 2. Add the default external label as a source for all addresses except the internal blocks.
 3. [Fold](datapath.md#folded-prefixes) the prefixes of each port, and fold the wildcards of the names in the same way.
 4. Make one rule for each different set of items, with the join, the meets, and the flags.
@@ -104,9 +104,25 @@ Each agent thus reads this table every 5 seconds and reports the addresses. Most
 * Link-local IPv6 addresses. Each device has a different one, and only its own link can use it. The compiler uses `fe80::/10` in their place.
 * The addresses of the device `kube-ipvs0`. `kube-proxy` puts the address of each Service there, and gives them no node port.
 
-A compromised node can report false addresses. The controller uses a reported address only for node ports. A rule for a Service always has a port, and a lookup [combines it with the rule for all ports](datapath.md#lookup). The report can thus add a source or a guard to an address, but cannot remove one. The default external label also stays, because it is in the rule for all ports.
+A compromised node can report false addresses. The controller uses a reported address only for node ports, host ports, and endpoints in the network of the node. A rule for a Service always has a port, and a lookup [combines it with the rule for all ports](datapath.md#lookup). The report can thus add a source or a guard to an address, but cannot remove one. The default external label also stays, because it is in the rule for all ports.
 
 Alternative: a rule for all internal blocks with the port. It needs no report, but it also applies to each server that has the same port number, for example a node port of a different cluster.
+
+### Addresses of the endpoints
+
+An `EndpointSlice` object has the addresses of one IP family. If a Service has only IPv4, no slice has the IPv6 addresses of its pods, but a client can connect to them.
+
+The compiler thus finds the pod or the node that has the address of an endpoint, and adds its other addresses. It does not use the field `targetRef`, because a slice from a user or from the API server can omit it.
+
+| Address of the endpoint | Added addresses |
+| :--- | :--- |
+| A pod | All addresses in `status.podIPs`, with the target port. For each `hostPort` that goes to the target port, the addresses of its node. A `hostIP` limits them to this address. |
+| A node, for a pod in its network | All [addresses of the node](#addresses-of-the-nodes), with the target port |
+| Neither of them | None |
+
+Each pod and each node also has `fe80::/10`. With some CNIs, the pods of a node share one link.
+
+The addresses come from the kubelet and not from the owner of the pod. A `hostPort` adds rules only at the addresses of the node on which the pod runs, and only in policies that refer to a Service with this pod. It cannot remove a guard, a source, or the default external label.
 
 ### Limits for a namespace
 

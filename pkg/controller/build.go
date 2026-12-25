@@ -352,12 +352,31 @@ func (b *stateBuilder) resolve(o objects) map[types.NamespacedName]policy.Servic
 			referenced[name] = struct{}{}
 		}
 	}
-	nodes := nodeAddresses(o)
+	if len(referenced) == 0 {
+		return nil
+	}
+	local := nodeAddresses(o)
+	nodes := slices.Concat(slices.Collect(maps.Values(local))...)
+	slices.SortFunc(nodes, netip.Prefix.Compare)
+	nodes = slices.Compact(nodes)
+	hosts := map[netip.Addr][]policy.Host{}
+	for name := range referenced {
+		for _, slice := range o.slices[name] {
+			for i := range slice.Endpoints {
+				for _, a := range slice.Endpoints[i].Addresses {
+					if addr, err := netip.ParseAddr(a); err == nil {
+						hosts[addr.Unmap()] = nil
+					}
+				}
+			}
+		}
+	}
+	addHosts(hosts, o, local)
 	out := make(map[types.NamespacedName]policy.Service, len(referenced))
 	for _, s := range o.services {
 		name := client.ObjectKeyFromObject(s)
 		if _, ok := referenced[name]; ok {
-			out[name] = policy.ResolveService(s, o.slices[name], nodes)
+			out[name] = policy.ResolveService(s, o.slices[name], nodes, hosts)
 		}
 	}
 	return out
@@ -367,18 +386,21 @@ func (b *stateBuilder) resolve(o objects) map[types.NamespacedName]policy.Servic
 // its node, so the rules have the block and not the addresses.
 var linkLocal = netip.MustParsePrefix("fe80::/10")
 
-// nodeAddresses returns the addresses at which the nodes accept a node port. A compromised
+func hostPrefix(addr netip.Addr) netip.Prefix { return netip.PrefixFrom(addr, addr.BitLen()) }
+
+// nodeAddresses returns the addresses at which each node accepts a node port. A compromised
 // node can report false ones, but the address of a Service can only add rules.
-func nodeAddresses(o objects) []netip.Prefix {
-	nodes := []netip.Prefix{linkLocal}
-	add := func(value string) {
+func nodeAddresses(o objects) map[string][]netip.Prefix {
+	out := make(map[string][]netip.Prefix, len(o.nodes))
+	add := func(node, value string) {
 		if addr, err := netip.ParseAddr(value); err == nil {
-			nodes = append(nodes, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
+			out[node] = append(out[node], hostPrefix(addr.Unmap()))
 		}
 	}
-	for _, n := range o.nodes {
+	for name, n := range o.nodes {
+		out[name] = []netip.Prefix{linkLocal}
 		for _, a := range n.Status.Addresses {
-			add(a.Address)
+			add(name, a.Address)
 		}
 	}
 	for _, n := range o.flowNodes {
@@ -386,11 +408,62 @@ func nodeAddresses(o objects) []netip.Prefix {
 			continue
 		}
 		for _, a := range n.Status.Addresses {
-			add(a)
+			add(n.Name, a)
 		}
 	}
-	slices.SortFunc(nodes, netip.Prefix.Compare)
-	return slices.Compact(nodes)
+	return out
+}
+
+// addHosts adds the pods and the nodes to the endpoint addresses in hosts. A pod in the
+// network of a node has the addresses of that node. local has the addresses of each node.
+func addHosts(hosts map[netip.Addr][]policy.Host, o objects, local map[string][]netip.Prefix) {
+	for name, n := range o.nodes {
+		for _, a := range n.Status.Addresses {
+			addr, _ := netip.ParseAddr(a.Address) // the zero value is not an endpoint
+			if h, ok := hosts[addr.Unmap()]; ok {
+				hosts[addr.Unmap()] = append(h, policy.Host{Addresses: local[name]})
+			}
+		}
+	}
+	for _, p := range o.pods {
+		if terminated(p) || p.Spec.HostNetwork {
+			continue
+		}
+		addrs := podAddrs(p)
+		if !slices.ContainsFunc(addrs, func(addr netip.Addr) bool { _, ok := hosts[addr]; return ok }) {
+			continue
+		}
+		h := policy.Host{Addresses: []netip.Prefix{linkLocal}, HostPorts: hostPorts(p, local[p.Spec.NodeName])}
+		for _, addr := range addrs {
+			h.Addresses = append(h.Addresses, hostPrefix(addr))
+		}
+		for _, addr := range addrs {
+			hosts[addr] = append(hosts[addr], h)
+		}
+	}
+}
+
+func hostPorts(p *corev1.Pod, node []netip.Prefix) []policy.HostPort {
+	var out []policy.HostPort
+	for _, containers := range [][]corev1.Container{p.Spec.InitContainers, p.Spec.Containers} {
+		for i := range containers {
+			for _, port := range containers[i].Ports {
+				if port.HostPort == 0 {
+					continue
+				}
+				addrs := node
+				if ip, err := netip.ParseAddr(port.HostIP); err == nil && !ip.IsUnspecified() {
+					i := slices.IndexFunc(node, func(a netip.Prefix) bool { return a.Contains(ip.Unmap()) })
+					if i < 0 {
+						continue
+					}
+					addrs = node[i : i+1]
+				}
+				out = append(out, policy.HostPort{Port: port, Addresses: addrs})
+			}
+		}
+	}
+	return out
 }
 
 // pass has the data of one build.

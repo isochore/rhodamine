@@ -5,9 +5,12 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +225,64 @@ func TestService(t *testing.T) {
 			server.expectLabel(t, customerSecrecy, 255, customerPII)
 			plain.expect(t, "200 ", "http", "GET", "http://server/")
 			plain.expectLabel(t, customerSecrecy, 255, customerPII)
+		})
+	}
+}
+
+// A client can use a Service at addresses that are not in its object or in its slices.
+func TestServiceAddresses(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t, "e2e-addresses", "privileged") // the level baseline rejects a hostPort
+	policy(t, ns, "client", `
+workloadSelector: {matchLabels: {app: client}}
+sinkGuards:
+  - name: server
+    target: {kubernetesService: {name: server}}
+    bounds: {maxSecrecyTier: 0, minIntegrityTier: 0}
+`)
+	secret(t, ns, "customer", customerData)
+	const hostPort = 18080
+	server := serve(t, ns, "server", onNode(nodes[0]), func(p *corev1.Pod) {
+		p.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 8080, HostPort: hostPort}}
+	})
+	var service corev1.Service
+	if err := kube.Get(t.Context(), server.key(), &service); err != nil {
+		t.Fatal(err)
+	}
+	service.Spec.Type = corev1.ServiceTypeNodePort
+	var p corev1.Pod
+	if err := errors.Join(kube.Update(t.Context(), &service), kube.Get(t.Context(), server.key(), &p)); err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	add := func(address string, port int32) {
+		targets = append(targets, net.JoinHostPort(address, strconv.Itoa(int(port))))
+	}
+	for _, ip := range p.Status.PodIPs { // the Service has only one IP family
+		add(ip.IP, 8080)
+	}
+	for _, name := range nodes {
+		var node v1alpha1.FlowNode
+		if err := kube.Get(t.Context(), client.ObjectKey{Name: name}, &node); err != nil {
+			t.Fatal(err)
+		}
+		if len(node.Status.Addresses) == 0 {
+			t.Errorf("the node %s reports no address", name)
+		}
+		for _, address := range node.Status.Addresses {
+			add(address, service.Spec.Ports[0].NodePort)
+			if name == nodes[0] {
+				add(address, hostPort)
+			}
+		}
+	}
+	client := mustPod(t, ns, "client", onNode(nodes[1]), withSecret("customer"))
+	for _, target := range targets {
+		eventually(t, 10*time.Second, "waiting for the guard at "+target, func() error {
+			if got := client.result(t, "tcp", target); !strings.Contains(got, denied) {
+				return errors.New(got)
+			}
+			return nil
 		})
 	}
 }

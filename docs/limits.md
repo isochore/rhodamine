@@ -137,7 +137,7 @@ The controller has these limits for each namespace. Without them, a user who can
 An entry is an address block, an excluded block, an address of a Service, or a DNS name, for one port and one protocol. It counts for each source and each guard that has it:
 
 * If a source or a guard has `ports`, each block and each name uses two entries for each port: TCP and UDP. If it has a block, Laminar adds one entry for each port and protocol.
-* A Service uses one entry for each address and port at which a client can connect to it. These are the [addresses that a Service selects](concepts/policies.md#services), so a node port uses one entry for each address of a node, and one for `fe80::/10`. If a cluster has a CNI bridge, each node has at least two addresses.
+* A Service uses one entry for each address and port at which a client can connect to it. These are the [addresses that a Service selects](concepts/policies.md#services), so a node port uses one entry for each address of a node, and one for `fe80::/10`. If a cluster has a CNI bridge, each node has at least two addresses. A target port uses one entry for each address of an endpoint, and one for `fe80::/10`. In a cluster with two IP families, a pod has two addresses, also if the Service has only one. A Service whose `EndpointSlice` objects have the same pods many times is also above the limit.
 * Each URL in `mcpServers` uses two entries, or two for each port in `ports`. If it has the name of a Service, it also uses the entries of the Service.
 * Each policy uses two entries, and one for each block in `internalCIDRs`.
 
@@ -197,11 +197,11 @@ In these conditions, `kube-proxy` replaces the address of the sender with the ad
 | A pod sends UDP to an external address or to the load balancer address of a Service. | The kernel stops the packet if the pod has a label. The label of the endpoint is lost in the reply, because the endpoint sends the reply to the address of a node. | Use the cluster address. |
 | `kube-proxy` operates with `masqueradeAll`. | The label of a UDP packet to the cluster address is lost in both directions. TCP through the wire proxy keeps its label. | Do not use this setting. If you must use it, use only TCP between governed pods. |
 
-These limits apply to the addresses of a node at which a guard or a source with `kubernetesService` includes the node ports:
+These limits apply to the addresses of a node at which a guard or a source with `kubernetesService` includes the node ports, the host ports, and the endpoints in the network of the node. The setting `nodePortAddresses` applies only to node ports.
 
 | Limit | Effect | What to do |
 | :--- | :--- | :--- |
-| A node has no agent, or has more than 256 addresses. | The guards and the sources do not apply to the node ports at the addresses that the controller does not know. If there are too many addresses, the log of the agent has a warning. | Run the agent on all nodes, or permit node ports only at the addresses of the nodes with the setting `nodePortAddresses` of `kube-proxy`. |
+| A node has no agent, or has more than 256 addresses. | The guards and the sources do not apply to the ports at the addresses that the controller does not know. If there are too many addresses, the log of the agent has a warning. | Run the agent on all nodes, or permit node ports only at the addresses of the nodes with the setting `nodePortAddresses` of `kube-proxy`. |
 | A node has a local route for a block of addresses. | The agent reports only routes for one address. | Use `nodePortAddresses`. |
 | A node gets a new address. | The agent finds it after at most 5 seconds. The rules do not include it until then. | Use `nodePortAddresses`. |
 

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"cmp"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -27,6 +28,8 @@ type Service struct {
 	// Names are DNS names outside the cluster: an external name, or the host names of
 	// a load balancer.
 	Names []string
+	// TooLarge is true if the Service has no addresses here, because it has too many.
+	TooLarge bool
 }
 
 // ServicePort is a port of a Service, and its number at the addresses of a group.
@@ -37,17 +40,36 @@ type ServicePort struct {
 	Group    int
 }
 
+// Host is a pod, or a node for the pods in its network.
+type Host struct {
+	// Addresses are all its addresses. An EndpointSlice has only the address of one IP
+	// family, but a client can connect to each address.
+	Addresses []netip.Prefix
+	HostPorts []HostPort
+}
+
+// HostPort is a port of a node from which a pod gets the connections.
+type HostPort struct {
+	Port      corev1.ContainerPort
+	Addresses []netip.Prefix // of the node
+}
+
 // Equal reports whether a policy set for s is also correct for other.
 func (s Service) Equal(other Service) bool {
-	return slices.Equal(s.Names, other.Names) && slices.Equal(s.Ports, other.Ports) &&
+	return s.TooLarge == other.TooLarge && slices.Equal(s.Names, other.Names) && slices.Equal(s.Ports, other.Ports) &&
 		slices.EqualFunc(s.Groups, other.Groups, slices.Equal[[]netip.Prefix])
 }
 
+// maxSteps limits the work for the pods of a Service, because a user can repeat a pod in
+// many slices. Without such pods, a Service needs about 5 steps for each entry.
+const maxSteps = 8 * MaxEntries
+
 // ResolveService returns the addresses of a Service: the service port on its
 // cluster, external, and load balancer addresses, the node port on each node, and
-// the target port on each endpoint. It includes endpoints that are not ready,
-// because clients can still reach them.
-func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice, nodes []netip.Prefix) Service {
+// the target port on each endpoint, with the host ports that go to it. It includes
+// endpoints that are not ready, because clients can still reach them. hosts has the pods
+// and the nodes by address.
+func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice, nodes []netip.Prefix, hosts map[netip.Addr][]Host) Service {
 	var out Service
 	if svc.Spec.Type == corev1.ServiceTypeExternalName {
 		if name := normalizeName(svc.Spec.ExternalName); name != "" {
@@ -61,15 +83,27 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 		}
 	}
 	slices.Sort(out.Names)
-	add := func(addrs []netip.Prefix, ports []ServicePort) {
+	type group struct {
+		ports []ServicePort
+		addrs []netip.Prefix
+	}
+	var groups []*group
+	merged := map[any]*group{}
+	// Two slices can have the same pods, because each IP family has its own slices.
+	add := func(addrs []netip.Prefix, ports ...ServicePort) {
 		if len(addrs) == 0 || len(ports) == 0 {
 			return
 		}
-		for _, p := range ports {
-			p.Group = len(out.Groups)
-			out.Ports = append(out.Ports, p)
+		var key any = ports[0]
+		if len(ports) > 1 {
+			key = fmt.Sprint(ports)
 		}
-		out.Groups = append(out.Groups, addrs)
+		g := merged[key]
+		if g == nil {
+			g = &group{ports: ports}
+			merged[key], groups = g, append(groups, g)
+		}
+		g.addrs = append(g.addrs, addrs...)
 	}
 	var service, node []ServicePort
 	named := map[string]ServicePort{} // the API server permits each name one time
@@ -81,22 +115,57 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 			node = append(node, p)
 		}
 	}
-	add(hostPrefixes(append(ClusterIPs(svc), ExternalIPs(svc)...)), service)
-	add(nodes, node)
+	add(hostPrefixes(append(ClusterIPs(svc), ExternalIPs(svc)...)), service...)
+	steps := 0
 	for _, slice := range endpoints {
-		var addrs []netip.Prefix
-		for _, endpoint := range slice.Endpoints {
-			addrs = append(addrs, hostPrefixes(parseAddrs(endpoint.Addresses))...)
-		}
 		var targets []ServicePort
+		byNumber := map[space][]ServicePort{}
 		for _, target := range slice.Ports {
 			p, ok := named[value(target.Name)]
 			if ok && target.Port != nil && protocolNumber(value(target.Protocol)) == p.Protocol {
 				p.Number = uint16(*target.Port)
 				targets = append(targets, p)
+				byNumber[space{p.Number, p.Protocol}] = append(byNumber[space{p.Number, p.Protocol}], p)
 			}
 		}
-		add(addrs, targets)
+		var addrs []netip.Prefix
+		for _, endpoint := range slice.Endpoints {
+			for _, addr := range parseAddrs(endpoint.Addresses) {
+				addrs = append(addrs, hostPrefix(addr))
+				for _, host := range hosts[addr] {
+					addrs = append(addrs, host.Addresses...)
+					steps += len(host.Addresses)
+					for _, h := range host.HostPorts {
+						ports := byNumber[space{uint16(h.Port.ContainerPort), protocolNumber(h.Port.Protocol)}]
+						if steps += 1 + len(ports)*(1+len(h.Addresses)); steps > maxSteps {
+							break
+						}
+						for _, p := range ports {
+							p.Number = uint16(h.Port.HostPort)
+							add(h.Addresses, p)
+						}
+					}
+					if steps > maxSteps {
+						return Service{TooLarge: true}
+					}
+				}
+			}
+		}
+		add(addrs, targets...)
+	}
+	for _, g := range groups {
+		slices.SortFunc(g.addrs, netip.Prefix.Compare)
+		g.addrs = slices.Compact(g.addrs)
+	}
+	if len(nodes) > 0 && len(node) > 0 {
+		groups = append(groups, &group{node, nodes}) // all Services share the list
+	}
+	for _, g := range groups {
+		for _, p := range g.ports {
+			p.Group = len(out.Groups)
+			out.Ports = append(out.Ports, p)
+		}
+		out.Groups = append(out.Groups, g.addrs)
 	}
 	slices.SortStableFunc(out.Ports, func(a, b ServicePort) int { return cmp.Compare(a.Service, b.Service) })
 	return out

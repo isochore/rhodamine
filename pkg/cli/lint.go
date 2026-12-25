@@ -229,7 +229,7 @@ func resolveServices(ctx context.Context, kube client.Client, in *policy.Input) 
 			for i := range slices.Items {
 				endpoints[i] = &slices.Items[i]
 			}
-			in.Services[ref] = policy.ResolveService(&svc, endpoints, nil)
+			in.Services[ref] = policy.ResolveService(&svc, endpoints, nil, nil)
 		}
 	}
 	return nil

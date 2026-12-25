@@ -93,11 +93,14 @@ A Service selects these addresses:
 
 * the service ports on its cluster addresses, external addresses, and load balancer addresses
 * the node ports on the addresses of all nodes, also on those that are not in the status of the `Node` object, for example the address of the CNI bridge
-* the target ports on the addresses of its endpoints
-* the node ports on `fe80::/10`, because each network device of a node has a link-local address
+* the target ports on the addresses of its endpoints, also on those that are not in the `EndpointSlice` object, for example the addresses of the other IP family
+* the host ports of its endpoints (`hostPort`) on the addresses of their nodes, if they go to a target port
+* the node ports, the target ports, and the host ports on `fe80::/10`, because each network device of a node or a pod has a link-local address
 * the DNS names of an `ExternalName` Service and of a load balancer that has a host name
 
 A Service selects only its declared ports. An application can listen on a different port of the same pod, and the Service does not select that port.
+
+An endpoint is each pod in an `EndpointSlice` object of the Service, also if the pod is not ready. A pod that ended is not an endpoint.
 
 The controller updates the addresses when the Service, its endpoints, or the nodes change. See [Node ports](../limits.md#node-ports-and-replaced-source-addresses) for the addresses of a node that it does not know.
 

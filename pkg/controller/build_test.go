@@ -296,6 +296,67 @@ func TestNodePortAddresses(t *testing.T) {
 	}
 }
 
+// A client can use each address of the pod or the node that has an endpoint, and an
+// EndpointSlice has only one of them. A pod that is not an endpoint adds no rule.
+func TestEndpointAddresses(t *testing.T) {
+	m := newMemoryCache(t)
+	pod := func(name string, hostPort int32, change func(*corev1.Pod), ips ...string) *corev1.Pod {
+		return testPod(name, "1", func(p *corev1.Pod) {
+			p.Labels, p.Status.PodIPs = nil, nil
+			for _, ip := range ips {
+				p.Status.PodIPs = append(p.Status.PodIPs, corev1.PodIP{IP: ip})
+			}
+			p.Spec.Containers = []corev1.Container{{Ports: []corev1.ContainerPort{{ContainerPort: 8080, HostPort: hostPort}}}}
+			change(p)
+		})
+	}
+	endpoint := func(address string, ready bool) discoveryv1.Endpoint {
+		return discoveryv1.Endpoint{Addresses: []string{address}, Conditions: discoveryv1.EndpointConditions{Ready: &ready}}
+	}
+	m.put(t, testPod("a", "1", nil), egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.SinkGuards = nil
+		p.Spec.Sources = []v1alpha1.Source{{Name: "records", Match: v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "s"}}}}
+	}),
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Address: "10.2.0.1"}}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "other"}, Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Address: "10.2.0.2"}}}},
+		&v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Status: v1alpha1.FlowNodeStatus{Addresses: []string{"10.244.0.1"}}},
+		pod("ready", 18080, func(p *corev1.Pod) {
+			p.Spec.NodeName = "other"
+			p.Spec.Containers[0].Ports = append(p.Spec.Containers[0].Ports,
+				corev1.ContainerPort{ContainerPort: 8080, HostPort: 18081, HostIP: "10.2.0.2"},
+				corev1.ContainerPort{ContainerPort: 8080, HostPort: 18082, HostIP: "203.0.113.1"}, // not an address of the node
+				corev1.ContainerPort{ContainerPort: 9090, HostPort: 19090})
+		}, "10.244.1.9", "fd00::9"),
+		pod("not-ready", 18083, func(*corev1.Pod) {}, "10.244.0.8", "fd00::8"),
+		pod("ended", 18084, func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded }, "10.244.0.8", "fd00::7"),
+		pod("network", 8080, func(p *corev1.Pod) { p.Spec.HostNetwork = true }, "10.2.0.1"),
+		pod("no-endpoint", 18085, func(p *corev1.Pod) { p.Namespace = "tenant" }, "10.244.0.6", "fd00::6"),
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s"}, Spec: corev1.ServiceSpec{ClusterIP: "None", Ports: []corev1.ServicePort{{Port: 80}}}},
+		&discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s", Labels: map[string]string{discoveryv1.LabelServiceName: "s"}},
+			Ports:      []discoveryv1.EndpointPort{{Port: new(int32(8080))}},
+			Endpoints:  []discoveryv1.Endpoint{endpoint("10.244.1.9", true), endpoint("10.244.0.8", false), endpoint("10.2.0.1", true), endpoint("192.0.2.1", true)},
+		})
+	st := build(t, newBuilder(m))
+	got := map[uint32][]string{}
+	for _, port := range []uint32{8080, 18080, 18081, 18082, 18083, 18084, 18085, 19090} {
+		got[port] = slices.Sorted(maps.Keys(sourcesAt(st, port)))
+	}
+	want := map[uint32][]string{
+		8080:  {"10.2.0.1/32", "10.244.0.1/32", "10.244.0.8/32", "10.244.1.9/32", "192.0.2.1/32", "fd00::8/128", "fd00::9/128", "fe80::/10"},
+		18080: {"10.2.0.2/32", "fe80::/10"},
+		18081: {"10.2.0.2/32"},
+		18082: nil,
+		18083: {"10.2.0.1/32", "10.244.0.1/32", "fe80::/10"},
+		18084: nil,
+		18085: nil,
+		19090: nil,
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("addresses at each port (-want +got):\n%s", diff)
+	}
+}
+
 // sourcesAt returns the sources of each prefix that a policy set has for a port.
 func sourcesAt(st *state, port uint32) map[string][]string {
 	out := map[string][]string{}

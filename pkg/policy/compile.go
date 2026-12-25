@@ -195,6 +195,9 @@ func SizeOf(in Input) Size {
 				for _, port := range ref.selected(service) {
 					n += len(service.Groups[port.Group])
 				}
+				if service.TooLarge {
+					n = MaxEntries + 1
+				}
 				out = out.Add(Size{n, ref.NamespacedName, n})
 			}
 			out.Entries += len(d.MCPServers) * 2 * max(1, len(d.Ports))
