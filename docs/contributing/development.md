@@ -26,6 +26,7 @@ This document describes where the code is, how to change each part, and how to e
 | `Makefile`, `hack` | Targets for each check, and their scripts: the virtual machine for macOS, and the local cluster |
 | `Dockerfile`, `docker-bake.hcl` | Images of the components |
 | `.github/workflows` | Checks of a pull request, and the [release](release.md) |
+| `website` | [Website](#website) with the content of `docs` |
 | `test` | Test vectors, kernel matrix, Envoy test, cluster tests in `test/e2e`, and GKE environment. See [Testing](testing.md). |
 
 ## Virtual machine
@@ -224,3 +225,16 @@ sudo cat /sys/kernel/tracing/trace_pipe
 ```
 
 All components write their log to the standard error output. The agent, the controller, and the wire proxy have the flag `--log-level`. The wire proxy also accepts a filter for each module, for example `info,wire::kafka=debug`.
+
+## Website
+
+The directory `website` makes <https://isochore.github.io/rhodamine/> from `docs` with [Starlight](https://starlight.astro.build). The documents stay normal Markdown files that GitHub can show. The sidebar comes from the tables in [docs/README.md](../README.md), so add each new document there.
+
+You need Node.js 24 or later. Look at your change in a browser, and then run the checks:
+
+```sh
+make website-dev
+make website
+```
+
+`make website` fails if a link or an anchor has no target, or if a page loads a file from a different host. The workflow `Website` runs it for each pull request that changes `docs`, and publishes the result of `main`.

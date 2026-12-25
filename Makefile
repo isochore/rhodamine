@@ -95,7 +95,22 @@ e2e: ## Run the end-to-end tests in the kind cluster
 	KUBECONFIG=$(CURDIR)/_output/kubeconfig REGISTRY=$(REGISTRY) VERSION=$(VERSION) HELM_ARGS='$(HELM_ARGS)' \
 	go test -v -count=1 -tags e2e -timeout 30m ./test/e2e
 
+website/node_modules: website/package.json website/package-lock.json
+	npm --prefix website ci --ignore-scripts
+	touch $@
+
+website website-dev: export ASTRO_TELEMETRY_DISABLED := 1
+
+.PHONY: website
+website: website/node_modules ## Build the website from docs, and fail for a broken link
+	npm --prefix website test
+	npm --prefix website run build
+
+.PHONY: website-dev
+website-dev: website/node_modules ## Serve the website, and update it after each change in docs
+	npm --prefix website run dev
+
 .PHONY: clean
 clean: ## Delete the build output
-	rm -rf bin _output sdk/python/.venv
+	rm -rf bin _output sdk/python/.venv website/.astro website/dist website/node_modules website/src/content
 	cargo clean

@@ -17,7 +17,7 @@ Rhodamine has one maintainer, so an answer can take time. [GOVERNANCE.md](GOVERN
 
 ## Set up your machine
 
-You need `make`, Go 1.26, a stable Rust toolchain, [golangci-lint](https://golangci-lint.run) 2, and [Helm](https://helm.sh). The Python SDK needs [uv](https://docs.astral.sh/uv/).
+You need `make`, Go 1.26, a stable Rust toolchain, [golangci-lint](https://golangci-lint.run) 2, and [Helm](https://helm.sh). The Python SDK needs [uv](https://docs.astral.sh/uv/), and the website needs [Node.js](https://nodejs.org) 24 or later.
 
 The eBPF programs, the agent, and the wire proxy need Linux. On macOS, install [Lima](https://lima-vm.io) 2 and put `hack/linux.sh` before a command. The script makes the virtual machine `rhodamine-dev` when you first use it, and runs the command there. On Linux, it runs the command directly. The targets of `make` use the script when they need it.
 
@@ -37,6 +37,7 @@ make test           # Go and Rust, without root
 make test-python    # the Python SDK
 make test-root      # the agent, the eBPF programs, and the wire proxy, with sudo
 make test-envoy     # the enforcer and the Envoy filter in a real Envoy
+make website        # the documentation and its links
 ```
 
 On macOS, `make lint` and `make test` skip most of the wire proxy without a message. For a change in `crates/wire`, also run Cargo on Linux:

@@ -106,6 +106,8 @@ You don't need a service mesh, a kernel module, or a kernel boot parameter. [Ins
 
 ## Documentation
 
+The [website](https://isochore.github.io/rhodamine/) has all documents with a search.
+
 * [Getting started](docs/getting-started.md): stop a data leak in a local cluster
 * [Information flow control](docs/concepts/information-flow-control.md): the model, its history, and an attack step by step
 * [Threat model](docs/internals/threat-model.md): what Rhodamine trusts, what it stops, and what remains

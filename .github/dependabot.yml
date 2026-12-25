@@ -18,6 +18,12 @@ updates:
     cooldown: {default-days: 7}
     groups:
       rust: {patterns: ["*"]}
+  - package-ecosystem: npm
+    directory: /website
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      npm: {patterns: ["*"]}
   - package-ecosystem: docker
     directory: /
     schedule: {interval: weekly}

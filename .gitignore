@@ -1,6 +1,10 @@
 /bin/
 /target/
 /_output/
+/website/.astro/
+/website/dist/
+/website/src/content/
+node_modules/
 *.test
 *.out
 __pycache__/
