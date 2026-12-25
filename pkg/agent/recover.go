@@ -122,6 +122,7 @@ func (a *Agent) recoverConfig(saved []*pb.Resource, entries map[uint64]datapath.
 		if set == nil || set.KernelId == 0 {
 			continue
 		}
+		a.limitScope(set)
 		// The kernel maps are empty after a change of their layout.
 		if !slices.Contains(inKernel, set.KernelId) {
 			if err := a.datapath.WritePolicy(set.KernelId, set); err != nil {

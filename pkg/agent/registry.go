@@ -417,7 +417,7 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	var steer steering
 	if set != nil {
 		entry.Policy, entry.NodeNetns = set.id, p.sandbox.nodeNetns
-		entry.Flags = a.podFlags(set.resource.GetPolicySet())
+		entry.Flags = podFlags(set.resource.GetPolicySet())
 		if !p.sandbox.hostNetwork {
 			steer = steering{netns: p.sandbox.netns, allClients: entry.Flags&datapath.LeaseScope != 0}
 		}
@@ -687,6 +687,7 @@ func (a *Agent) writePolicy(want *pb.Pod) error {
 	}
 	set := proto.CloneOf(source)
 	set.KernelId = r.nextPolicy + 1
+	a.limitScope(set)
 	if err := a.datapath.WritePolicy(set.KernelId, set); err != nil {
 		return fmt.Errorf("writing policy set %s: %w", name, err)
 	}
@@ -754,17 +755,25 @@ func (a *Agent) describe(p *pod, want *pb.Pod, digests []string) {
 	p.resource, r.dirty = &pb.Resource{Name: p.name(), Kind: &pb.Resource_Pod{Pod: v}}, true
 }
 
-func (a *Agent) podFlags(set *pb.PolicySet) uint32 {
+// limitScope replaces TaskScope with SandboxScope if the kernel does not support it. The wire
+// proxy must know this, because the kernel then gives it no label of a process.
+func (a *Agent) limitScope(set *pb.PolicySet) {
+	if set.Granularity == pb.Granularity_GRANULARITY_TASK && (!a.caps.TaskScope || a.caps.SkipsHooks) {
+		set.Granularity = pb.Granularity_GRANULARITY_SANDBOX
+	}
+}
+
+func podFlags(set *pb.PolicySet) uint32 {
 	var flags uint32
 	if slices.ContainsFunc(set.GetRules(), func(r *pb.Rule) bool {
 		return r.GetOpaqueEnforce().GetClosed() || r.GetOpaqueAudit().GetClosed()
 	}) {
 		flags = datapath.Closed
 	}
-	switch g := set.GetGranularity(); {
-	case g == pb.Granularity_GRANULARITY_LEASE:
+	switch set.GetGranularity() {
+	case pb.Granularity_GRANULARITY_LEASE:
 		flags |= datapath.LeaseScope
-	case g == pb.Granularity_GRANULARITY_TASK && a.caps.TaskScope && !a.caps.SkipsHooks:
+	case pb.Granularity_GRANULARITY_TASK:
 		flags |= datapath.TaskScope
 	}
 	return flags
