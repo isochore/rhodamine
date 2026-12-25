@@ -76,20 +76,6 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) with 
 fix(enforcer): deny a request with an unknown body
 ```
 
-### Sign your work
-
-Laminar uses the [Developer Certificate of Origin](https://developercertificate.org/) (DCO). With the line `Signed-off-by`, you state that you wrote the change or have the right to submit it under the [Apache 2.0 license](LICENSE). Each commit needs this line, with your name and an e-mail address that reaches you. Git adds it:
-
-```sh
-git commit --signoff
-```
-
-If you forgot it, add it to all commits of your branch:
-
-```sh
-git rebase --signoff main
-```
-
 ## Open a pull request
 
 Open it as a draft while you still work on it. Write what was wrong or missing, and why this change is the correct one. Tell which checks you ran and which ones you couldn't run.
