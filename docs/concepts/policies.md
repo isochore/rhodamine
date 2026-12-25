@@ -231,6 +231,7 @@ The condition matches if the body has one of the members at any depth. Each memb
 An escape such as `\u006d` is the same as its character. The condition also matches each body that is not empty and that the proxy cannot read safely:
 
 * The body is not one correct JSON document in UTF-8, or it has more than 128 levels of arrays and objects.
+* The name of a member has a NUL character (`\u0000`), or a value that `values` compares has one. A server in C can read only the text before it.
 * `Content-Type` is absent or is not `application/json`, or one of the cases for `mcpTools` occurs. A multipart upload is thus such a body.
 
 A request without a body does not match. The condition does not examine these items:

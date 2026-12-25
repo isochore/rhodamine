@@ -147,9 +147,10 @@ func isUTF8(headers map[string]string) bool {
 const maxJSONDepth = 128
 
 // hasJSONField reports whether the condition jsonFields of a guard matches a request
-// with this body. It matches a document that has one of the members at any depth, and
-// a body that is not one valid JSON document. A server can find different members in a
-// form with the same bytes, so the content type must be JSON.
+// with this body. It matches a document that has one of the members at any depth, a body
+// that is not one valid JSON document, and a NUL in a name or in a value with a pattern.
+// A server can find different members in a form with the same bytes, so the content type
+// must be JSON.
 func hasJSONField(headers map[string]string, body []byte, fields []*pb.JsonField) bool {
 	if len(body) == 0 {
 		return false
@@ -191,6 +192,9 @@ func findJSONField(d *jsontext.Decoder, fields, current []*pb.JsonField, depth i
 				return false, err
 			}
 			name := foldName(token.String())
+			if hasNUL(name) {
+				return true, nil
+			}
 			current = nil
 			for _, f := range fields {
 				if foldName(f.Name) != name {
@@ -213,6 +217,9 @@ func findJSONField(d *jsontext.Decoder, fields, current []*pb.JsonField, depth i
 // matchesValue compares a value with the patterns of a field. Parsers of URLs remove
 // white space and control characters, so the comparison ignores them.
 func matchesValue(f *pb.JsonField, value string) bool {
+	if hasNUL(value) {
+		return true
+	}
 	text := []rune(strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\ufeff' {
 			return -1

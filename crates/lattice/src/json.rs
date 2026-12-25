@@ -5,7 +5,8 @@ use crate::sink::{fold, fold_case, fold_letter, is_json};
 const MAX_DEPTH: usize = 128;
 
 /// The condition `jsonFields` of a guard. It matches a document that has one of the
-/// members at any depth, and a body that is not one valid JSON document.
+/// members at any depth, a body that is not one valid JSON document, and a NUL in a name
+/// or in a value with a pattern.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JsonFields(Vec<Field>);
 
@@ -402,7 +403,9 @@ impl Scan {
 
     /// Compares one character of a text.
     fn character(&mut self, fields: &JsonFields, c: char) -> Option<State> {
-        if self.high.is_some() {
+        // A server with strings of C reads only the part of a text before a NUL.
+        let is_short = c == '\0' && (self.is_name || !self.states.is_empty());
+        if self.high.is_some() || is_short {
             return None;
         }
         if self.compares && self.is_name {

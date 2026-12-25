@@ -129,14 +129,15 @@ condition(jsonFields) matches  <=>
         headers permit an encoding other than UTF-8
         Content-Type is not application/json
         the body is not one correct JSON text in UTF-8, with 128 levels at most
+        the name of a member has a NUL
         a member of an object has a name of jsonFields, and one of its values:
             jsonFields has no values for the name
-            or value is a number
+            or value is a number, or a text with a NUL
             or value is a text, true, false, or null, and matches a pattern
             or value is an array, and one of its elements matches in the same way
 ```
 
-Two servers can select different members if a name exists two times, so each member counts. The comparison decodes the escapes first, and then ignores the same differences in a name as for JSON-RPC. In a value, it ignores the case, white space, and control characters, because a server can remove them. `1`, `1.0`, and `10e-1` are the same number, so a number matches each pattern.
+Two servers can select different members if a name exists two times, so each member counts. The comparison decodes the escapes first, and then ignores the same differences in a name as for JSON-RPC. In a value, it ignores the case, white space, and control characters, because a server can remove them. A server in C reads only the part of a text before a NUL, so a NUL always matches. `1`, `1.0`, and `10e-1` are the same number, so a number matches each pattern.
 
 The comparison holds the start of one name, one bit for each position in each pattern, and one item for each open array or object. Its memory thus does not depend on the size of the body, and the proxy can examine a body in parts. It has one result for each division of a body into parts, and the tests compare it with a different parser.
 
