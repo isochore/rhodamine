@@ -49,9 +49,10 @@ check(request, route):
     for each group in [guards without mcpTools and jsonFields, guards with one of them]:
         for each guard of route in the group:
             if the conditions of the guard do not match methods, tools, and body: continue
-            if label satisfies the bounds: continue
+            if label satisfies the bounds, and the guard has no credential: continue
             if the guard is in audit mode: count it; continue
-            if its action is RedirectToDeclassifier, and the binding exists:
+            if its action is RedirectToDeclassifier, and the binding exists,
+                    and the guard has no credential:
                 if result is 200: result = 428 with the URI of the declassifier
             else: result = 403
         if result is not 200: stop
@@ -65,6 +66,7 @@ check(request, route):
 These properties are necessary for a correct change:
 
 * The default is to deny. An unknown mode, an unknown guard, an error in a policy, and an absent configuration each deny the request.
+* A guard with a credential accepts no label. It promises that only its hosts get a request with the credential, and a gateway cannot examine this. The controller does not send the credential to a gateway.
 * The guards that do not need the body decide first. If one of them denies the request, the guards with `mcpTools` or `jsonFields` have no effect. The filter can thus decide before it has the body, and the enforcer gives the same result.
 * In each of these two groups, a guard that denies has priority over a guard that permits declassification. The sequence of the guards in the route has no effect on the result.
 * One request uses one version of the configuration. The enforcer holds a read lock for the check of the envelope and the guards. The filter keeps a reference to the version that it had at the headers, also when it continues at the body.

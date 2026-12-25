@@ -145,7 +145,7 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 			if (len(g.McpTools) > 0 || len(g.JsonFields) > 0) == needsBody && !from.label.Satisfies(g.bounds) &&
 				guardApplies(g.SinkGuard, methods, tools, toolsKnown) &&
 				(len(g.JsonFields) == 0 || !known || hasJSONField(headers, body, g.JsonFields)) {
-				s.violation(&d, g.SinkGuard)
+				s.violation(&d, g)
 			}
 		}
 	}
@@ -163,7 +163,7 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 
 // violation reports a violation and adds it to d. A guard that denies has
 // priority over a guard that permits declassification.
-func (s *Server) violation(d *decision, g *pb.SinkGuard) {
+func (s *Server) violation(d *decision, g *sinkGuard) {
 	if g.Audit {
 		s.Metrics.violations.WithLabelValues(g.Name, "audit").Inc()
 		s.Log.Warn("a request violates a guard in audit mode", "guard", g.Name, "label", d.subject.label, "workload", d.subject.workload)
@@ -172,6 +172,8 @@ func (s *Server) violation(d *decision, g *pb.SinkGuard) {
 	s.Metrics.violations.WithLabelValues(g.Name, "enforce").Inc()
 	binding := s.Store.bindings[g.Binding]
 	switch {
+	case g.bounds.Closed:
+		d.status, d.reason, d.declassifier = http.StatusForbidden, "sink guard "+g.Name+" has a credential, and a gateway cannot apply such a guard", ""
 	case g.Action != pb.SinkGuard_ACTION_REDIRECT_TO_DECLASSIFIER || binding == nil:
 		d.status, d.reason, d.declassifier = http.StatusForbidden, "the label violates sink guard "+g.Name, ""
 	case d.status == http.StatusOK:

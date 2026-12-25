@@ -245,7 +245,9 @@ impl Gateway {
     fn add_guard(&mut self, set: &Rc<PolicySet>, guard: &SinkGuard, problems: &mut Vec<String>) {
         match Guard::try_from(guard.bounds.as_ref()) {
             Err(e) => problems.push(format!("{}: {e}", guard.name)),
-            Ok(bounds) => {
+            Ok(mut bounds) => {
+                // Only the wire proxy of the source can set the credential.
+                bounds.closed |= !guard.credential_names.is_empty();
                 let named = NamedGuard {
                     guard: guard.clone(),
                     bounds,
@@ -346,6 +348,12 @@ impl Gateway {
             }
             // A guard that denies has priority over one that permits declassification.
             match self.bindings.get(&guard.binding) {
+                _ if named.bounds.closed => {
+                    let reason = format!(
+                        "sink guard {name} has a credential, and a gateway cannot apply such a guard"
+                    );
+                    outcome.denial = Some(Denial::forbidden(reason));
+                }
                 Some(binding) if guard.action() == RedirectToDeclassifier => {
                     outcome.denial.get_or_insert_with(|| Denial {
                         status: 428,

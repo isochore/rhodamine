@@ -94,6 +94,11 @@ func resources() []*pb.Resource {
 			guard("async", redirect("prod/async")),
 			guard("no-binding", redirect("prod/deleted")),
 			guard("bad", func(g *pb.SinkGuard) { g.Bounds.MaxSecrecy = 256 }),
+			guard("credential", func(g *pb.SinkGuard) {
+				redirect("prod/sync")(g)
+				g.CredentialNames = []string{"ledger.prod"}
+			}),
+			guard("credential-audit", func(g *pb.SinkGuard) { g.Audit, g.CredentialNames = true, []string{"ledger.prod"} }),
 		}}}}}},
 		{Name: "policyset/2", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
 			guard("deleted", nil),
@@ -259,6 +264,8 @@ func TestCheck(t *testing.T) {
 		{"unknown_guard", clean, "GET", nil, sink("all", "none"), 403},
 		{"empty_guard", clean, "GET", nil, map[string]string{sinkExtension: ""}, 403},
 		{"guard_that_is_not_valid", clean, "GET", nil, sink("bad"), 403},
+		{"guard_with_a_credential", clean, "GET", nil, sink("sync", "credential"), 403},
+		{"credential_in_audit_mode", clean, "GET", nil, sink("credential-audit"), 200},
 		{"unknown_mode", clean, "GET", nil, map[string]string{modeExtension: "Ingress"}, 403},
 		{"declassifier", tainted, "POST", nil, sink("sync"), 428},
 		{"declassifier_and_deny", tainted, "POST", nil, sink("sync", "all", "async"), 403},

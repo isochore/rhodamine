@@ -99,6 +99,15 @@ fn gateway() -> Gateway {
         redirect("async", "prod/async"),
         redirect("deleted", "prod/deleted"),
         bad,
+        proto::SinkGuard {
+            credential_names: vec!["ledger.prod".into()],
+            ..redirect("credential", "prod/async")
+        },
+        proto::SinkGuard {
+            audit: true,
+            credential_names: vec!["ledger.prod".into()],
+            ..guard("audit-credential")
+        },
     ];
     let bundle = proto::ConfigDelta {
         synced: true,
@@ -275,6 +284,13 @@ fn guards_decide() {
         (&["audit", "all"], TAINTED, "GET", Part::Headers, 403),
         (&["none"], Label::BOTTOM, "GET", Part::Headers, 403),
         (&["bad"], Label::BOTTOM, "GET", Part::Headers, 403),
+        (
+            &["async", "credential"],
+            Label::BOTTOM,
+            "GET",
+            Part::Headers,
+            403,
+        ),
         (&["async"], TAINTED, "GET", Part::Headers, 428),
         (&["async", "all"], TAINTED, "GET", Part::Headers, 403),
         (&["all", "async"], TAINTED, "GET", Part::Headers, 403),
@@ -301,12 +317,12 @@ fn guards_decide() {
         assert_eq!(!outcome.audit.is_empty(), sinks.contains(&"audit"));
     }
     // The filter examines the two parts one after the other, and counts each violation once.
-    let sinks = config("internal", &["audit", "audit-tool"]);
+    let sinks = config("internal", &["audit", "audit-tool", "audit-credential"]);
     let audit = |part| {
         let headers = [(":method".to_owned(), "POST".into())];
         gateway.check(&sinks, TAINTED, &headers, part).audit
     };
-    assert_eq!(audit(Part::Headers), ["audit"]);
+    assert_eq!(audit(Part::Headers), ["audit", "audit-credential"]);
     assert_eq!(audit(call), ["audit-tool"]);
     assert!(gateway.needs_body(&config("internal", &["all", "payout"])));
     assert!(!gateway.needs_body(&config("internal", &["all"])));

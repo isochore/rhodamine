@@ -90,6 +90,8 @@ The gateway cannot find a guard, and thus denies the request, in these condition
 * A Service or an MCP server in `target` does not exist, so the guard has no address.
 * The policy of the guard does not compile. The `Accepted` condition of the policy reports the error. An error in a different policy has no effect on the guard at the gateway.
 
+A guard with a `credential` accepts no request at a gateway, because only the wire proxy of the source sets the credential. If a route names such a guard, the gateway denies each request with the status 403, and the log has the reason. In the mode `Audit`, it only counts and logs each request. Name a different guard without a credential in the route.
+
 ### Address of the gateway
 
 A server in the cluster that no policy selects receives the envelope of each request that a wire proxy sends to it. The envelope thus contains the address and the port to which the application sent the request. The gateway accepts an envelope only if this address and port are in the `target` of at least one guard that the route names. Otherwise a server could send its own data to the gateway with the envelope of a governed pod.
