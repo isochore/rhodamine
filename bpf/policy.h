@@ -322,6 +322,19 @@ static __always_inline void report_full(const struct subject *s, const struct la
 	emit(&r);
 }
 
+static __always_inline void report_unregistered(const struct subject *s, const struct remote *to)
+{
+	struct report r = {
+		.cgroup_id = s->cgroup_id,
+		.label = &bottom,
+		.remote = to,
+		.kind = EVENT_UNREGISTERED,
+		.blocked = block_unregistered,
+	};
+
+	emit(&r);
+}
+
 /* Joins input that has no lease. Returns -1 if the join is not complete. */
 static __always_inline int join_pod(const struct subject *s, const struct label *src, const struct remote *from,
 				    __u32 rule, __u32 pid)

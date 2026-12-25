@@ -68,6 +68,12 @@ var taskPrograms = []string{
 	coreProgSocketSpliceRead,
 }
 
+// unixPrograms use the entries that the process hooks make.
+var unixPrograms = []string{
+	coreProgUnixDatagramConnect, coreProgUnixDatagramSend, coreProgUnixDestruct,
+	coreProgUnixSeqpacketRead, coreProgUnixStreamRead, coreProgUnixStreamSplice,
+}
+
 // Load attaches the programs. If the pins of an earlier agent exist, it keeps
 // their maps and replaces their programs without a gap. After an error, the
 // earlier programs continue to run.
@@ -218,10 +224,15 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 	}
 	spec.Maps[coreMapPods].MaxEntries = uint32(cfg.MaxPods)
 	spec.Maps[coreMapLabels].MaxEntries = uint32(cfg.MaxPods)
+	var unused []string
 	if !caps.TaskScope {
-		for _, name := range taskPrograms {
-			delete(spec.Programs, name)
-		}
+		unused = taskPrograms
+	}
+	if caps.Hooks == HooksNone {
+		unused = slices.Concat(unused, unixPrograms)
+	}
+	for _, name := range unused {
+		delete(spec.Programs, name)
 	}
 	for name, p := range spec.Programs {
 		if p.Type != ebpf.LSM {

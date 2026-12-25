@@ -163,6 +163,12 @@ type geneveThrottleKey struct {
 	Blocked  uint8
 }
 
+type geneveUnixEnds struct {
+	_     structs.HostLayout
+	Owner uint64
+	Peer  uint64
+}
+
 type geneveVolumeKey struct {
 	_        structs.HostLayout
 	CgroupId uint64
@@ -176,6 +182,7 @@ type geneveVolumeKey struct {
 const (
 	geneveMapClients             = "clients"
 	geneveMapEvents              = "events"
+	geneveMapFileSenders         = "file_senders"
 	geneveMapFlowLabels          = "flow_labels"
 	geneveMapFlows               = "flows"
 	geneveMapFqdnRules           = "fqdn_rules"
@@ -194,6 +201,7 @@ const (
 	geneveMapTaskSocks           = "task_socks"
 	geneveMapTasks               = "tasks"
 	geneveMapThrottle            = "throttle"
+	geneveMapUnixSocks           = "unix_socks"
 	geneveMapVolumes             = "volumes"
 	geneveProgGeneveEgress       = "geneve_egress"
 	geneveProgGeneveIngress      = "geneve_ingress"
@@ -261,6 +269,7 @@ type geneveProgramSpecs struct {
 type geneveMapSpecs struct {
 	Clients      *ebpf.MapSpec `ebpf:"clients"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
+	FileSenders  *ebpf.MapSpec `ebpf:"file_senders"`
 	FlowLabels   *ebpf.MapSpec `ebpf:"flow_labels"`
 	Flows        *ebpf.MapSpec `ebpf:"flows"`
 	FqdnRules    *ebpf.MapSpec `ebpf:"fqdn_rules"`
@@ -279,6 +288,7 @@ type geneveMapSpecs struct {
 	TaskSocks    *ebpf.MapSpec `ebpf:"task_socks"`
 	Tasks        *ebpf.MapSpec `ebpf:"tasks"`
 	Throttle     *ebpf.MapSpec `ebpf:"throttle"`
+	UnixSocks    *ebpf.MapSpec `ebpf:"unix_socks"`
 	Volumes      *ebpf.MapSpec `ebpf:"volumes"`
 }
 
@@ -320,6 +330,7 @@ func (o *geneveObjects) Close() error {
 type geneveMaps struct {
 	Clients      *ebpf.Map `ebpf:"clients"`
 	Events       *ebpf.Map `ebpf:"events"`
+	FileSenders  *ebpf.Map `ebpf:"file_senders"`
 	FlowLabels   *ebpf.Map `ebpf:"flow_labels"`
 	Flows        *ebpf.Map `ebpf:"flows"`
 	FqdnRules    *ebpf.Map `ebpf:"fqdn_rules"`
@@ -338,6 +349,7 @@ type geneveMaps struct {
 	TaskSocks    *ebpf.Map `ebpf:"task_socks"`
 	Tasks        *ebpf.Map `ebpf:"tasks"`
 	Throttle     *ebpf.Map `ebpf:"throttle"`
+	UnixSocks    *ebpf.Map `ebpf:"unix_socks"`
 	Volumes      *ebpf.Map `ebpf:"volumes"`
 }
 
@@ -345,6 +357,7 @@ func (m *geneveMaps) Close() error {
 	return _GeneveClose(
 		m.Clients,
 		m.Events,
+		m.FileSenders,
 		m.FlowLabels,
 		m.Flows,
 		m.FqdnRules,
@@ -363,6 +376,7 @@ func (m *geneveMaps) Close() error {
 		m.TaskSocks,
 		m.Tasks,
 		m.Throttle,
+		m.UnixSocks,
 		m.Volumes,
 	)
 }

@@ -60,6 +60,12 @@ struct task_sock {
 	__u64 initiator;       /* cookie of the socket that started the flow with wire; 0 = no flow */
 };
 
+/* The pods of a connection between the Unix sockets of two pods. */
+struct unix_ends {
+	__u64 owner; /* cgroup ID of the pod that uses the socket */
+	__u64 peer;  /* of the pod at the other end */
+};
+
 struct throttle_key {
 	__u64 cgroup_id;
 	struct addr addr;
@@ -196,6 +202,23 @@ struct {
 	__type(key, __u64);
 	__type(value, struct task_sock);
 } task_socks SEC(".maps");
+
+/* The key is the socket cookie. A connection has one entry for each end. */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1 << 16);
+	__type(key, __u64);
+	__type(value, struct unix_ends);
+} unix_socks SEC(".maps");
+
+/* 0 if the present datagram of the thread to a Unix socket has no files. */
+struct {
+	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, __u32);
+} file_senders SEC(".maps");
 
 /*
  * The number of times that compartments moved to other bits. The rules in socks

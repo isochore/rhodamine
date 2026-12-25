@@ -23,11 +23,16 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. |
 | `sock_splice_read` (fentry) | The same for `splice`. | No LSM hook sees this call. |
 | `file_open` (LSM) | Joins the label of a volume at the first open. | It runs before the process can read or map the file. |
+| `unix_stream_connect` (LSM) | Records the two pods of a [connection between Unix sockets](#unix-sockets-between-pods). | It is the only step that knows the listener and both ends. |
+| `socket_sendmsg`, `unix_may_send` (LSM) | Join the label of the sender into the pod at the other end of a Unix socket. | `unix_may_send` runs for each datagram, and knows the receiver. |
+| `unix_dgram_sendmsg`, `unix_dgram_connect` (fentry) | Record if a datagram to a Unix socket has files. | `unix_may_send` runs for both functions and does not know the message. `socket_sendmsg` does not run for each message of `sendmmsg`. |
+| `unix_stream_read_actor`, `unix_stream_splice_actor` (fentry), `__skb_try_recv_datagram` (fexit) | Join the label of the sender into the reader of a Unix socket. | They run for each part of a stream and for each packet, after the wait for the data and before the process gets it. |
+| `unix_sock_destructor` (fentry) | Deletes the record of a Unix socket. | It runs one time, after the last use of the socket. |
 | `sched_process_fork`, `sched_process_exit` (tracepoints) | Copy the label to a child, and delete it at the end. | A child has a copy of the memory of its parent. |
 | `inet_sock_destruct` (fentry) | Deletes the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
 | `tcx/egress`, `tcx/ingress` at the Geneve device | Add and read the [Geneve option](#geneve-option). | Only this device has the outer header. |
 
-`sock_splice_read` cannot return an error to the caller. If the label cannot join the process, the program stops the process with `SIGKILL`.
+A fentry program cannot return an error to the caller. If the label cannot join the process, the program stops the process with `SIGKILL`.
 
 These programs are attached to no hook. The agent or the wire proxy starts them with `BPF_PROG_TEST_RUN`:
 
@@ -52,6 +57,30 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | Packet that leaves with IPv4 options, except IGMP, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. |
 | IPv6 packet with six or more extension headers, or a packet that is not IP | Dropped |
 | Loopback | It stays in the subject, and no guard applies. For a packet with the source address of a different host, see [Answers of the kernel](#answers-of-the-kernel). |
+
+### Unix sockets between pods
+
+Two pods can use one Unix socket in a shared volume, and also in the network namespace of the node. The data has no packet, so the process hooks give its label to the other pod:
+
+| Step | Rule |
+| :--- | :--- |
+| `connect` | If the two ends are in different pods, `unix_socks` gets an entry for each end. A pod that is [not registered](#pods-that-are-not-registered) cannot connect. |
+| Send | The label of the sender joins the pod at the other end. No program sees which process of that pod reads the data, so the pod gets the label also in `TaskScope`. |
+| Read from a stream or a `SOCK_SEQPACKET` socket | The present label of the pod that sent the data joins the reader. |
+| The pod that sent the data is deleted | Its label joins the pod at the other end if that pod did not read all data. |
+
+The read step is necessary because a call that sends can wait for space in the socket. It then copies data that is newer than its hook. For a datagram, the hook runs after the copy.
+
+The pod of a socket is the pod of the process that made it, with one exception. The kernel makes the socket that a server accepts during the `connect` of the client, so its cgroup is the one of the client. The entry in `unix_socks` has the correct pod.
+
+A connection in one pod has no entry and usually no socket cookie. The programs read the cookie first, so such a connection needs no lookup.
+
+Two governed pods cannot share memory through a Unix socket, because no hook sees later changes of it:
+
+* A message with files (`SCM_RIGHTS`) to a different governed pod fails with `EPERM`.
+* `sendfile` and `splice` to a different governed pod fail with `EINVAL`, because they give pages of the sender to the receiver. Programs then usually copy the data. Before Linux 6.5, the programs [cannot see these calls](../limits.md#data-that-laminar-does-not-see).
+
+A Unix socket has no address, so no guard applies to it. A pod without a policy and a process of the node have no label. Data to them and from them [has no label](../limits.md#data-that-laminar-does-not-see).
 
 ### Answers of the kernel
 
@@ -217,7 +246,7 @@ These rules apply to processes:
 | `fork` | The child starts with the label of the parent. If `tasks` has no space, the label joins the pod. |
 | `exec` | The label stays. The process keeps its open files and its environment. |
 | End of a process | The entry is deleted. The label of the pod does not get it. |
-| Files, shared memory, Unix sockets, loopback connections between processes | Laminar does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
+| Files, shared memory, Unix sockets, loopback connections between processes of the pod | Laminar does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
 
 If a pod changes from `TaskScope` to a different scope, the labels of its processes and of its open flows join the pod. If a pod changes to `TaskScope`, each new label joins the process and also the pod. This continues until the wire proxy confirms the new policy set, because the proxy and the kernel do not change at the same time.
 
@@ -267,7 +296,8 @@ The programs find a pod by its cgroup below `kubepods`, also if `pods` has no en
 | Packet on loopback | Passes |
 | Packet of a pod in the host network | Passes. A stopped agent could otherwise stop the CNI or a static API server. |
 | All other packets, in both directions | Dropped, and reported as `UNREGISTERED` |
-| `connect`, `sendmsg` | No error. TCP and DNS clients send the lost packets again. |
+| `connect`, `sendmsg` to an IP address | No error. TCP and DNS clients send the lost packets again. |
+| `connect` or a datagram to a Unix socket, if one of the two pods is not registered | `EPERM`, and reported as `UNREGISTERED`. The label of the data is not known. A Unix socket of a process of the node, or of a pod in the host network, has no such limit. |
 | `socket` with a family that the programs do not see | `EPERM`. Such a socket would stay open after the registration. |
 
 With `Allow`, the packets pass, and the agent reports them.
@@ -384,7 +414,7 @@ The agent tests each function of the kernel at its start. It does not compare ve
 | :--- | :--- |
 | LSM programs | None |
 | `fmod_ret` programs | None. This tier needs no boot parameter. |
-| No process hooks | Secrets and volumes join the pod at the registration. `AF_PACKET` sockets are not blocked, and the agent reports this. A violation on an open socket drops the packet, and `sendmsg` returns no error. `TaskScope` becomes `SandboxScope`. |
+| No process hooks | Secrets and volumes join the pod at the registration. `AF_PACKET` sockets are not blocked, and the agent reports this. Data in a Unix socket between two pods has no label. A violation on an open socket drops the packet, and `sendmsg` returns no error. `TaskScope` becomes `SandboxScope`. |
 | No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. `copy_pages` is a `clsact` filter. |
 
 Without process hooks, all network guards are still in effect, because the cgroup programs apply them. The controller shows the result in the status of the `FlowNode`. [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node) has the kernel versions.

@@ -132,6 +132,7 @@ The controller keeps only the metadata of Secrets in memory. It reads the data o
 * A volume has one label for all its files. Use one volume for each type of data.
 * A file system that is mounted in a volume after the registration of the pod gives no label. [Limits](../limits.md#data-that-laminar-does-not-see) has the storage types for which this occurs.
 * Data that a pod writes to a volume does not change the label of the volume. If a pod with a high label writes to a shared volume, a second pod that reads the file gets only the declared label. Give the claim the highest label of the pods that write to it.
+* A volume can contain a Unix socket. If two governed pods use it, each pod gets the label of the data that it receives, and not the label of the volume.
 * Containers of one pod can exchange data through `emptyDir` volumes. In `SandboxScope` and `ContextLeaseScope`, this has no effect on the result, because the pod has the label. In `TaskScope`, Laminar does not see this exchange.
 * A process can receive an open file from a different process. In `TaskScope`, only the process that opened the file gets the label.
 

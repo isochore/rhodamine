@@ -105,6 +105,21 @@ The program `copy_pages` copies the data of a packet that [shares memory with it
 
 `sendfile` has no copy without the program. With the program, it has about the same throughput as `read` and `send`. For the other TCP traffic, more than half of the additional time is the entry of the kernel into a program at the interface: a program with no function adds 0.5 % to the request on amd64 and 1.0 % on arm64. The runs differ by up to 5 % for TCP on arm64, so the smaller values there are not exact.
 
+### Unix sockets
+
+The process hooks also run for [Unix sockets](internals/datapath-flows.md#unix-sockets-between-pods). This test sends 64 bytes and reads them, on one CPU of an `n2-standard-8` (Intel Xeon 2.60 GHz) with Linux 7.0 and LSM programs. Each value is the median of 3 runs, and a run is the fastest of 15 times 200,000 messages. The first column has the process hooks without the part for these sockets. The test was not done on arm64.
+
+| | Without this part | With it |
+| :--- | ---: | ---: |
+| Stream, in one pod | 928 ns | 944 ns (+1.7 %) |
+| `SOCK_SEQPACKET`, in one pod | 983 ns | 1,008 ns (+2.5 %) |
+| Datagram, in one pod | 1,043 ns | 1,137 ns (+9.0 %) |
+| `socket`, `connect`, `accept`, and `close` of both ends, in one pod | 5.50 µs | 5.71 µs (+3.9 %) |
+| Stream, processes of the node | 875 ns | 923 ns (+5.5 %) |
+| Datagram, processes of the node | 991 ns | 1,117 ns (+13 %) |
+| Stream, from one pod to a different pod | 928 ns | 1,045 ns (+13 %) |
+| Datagram, from one pod to a different pod | 1,050 ns | 1,304 ns (+24 %) |
+
 ## Envelopes
 
 The wire proxy uses the Rust code, and the enforcer uses the Go code. The time contains the work on the fields of the envelope and the signature.
@@ -463,7 +478,7 @@ hack/linux.sh go test -exec sudo -run '^$' -bench Programs -count 7 ./pkg/datapa
 hack/linux.sh go test -run '^$' -bench SignAndVerify -count 7 ./pkg/lattice
 ```
 
-The tests for the times of system calls, the Geneve option, rules from DNS answers, and the copy of shared memory are not in the repository.
+The tests for the times of system calls, the Geneve option, rules from DNS answers, the copy of shared memory, and Unix sockets are not in the repository.
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 

@@ -8,16 +8,16 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include "sock.h"
-#include "task.h"
+#include "unix.h"
 
 #define EPERM 1
+#define EINVAL 22
 #define ENOPROTOOPT 92
 
 #define AF_UNIX 1
 #define AF_NETLINK 16
 #define AF_ALG 38
 #define TCP_ZEROCOPY_RECEIVE 35
-#define SIGKILL 9
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
@@ -46,18 +46,10 @@ extern void *bpf_rdonly_cast(const void *p, __u32 type) __ksym __weak;
 /* A pod that the agent does not know yet. */
 static __always_inline int unregistered(struct __sk_buff *skb, const struct subject *s, struct packet *p, enum hook at)
 {
-	struct report r = {
-		.cgroup_id = s->cgroup_id,
-		.label = &bottom,
-		.remote = &p->remote,
-		.kind = EVENT_UNREGISTERED,
-		.blocked = block_unregistered,
-	};
-
 	if (skb->ifindex == LOOPBACK_IFINDEX || skb_netns(skb) == host_netns)
 		return PASS;
 	parse(skb, at, p);
-	emit(&r);
+	report_unregistered(s, &p->remote);
 	return block_unregistered ? DROP : PASS;
 }
 
@@ -951,7 +943,7 @@ static __always_inline bool is_visible(int family)
 	return false;
 }
 
-static __always_inline void report_family(const struct subject *s)
+static __always_inline void report_socket(const struct subject *s)
 {
 	struct remote none = {};
 	struct label l = bottom;
@@ -989,8 +981,125 @@ int BPF_PROG(socket_create, int family, int type, int protocol, int kern)
 		if (is_visible(family))
 			return 0;
 	}
-	report_family(&s);
+	report_socket(&s);
 	RETURN_ERRNO(true, EPERM);
+	return 0;
+}
+
+/*
+ * Records a connection between two pods. The kernel makes the socket of the server in the
+ * process of the client, so the cgroup of that socket is not the one of the server.
+ */
+SEC("lsm/unix_stream_connect")
+int BPF_PROG(unix_stream_connect, struct sock *sk, struct sock *listener, struct sock *accepted)
+{
+	struct unix_ends client, server;
+	struct remote none = {};
+	struct subject s, to;
+	__u64 cookie;
+
+	if (!find_subject(NULL, current_ancestor, &s) || !find_subject(listener, sock_ancestor, &to) ||
+	    s.cgroup_id == to.cgroup_id)
+		return 0;
+	RETURN_ERRNO(blocks_unknown(&s, sk, &to, listener), EPERM);
+	client.owner = server.peer = s.cgroup_id;
+	client.peer = server.owner = to.cgroup_id;
+	cookie = bpf_get_socket_cookie(sk);
+	if (!bpf_map_update_elem(&unix_socks, &cookie, &client, BPF_ANY)) {
+		cookie = bpf_get_socket_cookie(accepted);
+		if (!bpf_map_update_elem(&unix_socks, &cookie, &server, BPF_ANY))
+			return 0;
+	}
+	if (!s.pod.policy && !to.pod.policy)
+		return 0;
+	report_full(&s, &bottom, &none);
+	RETURN_ERRNO(true, EPERM);
+	return 0;
+}
+
+/* sendmmsg calls socket_sendmsg one time for equal addresses, so the message is examined here. */
+SEC("fentry/unix_dgram_sendmsg")
+int BPF_PROG(unix_datagram_send, struct socket *sock, struct msghdr *msg)
+{
+	if (sock->type == SOCK_DGRAM)
+		note_files(has_files(msg));
+	return 0;
+}
+
+SEC("fentry/unix_dgram_connect")
+int BPF_PROG(unix_datagram_connect)
+{
+	note_files(false);
+	return 0;
+}
+
+/* Runs for each datagram, after the kernel copied its data, and for connect. */
+SEC("lsm/unix_may_send")
+int BPF_PROG(unix_may_send, struct socket *sock, struct socket *other)
+{
+	struct sock *receiver = BPF_CORE_READ(other, sk);
+	struct subject s, to;
+
+	/* Most datagrams stay in one container. */
+	if (bpf_get_current_cgroup_id() == BPF_CORE_READ(receiver, sk_cgrp_data.cgroup, kn, id))
+		return 0;
+	if (!find_subject(NULL, current_ancestor, &s) || !find_subject(receiver, sock_ancestor, &to) ||
+	    s.cgroup_id == to.cgroup_id)
+		return 0;
+	RETURN_ERRNO(blocks_unknown(&s, BPF_CORE_READ(sock, sk), &to, receiver), EPERM);
+	if (!s.pod.policy || !to.pod.policy)
+		return 0;
+	if (can_send_files()) {
+		report_socket(&s);
+		RETURN_ERRNO(true, EPERM);
+	}
+	RETURN_ERRNO(join_receiver(&s, &to), EPERM);
+	return 0;
+}
+
+/* Runs before a process gets a part of a stream. */
+SEC("fentry/unix_stream_read_actor")
+int BPF_PROG(unix_stream_read, struct sk_buff *skb)
+{
+	struct unix_ends *ends = find_ends(BPF_CORE_READ(skb, sk));
+
+	if (ends)
+		join_sender(ends->owner);
+	return 0;
+}
+
+SEC("fentry/unix_stream_splice_actor")
+int BPF_PROG(unix_stream_splice, struct sk_buff *skb)
+{
+	struct unix_ends *ends = find_ends(BPF_CORE_READ(skb, sk));
+
+	if (ends)
+		join_sender(ends->owner);
+	return 0;
+}
+
+/* Runs after the wait of a reader for a packet, and before the process gets the data. */
+SEC("fexit/__skb_try_recv_datagram")
+int BPF_PROG(unix_seqpacket_read, struct sock *sk, void *queue, unsigned int flags, int *off, int *err, void *last,
+	     struct sk_buff *skb)
+{
+	struct unix_ends *ends;
+
+	if (!skb || sk->__sk_common.skc_family != AF_UNIX)
+		return 0;
+	ends = find_ends(BPF_CORE_READ(skb, sk));
+	if (ends)
+		join_sender(ends->owner);
+	return 0;
+}
+
+SEC("fentry/unix_sock_destructor")
+int BPF_PROG(unix_destruct, struct sock *sk)
+{
+	__u64 cookie = sk->__sk_common.skc_cookie.counter;
+
+	if (cookie)
+		bpf_map_delete_elem(&unix_socks, &cookie);
 	return 0;
 }
 
@@ -1006,25 +1115,43 @@ static __always_inline bool can_be_node_client(struct sock *sk)
 SEC("lsm/socket_sendmsg")
 int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 {
+	struct unix_ends *ends = NULL;
+	struct subject s, receiver;
 	struct endpoints e = {};
 	struct verdict v = {};
 	struct rule_key key;
-	struct subject s;
 	struct peer *peer;
 	struct sock *sk;
 	struct label l;
 	bool connected;
 
-	if (!find_governed(&s))
-		return 0;
 	sk = sock->sk;
 	if (!sk)
 		return 0;
+	if (sk->__sk_common.skc_family == AF_UNIX) {
+		ends = find_ends(sk);
+		if (!ends)
+			return 0;
+	}
+	if (!find_governed(&s))
+		return 0;
+	if (ends) {
+		if (!find_pod(ends->peer, &receiver))
+			return 0;
+		if (has_files(msg)) {
+			report_socket(&s);
+			RETURN_ERRNO(true, EPERM);
+		}
+		/* The sender can change these pages later. EINVAL tells a program to copy the data. */
+		RETURN_ERRNO(msg->msg_flags & MSG_SPLICE_PAGES, EINVAL);
+		RETURN_ERRNO(join_receiver(&s, &receiver), EPERM);
+		return 0;
+	}
 	if (!is_inet(sk)) {
 		/* The socket can be older than the registration of the pod. */
 		if (!s.registered || is_visible(sk->__sk_common.skc_family))
 			return 0;
-		report_family(&s);
+		report_socket(&s);
 		RETURN_ERRNO(true, EPERM);
 	}
 	RETURN_ERRNO(process_label(&s.pod, &l), EPERM);
@@ -1128,10 +1255,7 @@ int BPF_PROG(file_open, struct file *file)
 	l = bpf_map_lookup_elem(&volumes, &key);
 	if (!l)
 		return 0;
-	if (s.pod.flags & POD_TASK_SCOPE)
-		RETURN_ERRNO(join_current(&s, l, &none), EPERM);
-	else
-		RETURN_ERRNO(join_pod(&s, l, &none, 0, current_tgid()), EPERM);
+	RETURN_ERRNO(join_current(&s, l, &none), EPERM);
 	return 0;
 }
 

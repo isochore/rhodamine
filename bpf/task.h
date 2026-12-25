@@ -36,10 +36,11 @@ static __always_inline struct task *task_get(const struct subject *s, __u32 tgid
 	return bpf_map_lookup_elem(&tasks, &tgid);
 }
 
-/* Joins src into the calling process. */
+/* Joins src into the calling process, or into its pod if the pod is not in TaskScope. */
 static __always_inline int join_current(const struct subject *s, const struct label *src, const struct remote *from)
 {
-	struct task *t = s->pod.flags & POD_TASK_JOIN ? NULL : task_get(s, current_tgid());
+	bool in_task = (s->pod.flags & (POD_TASK_SCOPE | POD_TASK_JOIN)) == POD_TASK_SCOPE;
+	struct task *t = in_task ? task_get(s, current_tgid()) : NULL;
 
 	if (!t)
 		return join_pod(s, src, from, 0, current_tgid());

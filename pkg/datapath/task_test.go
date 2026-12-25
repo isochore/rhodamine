@@ -605,18 +605,25 @@ func TestTaskScopeCleanup(t *testing.T) {
 }
 
 func TestVolume(t *testing.T) {
-	for _, flags := range []uint32{0, TaskScope} {
+	for _, tt := range []struct {
+		flags uint32
+		name  string
+	}{{0, "file"}, {TaskScope, "file"}, {0, "pipe"}} {
 		n := newNode(t)
 		if n.caps.Hooks == HooksNone {
 			t.Skip(noHooks)
 		}
-		if flags != 0 && !n.caps.TaskScope {
+		if tt.flags != 0 && !n.caps.TaskScope {
 			continue
 		}
 		volume, other := makeVolume(t), makeVolume(t)
+		pipe := filepath.Join(volume, "pipe")
+		if err := unix.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		sink := n.external(t, "sink")
 		n.policy(t, policyID, guard(everyIPv4, denySecret()))
-		p := n.governed(t, "client", flags)
+		p := n.governed(t, "client", tt.flags)
 		if err := n.SetVolume(p.id, device(t, volume), secret); err != nil {
 			t.Fatal(err)
 		}
@@ -625,12 +632,21 @@ func TestVolume(t *testing.T) {
 		if !canSend(t, reader, sink) {
 			t.Error("a process cannot send after it read a file on a different volume")
 		}
-		reader.must(t, Call{Op: "open", Path: filepath.Join(volume, "file")})
-		if canSend(t, reader, sink) {
-			t.Error("a process can send after it read the volume")
+		if tt.name == "pipe" {
+			written := make(chan error)
+			go func() { written <- os.WriteFile(pipe, []byte("secret"), 0) }()
+			defer func() {
+				if err := <-written; err != nil {
+					t.Error(err)
+				}
+			}()
 		}
-		if got := canSend(t, p.process, sink); got != (flags == TaskScope) {
-			t.Errorf("flags %d: a different process can send = %t", flags, got)
+		reader.must(t, Call{Op: "open", Path: filepath.Join(volume, tt.name)})
+		if canSend(t, reader, sink) {
+			t.Errorf("a process can send after it read a %s of the volume", tt.name)
+		}
+		if got := canSend(t, p.process, sink); got != (tt.flags == TaskScope) {
+			t.Errorf("flags %d: a different process can send = %t", tt.flags, got)
 		}
 	}
 }

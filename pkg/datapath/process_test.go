@@ -16,6 +16,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -42,12 +45,13 @@ type Call struct {
 	Family, Type, Protocol int
 	Addr                   netip.AddrPort
 	Data                   []byte
-	Path                   string
+	Path                   string // also of a Unix socket
 	Program, Interface     uint32
 	Priority               uint32 // of the packet
 	Value                  int
 	Timeout                time.Duration
 	Flow                   coreFlow
+	Calls                  []Call // of one thread
 }
 
 // Result is the outcome of a Call.
@@ -111,7 +115,7 @@ func execute(c Call, r *Result) (err error) {
 		}
 		return errors.Join(setTimeout(r.N, unix.SO_RCVTIMEO, ioTimeout), setTimeout(r.N, unix.SO_SNDTIMEO, ioTimeout))
 	case "bind":
-		return unix.Bind(c.FD, sockaddr(c.Family, c.Addr))
+		return unix.Bind(c.FD, c.sockaddr())
 	case "listen":
 		return unix.Listen(c.FD, c.Value)
 	case "accept":
@@ -121,13 +125,13 @@ func execute(c Call, r *Result) (err error) {
 		}
 		return err
 	case "connect":
-		if !c.Addr.IsValid() {
+		if !c.hasAddr() {
 			return disconnect(c.FD)
 		}
-		return unix.Connect(c.FD, sockaddr(c.Family, c.Addr))
+		return unix.Connect(c.FD, c.sockaddr())
 	case "send":
-		if c.Addr.IsValid() {
-			return unix.Sendto(c.FD, c.Data, 0, sockaddr(c.Family, c.Addr))
+		if c.hasAddr() {
+			return unix.Sendto(c.FD, c.Data, 0, c.sockaddr())
 		}
 		r.N, err = unix.Write(c.FD, c.Data)
 		return err
@@ -147,6 +151,26 @@ func execute(c Call, r *Result) (err error) {
 		n, err := io.Copy(h, reader(c.FD))
 		r.N, r.Data = int(n), h.Sum(nil)
 		return err
+	case "sendfd": // the file descriptor Value
+		var to unix.Sockaddr
+		if c.hasAddr() {
+			to = c.sockaddr()
+		}
+		return unix.Sendmsg(c.FD, c.Data, unix.UnixRights(c.Value), to, 0)
+	case "sendmmsg": // two messages, and the second one has the file descriptor Value
+		return sendTwo(c, r)
+	case "recvfd":
+		return receiveFD(c, r)
+	case "thread":
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		for _, call := range c.Calls {
+			if err := execute(call, r); err != nil {
+				return fmt.Errorf("%s: %w", call.Op, err)
+			}
+		}
+	case "stall", "send stalled", "wait for stall", "resume":
+		return stall(c, r)
 	case "recvmsg", "read", "splice":
 		return receive(c, r)
 	case "recverr": // the data in the error queue
@@ -331,6 +355,111 @@ func receive(c Call, r *Result) (err error) {
 	return nil
 }
 
+func sendTwo(c Call, r *Result) error {
+	to := unix.RawSockaddrUnix{Family: unix.AF_UNIX}
+	for i := range len(c.Path) {
+		to.Path[i] = int8(c.Path[i])
+	}
+	data := unix.Iovec{Base: &c.Data[0]}
+	data.SetLen(len(c.Data))
+	control := unix.UnixRights(c.Value)
+	var messages [2]struct {
+		unix.Msghdr
+		size uint32
+	}
+	for i := range messages {
+		m := &messages[i].Msghdr
+		m.Name, m.Namelen, m.Iov = (*byte)(unsafe.Pointer(&to)), unix.SizeofSockaddrUnix, &data
+		m.SetIovlen(1)
+	}
+	messages[1].Control = &control[0]
+	messages[1].SetControllen(len(control))
+	n, _, errno := unix.Syscall6(unix.SYS_SENDMMSG, uintptr(c.FD), uintptr(unsafe.Pointer(&messages)), 2, 0, 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	r.N = int(n)
+	return nil
+}
+
+// stalled has a page of memory for each userfaultfd. A send of this page waits in its copy.
+var stalled sync.Map
+
+func stall(c Call, r *Result) error {
+	const (
+		apiVersion    = 0xaa
+		uffdAPI       = 0xc018aa3f
+		uffdRegister  = 0xc020aa00
+		uffdCopy      = 0xc028aa03
+		uffdOfMissing = 1
+	)
+	fd, size := c.File, uint64(os.Getpagesize())
+	control := func(request uintptr, argument unsafe.Pointer) error {
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), request, uintptr(argument)); errno != 0 {
+			return errno
+		}
+		return nil
+	}
+	if c.Op == "stall" {
+		n, _, errno := unix.Syscall(unix.SYS_USERFAULTFD, unix.O_CLOEXEC, 0, 0)
+		if errno != 0 {
+			return errno
+		}
+		r.N, fd = int(n), int(n)
+		page, err := unix.Mmap(-1, 0, int(size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if err != nil {
+			return err
+		}
+		stalled.Store(fd, page)
+		return errors.Join(
+			control(uffdAPI, unsafe.Pointer(&[3]uint64{apiVersion})),
+			control(uffdRegister, unsafe.Pointer(&[4]uint64{uint64(uintptr(unsafe.Pointer(&page[0]))), size, uffdOfMissing})))
+	}
+	value, _ := stalled.Load(fd)
+	page, ok := value.([]byte)
+	if !ok {
+		return unix.EBADF
+	}
+	switch c.Op {
+	case "send stalled":
+		n, err := unix.Write(c.FD, page[:c.Value])
+		r.N = n
+		return err
+	case "wait for stall":
+		n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, int(ioTimeout.Milliseconds()))
+		if err == nil && n == 0 {
+			err = unix.ETIMEDOUT
+		}
+		return err
+	default:
+		data := make([]byte, size)
+		copy(data, c.Data)
+		return control(uffdCopy, unsafe.Pointer(&[5]uint64{
+			uint64(uintptr(unsafe.Pointer(&page[0]))), uint64(uintptr(unsafe.Pointer(&data[0]))), size,
+		}))
+	}
+}
+
+// receiveFD returns -1 if the message has no file descriptor.
+func receiveFD(c Call, r *Result) error {
+	r.Data = make([]byte, 8192)
+	control := make([]byte, unix.CmsgSpace(4))
+	n, size, _, _, err := unix.Recvmsg(c.FD, r.Data, control, unix.MSG_CMSG_CLOEXEC)
+	if err != nil {
+		return err
+	}
+	r.Data, r.N = r.Data[:n], -1
+	messages, err := unix.ParseSocketControlMessage(control[:size])
+	if err != nil || len(messages) == 0 {
+		return err
+	}
+	fds, err := unix.ParseUnixRights(&messages[0])
+	if err == nil && len(fds) > 0 {
+		r.N = fds[0]
+	}
+	return err
+}
+
 // runProgram runs a cgroup_skb program from this process, so the packet belongs
 // to the cgroup of this process.
 func runProgram(c Call, r *Result) error {
@@ -367,11 +496,17 @@ func runNodeClient(c Call, r *Result) error {
 	return err
 }
 
-func sockaddr(family int, a netip.AddrPort) unix.Sockaddr {
-	if family == unix.AF_INET {
-		return &unix.SockaddrInet4{Addr: a.Addr().Unmap().As4(), Port: int(a.Port())}
+func (c Call) hasAddr() bool { return c.Addr.IsValid() || c.Path != "" }
+
+func (c Call) sockaddr() unix.Sockaddr {
+	switch c.Family {
+	case unix.AF_UNIX:
+		return &unix.SockaddrUnix{Name: c.Path}
+	case unix.AF_INET:
+		return &unix.SockaddrInet4{Addr: c.Addr.Addr().Unmap().As4(), Port: int(c.Addr.Port())}
+	default:
+		return &unix.SockaddrInet6{Addr: c.Addr.Addr().As16(), Port: int(c.Addr.Port())}
 	}
-	return &unix.SockaddrInet6{Addr: a.Addr().As16(), Port: int(a.Port())}
 }
 
 func addrPort(s unix.Sockaddr) netip.AddrPort {
@@ -482,6 +617,22 @@ func (p *process) do(c Call) Result {
 		r.Error = err.Error()
 	}
 	return r
+}
+
+// waits returns true if a thread of the process waits in the system call.
+func (p *process) waits(t testing.TB, number int) bool {
+	t.Helper()
+	threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/syscall", p.pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, thread := range threads {
+		// A thread can end after the search.
+		if state, err := os.ReadFile(thread); err == nil && strings.HasPrefix(string(state), strconv.Itoa(number)+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *process) must(t testing.TB, c Call) Result {

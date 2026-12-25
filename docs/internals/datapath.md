@@ -56,6 +56,8 @@ All maps are pinned in `/sys/fs/bpf/laminar`. Addresses in keys have 16 bytes, a
 | `flow_labels` | Hash, 262,144 | Socket cookie, direction | Label of the data between a process and the wire proxy |
 | `moves` | Array, 1 | | Number of times that compartments moved to different bits |
 | `clients` | LRU hash, 16,384 | Socket cookie | Type of the client: process of the node, or other |
+| `unix_socks` | Hash, 65,536 | Socket cookie | The pod that uses a Unix socket, and the pod at the other end |
+| `file_senders` | Task storage | Thread | 0 if the present datagram of the thread to a Unix socket has no files |
 | `geneve_keys` | Hash, 2 | Key epoch modulo 2 | Key, end of the validity |
 | `events` | Ring buffer, 1 MiB | | Events for the agent |
 | `lost_events` | Array, 1 | | Number of events without space |
@@ -74,6 +76,7 @@ This table shows who changes a map, and what occurs if it has no space:
 | `volumes` | Agent | The label of the volume joins the pod directly. |
 | `tasks` | Programs | The label joins the pod in place of the process. |
 | `task_socks` | Programs | The system call fails. For an accepted connection from the proxy, the pod gets the label. |
+| `unix_socks` | Programs | `connect` to a Unix socket of a different pod fails if one of the two pods is governed. |
 | `geneve_keys`, `moves`, `heartbeat` | Agent, and the wire proxy for `heartbeat` | These maps have a fixed number of entries. |
 | `clients`, `throttle` | Programs | The kernel removes the oldest entry. |
 | `events` | Programs | The event is lost, and `lost_events` counts it. |
@@ -170,7 +173,7 @@ An entry that a program must always find is thus not in a hash map that somebody
 | :--- | :--- | :--- |
 | LPM trie | `rules`, `fqdn_rules` | An update changes one pointer from the old node to the new one. A program finds one of them. The kernel keeps the old node until all programs that can see it end. |
 | Change in place | `pods`, the flags in `peers`, all labels | A small eBPF program, which the agent starts, writes each word of the entry one time. |
-| No replacement | `volumes`, `tasks`, `task_socks` | An entry keeps its key. If a volume gets a different label, this label joins the pod directly. |
+| No replacement | `volumes`, `tasks`, `task_socks`, `unix_socks` | An entry keeps its key. If a volume gets a different label, this label joins the pod directly. |
 | Safe absence | `clients`, `flow_labels`, `flows` | If two lookups find nothing, the program denies the traffic or applies the guards. |
 | Safe absence | `geneve_keys` | The receiver drops the packet. The sender uses the other key or drops the packet. |
 | Safe absence | `listeners` | The connection goes to the application, as before the start of the wire proxy. See [Inbound connections](datapath-flows.md#inbound-connections). |

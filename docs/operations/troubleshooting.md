@@ -104,7 +104,7 @@ If the containers run but are not ready, they wait for the controller. The path 
 
 ## A pod has no network
 
-The kernel drops all packets of a pod until the agent registers it. The connections of the pod have a timeout, its DNS queries fail, and other pods cannot connect to it. A pod with `hostNetwork: true` does not have this symptom.
+The kernel drops all packets of a pod until the agent registers it. The connections of the pod have a timeout, its DNS queries fail, and other pods cannot connect to it. A connection to a Unix socket of a different pod fails with `EPERM`. A pod with `hostNetwork: true` does not have this symptom.
 
 ```sh
 laminarctl flows --node node-a
@@ -173,6 +173,8 @@ laminarctl flows --namespace claims-prod --pod claims-triage-agent-0
 | `connect` or `sendto`, `VIOLATION` with a guard | The guard does not accept the label. | Compare `LABEL` with the bounds of the guard. See [Correct a violation](#correct-a-violation). |
 | `sendto`, `VIOLATION` with empty `RULES` and with a destination | UDP or a different protocol cannot carry the label to a governed pod or to a Service. | Use TCP, or enable Geneve. |
 | `socket`, `VIOLATION` with empty `RULES` and without a destination | The kernel cannot check the packets of this socket type, for example `AF_PACKET`. Governed pods cannot use it. | Run tools such as `tcpdump` on the node and not in the pod. |
+| `sendmsg`, `VIOLATION` with empty `RULES` and without a destination | The process sends an open file (`SCM_RIGHTS`) to a different governed pod through a Unix socket. | Send the data and not the file. |
+| `connect` or `sendto` to a Unix socket, `UNREGISTERED` | One of the two pods is not registered. | See [A pod has no network](#a-pod-has-no-network). |
 | All operations, `MAP_FULL` | A map in the kernel is full. | Decrease the number of pods or open connections on the node. See [Kernel and scale](../limits.md#kernel-and-scale). |
 | All operations, without an event | The cause is not Laminar. Capabilities, seccomp, and AppArmor give the same error. | Examine `securityContext` of the pod. |
 

@@ -159,6 +159,7 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 | A second connection or a listener on an accepted socket | `TestReusedSocket` |
 | Child cgroups | `TestCgroupLevels` |
 | A pod with the annotation of a mirror pod | `TestMirrorPod` |
+| A Unix socket in a shared volume | `TestUnixSocket`, `TestUnixSocketAnswer`, `TestUnixSocketLateLabel`, `TestUnixSocketWaitingReader`, `TestUnixSocketWithFile`, `TestUnixSocketUnregistered` |
 | A second volume with the name of a PersistentVolume | `TestPodLabels`, `TestVolumeLabel` |
 | A different image in the pod of a declassifier | `TestNewContainerOfDeclassifier`, `TestImageHistory`, `TestAttestationEnds`, `declassifier_lowers_the_label` |
 | Forged and replayed envelopes | `envelope_is_valid_one_time_and_for_one_request`, `http_removes_reserved_headers_and_carries_labels` |

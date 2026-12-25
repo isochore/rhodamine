@@ -86,7 +86,8 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | Let the kernel send the data, as an ICMP error or as the answer to a false source address | The guards for the source address apply to each packet of a pod to itself. A pod with a label cannot send an ICMP error to a governed pod. | A permitted host that [answers to a false address](../limits.md#data-that-laminar-does-not-see). Use a CNI that drops such packets. |
 | Change the data of a packet after the check, through memory from `sendfile`, `splice`, or `MSG_ZEROCOPY` | A program at each interface of the pod copies the data and applies the guards again. | An interface that the pod got after its registration, and [other conditions](../limits.md#data-that-laminar-does-not-see). Before Linux 6.6, `CAP_NET_ADMIN` can remove the program. |
 | Create a child cgroup to lose the label | The kernel finds the pod from the ancestor cgroup | None |
-| Send data before the pod has a label | The packets of an unregistered pod are dropped | A pod that ran before the agent. The condition `PodsConfined` reports it. |
+| Send data to a different pod through a Unix socket in a shared volume | The other pod gets the label before it can read the data. A process hook denies messages with files between governed pods. | A pod without a policy, and a node without process hooks. See [Limits](../limits.md#data-that-laminar-does-not-see). |
+| Send data before the pod has a label | The packets of an unregistered pod are dropped, and it cannot use the Unix socket of a different pod | A pod that ran before the agent. The condition `PodsConfined` reports it. |
 | Put data into the name of a DNS query | The proxy gets all traffic to port 53, and an external name is a flow to the internet | A pod whose label the guard accepts can still send queries. |
 | Send a false `x-laminar-*` header or envelope | The proxy removes the headers of the application. An envelope in a tunnel has a MAC with a key that the application does not have. | None |
 | Take the port of the proxy while it does not run | The proxy marks its sockets, and the kernel puts a stamp on each packet between a client and such a socket. It drops data without the stamp. | The connections of the pod fail. |
@@ -178,6 +179,7 @@ These paths carry data without a label, and no guard applies to them:
 * `kubectl exec`, `attach`, and `port-forward`, and the logs of a container
 * the termination message of a container, and some answers to probes, which the kubelet copies to the API
 * a write to a volume, and a shared store with data of more than one type
+* a Unix socket of a pod without a policy, or of a process of the node
 * a file system that is mounted in a volume after the registration of the pod
 * a pod that no policy selects, after it received data
 * a process of the node that is not in a pod, for example a proxy that `systemd` starts

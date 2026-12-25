@@ -282,7 +282,7 @@ The agent examines the kernel at its start and does not compare version numbers.
 
 | Capability | Needs | Without it |
 | :--- | :--- | :--- |
-| Process hooks | A kernel with the BPF LSM (Linux Security Module), or with `fmod_ret` programs. Both give the same function. `fmod_ret` needs `CONFIG_FUNCTION_TRACER`, and Linux 6.4 on arm64. | A pod gets the labels of its Secrets and volumes at its registration, and not at the first read. `AF_PACKET` sockets are not blocked. |
+| Process hooks | A kernel with the BPF LSM (Linux Security Module), or with `fmod_ret` programs. Both give the same function. `fmod_ret` needs `CONFIG_FUNCTION_TRACER`, and Linux 6.4 on arm64. | A pod gets the labels of its Secrets and volumes at its registration, and not at the first read. `AF_PACKET` sockets are not blocked. Data in a Unix socket between two pods has no label. |
 | `TaskScope` | Process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
 | Geneve | `tcx`, which is in Linux 6.6 | A pod with a label cannot send UDP to a governed pod. |
 

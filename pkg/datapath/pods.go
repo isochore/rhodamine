@@ -170,6 +170,15 @@ func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 		return nil
 	}
 	delete(pods, cgroupID)
+	// A different pod can still read data that this pod sent to a Unix socket.
+	if _, err := matches(m[coreMapUnixSocks], func(_ *uint64, ends *coreUnixEnds) bool {
+		if p, ok := pods[ends.Peer]; ok && ends.Owner == cgroupID {
+			d.Join(p.Slot, d.Label(entry.Slot))
+		}
+		return false
+	}); err != nil {
+		return err
+	}
 	shared := false
 	for _, p := range pods {
 		shared = shared || p.Slot == entry.Slot

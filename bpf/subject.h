@@ -37,6 +37,25 @@ static __always_inline __u64 current_ancestor(void *ctx, int level)
 	return bpf_get_current_ancestor_cgroup_id(level);
 }
 
+/* The cgroup of the process that made the socket. ctx can be a pointer without a type. */
+static __always_inline __u64 sock_ancestor(void *ctx, int level)
+{
+	struct cgroup *ancestor, *cgroup = BPF_CORE_READ((struct sock *)ctx, sk_cgrp_data.cgroup);
+	__u64 id = 0;
+
+	if (BPF_CORE_READ(cgroup, level) < level)
+		return 0;
+	if (bpf_core_field_exists(struct cgroup___ids, ancestor_ids)) {
+		bpf_probe_read_kernel(&id, sizeof(id),
+				      (void *)cgroup + bpf_core_field_offset(struct cgroup___ids, ancestor_ids) + level * 8);
+		return id;
+	}
+	if (bpf_probe_read_kernel(&ancestor, sizeof(ancestor),
+				  (void *)cgroup + bpf_core_field_offset(struct cgroup, ancestors) + level * 8))
+		return 0;
+	return BPF_CORE_READ(ancestor, kn, id);
+}
+
 static __always_inline int find_kubepods(void *ctx, ancestor_fn ancestor)
 {
 	int level = kubepods_level;
