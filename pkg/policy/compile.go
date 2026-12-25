@@ -328,6 +328,13 @@ func (c *compiler) guardItem(p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuar
 	for _, tool := range g.Target.MCPTools {
 		guard.McpTools = append(guard.McpTools, string(tool))
 	}
+	for _, field := range g.Target.JSONFields {
+		values := make([]string, len(field.Values))
+		for i, value := range field.Values {
+			values[i] = string(value)
+		}
+		guard.JsonFields = append(guard.JsonFields, &pb.JsonField{Name: field.Name, Values: values})
+	}
 	declassify := g.OnViolation.Action == v1alpha1.RedirectToDeclassifier
 	if declassify {
 		guard.Action = pb.SinkGuard_ACTION_REDIRECT_TO_DECLASSIFIER
@@ -335,7 +342,7 @@ func (c *compiler) guardItem(p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuar
 	}
 	// The kernel would refuse the connection before the proxy could send the request to
 	// the declassifier.
-	proxied := declassify || len(guard.HttpMethods) > 0 || len(guard.McpTools) > 0
+	proxied := declassify || len(guard.HttpMethods) > 0 || len(guard.McpTools) > 0 || len(guard.JsonFields) > 0
 	return item{name: name, guard: guard, bounds: bounds, proxied: proxied, redirect: proxied}, errors.Join(errS, errI)
 }
 

@@ -23,7 +23,7 @@ use crate::maps::TCP;
 use crate::messages::{Envelopes, EventStream, Messages};
 use crate::node::{Description, Node};
 use crate::pod::{Connection, Pod, Subject, Task};
-use crate::policy::{Traffic, Violation};
+use crate::policy::{Json, Traffic, Violation};
 use crate::relay::{
     Early, Gate, Guarded, Intake, Io, Prefixed, Protocol, Remote, Stream, Tracked, Watched, denied,
     first_bytes, relay, supervise,
@@ -446,10 +446,8 @@ impl Outbound {
             .subject
             .with_lease(lease.and_then(|id| pod.leases.find(id.as_bytes())));
 
-        let rules = self
-            .remote
-            .rules(node, &pod.policy().map_err(internal)?)
-            .map_err(internal)?;
+        let policy = pod.policy().map_err(internal)?;
+        let rules = self.remote.rules(node, &policy).map_err(internal)?;
         let dial = Dial {
             opaque: false,
             h2: version == http::Version::HTTP_2,
@@ -461,16 +459,29 @@ impl Outbound {
             },
         };
         let in_cluster = read(&node.store).is_internal(self.remote.address);
+        let mut json_fields = rules.json_fields();
+        if in_cluster {
+            // The endpoint of a Service can have more rules.
+            let more = policy
+                .json_fields
+                .iter()
+                .filter(|f| !json_fields.contains(f));
+            json_fields.extend(more.cloned().collect::<Vec<_>>());
+        }
         let is_empty = body.is_end_stream();
         let kind = |head: &request::Parts| {
             let is_event = in_cluster && cloudevents::is_event(&head.headers);
             let is_rpc = !is_event && head.method == Method::POST && web::is_json(&head.headers);
             (is_event, is_rpc)
         };
+        let has_json = |head: &request::Parts| {
+            !json_fields.is_empty() && lattice::is_json(web::pairs(&head.headers))
+        };
         let (is_event, is_rpc) = kind(&head);
+        let is_read = is_event || is_rpc && (in_cluster || rules.has_tools()) || has_json(&head);
         let body = if is_empty {
             Ok(Bytes::new())
-        } else if is_event || is_rpc && (in_cluster || rules.has_tools()) {
+        } else if is_read {
             web::collect(node, pod, web::stream(body))
                 .await
                 .map_err(|_| INCOMPLETE)?
@@ -492,12 +503,26 @@ impl Outbound {
                 }
                 _ => None,
             };
+            let mut json = Json::new(if has_json(head) { &json_fields } else { &[] });
+            match body {
+                Ok(data) if data.is_empty() => json = Json::Empty,
+                Ok(data) => {
+                    web::parse(data, || json.read(Some(data)));
+                    json.read(None);
+                }
+                // The gate reads each part before the server gets it.
+                Err(_) => {}
+            }
             match relayed {
                 true => Traffic::Opaque,
                 false => {
                     let methods =
                         lattice::request_methods(head.method.as_str().as_bytes(), headers());
-                    Traffic::Http { methods, tools }
+                    Traffic::Http {
+                        methods,
+                        tools,
+                        json,
+                    }
                 }
             }
         };
@@ -588,7 +613,14 @@ impl Outbound {
             }
             Err(stream) => {
                 let mut gate = gate.clone();
-                web::checked(stream, move || gate.chunk())
+                if has_json(&head) {
+                    let read = move |part: Option<&[u8]>| {
+                        web::parse(part.unwrap_or_default(), || gate.read(part))
+                    };
+                    web::checked(web::examined(stream, read), || Ok(()))
+                } else {
+                    web::checked(stream, move || gate.chunk())
+                }
             }
         };
         let mut again = gate.clone();

@@ -262,6 +262,48 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
+                        jsonFields:
+                          description: |-
+                            JSONFields are the members in the JSON body of a request that the guard applies
+                            to. The guard also applies to a body that is not one JSON document with the content
+                            type application/json, but not to a request without a body. If the list is absent,
+                            the guard applies to all traffic.
+                          items:
+                            description: JSONField selects a member of the objects
+                              in a JSON document, at each depth.
+                            properties:
+                              name:
+                                description: |-
+                                  Name is the name of the member. The comparison ignores the case, "_", "-", and
+                                  spaces, because some parsers do the same.
+                                maxLength: 128
+                                pattern: '[^ _-]'
+                                type: string
+                              values:
+                                description: |-
+                                  Values are the values of the member that the guard applies to. A number matches
+                                  each pattern, an array matches if one of its elements matches, and an object does
+                                  not match. If the list is absent, each value matches.
+                                items:
+                                  description: |-
+                                    JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+                                    comparison ignores the case, white space, and control characters.
+                                  maxLength: 100
+                                  pattern: ^[!-~]+$
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                type: array
+                                x-kubernetes-list-type: set
+                            required:
+                            - name
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
                         kubernetesService:
                           description: |-
                             KubernetesService selects all addresses of a Service: the service ports on its
@@ -354,10 +396,10 @@ spec:
                           || has(self.mcpServers)
                       - message: excludeCIDRs needs cidrBlocks
                         rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
-                      - message: httpMethods, mcpTools, and mcpServers need HTTP,
-                          so protocol must not be set
+                      - message: httpMethods, mcpTools, jsonFields, and mcpServers
+                          need HTTP, so protocol must not be set
                         rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
-                          || has(self.mcpServers))'
+                          || has(self.jsonFields) || has(self.mcpServers))'
                       - message: tls.mode Originate needs HTTP, so protocol must not
                           be set
                         rule: '!has(self.protocol) || !has(self.tls) || !has(self.tls.mode)
@@ -471,6 +513,48 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
+                        jsonFields:
+                          description: |-
+                            JSONFields are the members in the JSON body of a request that the guard applies
+                            to. The guard also applies to a body that is not one JSON document with the content
+                            type application/json, but not to a request without a body. If the list is absent,
+                            the guard applies to all traffic.
+                          items:
+                            description: JSONField selects a member of the objects
+                              in a JSON document, at each depth.
+                            properties:
+                              name:
+                                description: |-
+                                  Name is the name of the member. The comparison ignores the case, "_", "-", and
+                                  spaces, because some parsers do the same.
+                                maxLength: 128
+                                pattern: '[^ _-]'
+                                type: string
+                              values:
+                                description: |-
+                                  Values are the values of the member that the guard applies to. A number matches
+                                  each pattern, an array matches if one of its elements matches, and an object does
+                                  not match. If the list is absent, each value matches.
+                                items:
+                                  description: |-
+                                    JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+                                    comparison ignores the case, white space, and control characters.
+                                  maxLength: 100
+                                  pattern: ^[!-~]+$
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                type: array
+                                x-kubernetes-list-type: set
+                            required:
+                            - name
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
                         kubernetesService:
                           description: |-
                             KubernetesService selects all addresses of a Service: the service ports on its
@@ -563,10 +647,10 @@ spec:
                           || has(self.mcpServers)
                       - message: excludeCIDRs needs cidrBlocks
                         rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
-                      - message: httpMethods, mcpTools, and mcpServers need HTTP,
-                          so protocol must not be set
+                      - message: httpMethods, mcpTools, jsonFields, and mcpServers
+                          need HTTP, so protocol must not be set
                         rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
-                          || has(self.mcpServers))'
+                          || has(self.jsonFields) || has(self.mcpServers))'
                       - message: tls.mode Originate needs HTTP, so protocol must not
                           be set
                         rule: '!has(self.protocol) || !has(self.tls) || !has(self.tls.mode)
@@ -583,8 +667,10 @@ spec:
                   - name
                   type: object
                   x-kubernetes-validations:
-                  - message: httpMethods and mcpTools are valid only in a sink guard
-                    rule: '!has(self.match.httpMethods) && !has(self.match.mcpTools)'
+                  - message: httpMethods, mcpTools, and jsonFields are valid only
+                      in a sink guard
+                    rule: '!has(self.match.httpMethods) && !has(self.match.mcpTools)
+                      && !has(self.match.jsonFields)'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

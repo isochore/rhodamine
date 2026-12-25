@@ -283,6 +283,7 @@ _Appears in:_
 | `ports` _integer array_ | Ports are TCP and UDP ports. For a Service, they are service ports. If the list<br />is absent, all ports match. |  | MaxItems: 64 <br />MinItems: 1 <br />items:Maximum: 65535 <br />items:Minimum: 1 <br />Optional: \{\} <br /> |
 | `httpMethods` _[HTTPMethod](#httpmethod) array_ | HTTPMethods are the methods that the guard applies to. If the list is absent, the<br />guard applies to all traffic. |  | MaxItems: 16 <br />MaxLength: 32 <br />MinItems: 1 <br />Pattern: `^[A-Z][A-Z-]*$` <br />Optional: \{\} <br /> |
 | `mcpTools` _[MCPToolPattern](#mcptoolpattern) array_ | MCPTools are the names of the MCP tools that the guard applies to. The characters<br />* and ? are wildcards. If the list is absent, the guard applies to all traffic. |  | MaxItems: 64 <br />MaxLength: 128 <br />MinItems: 1 <br />Pattern: `^[A-Za-z0-9_./*?-]+$` <br />Optional: \{\} <br /> |
+| `jsonFields` _[JSONField](#jsonfield) array_ | JSONFields are the members in the JSON body of a request that the guard applies<br />to. The guard also applies to a body that is not one JSON document with the content<br />type application/json, but not to a request without a body. If the list is absent,<br />the guard applies to all traffic. |  | MaxItems: 16 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `protocol` _[Protocol](#protocol)_ | Protocol is the message protocol of the peer. HTTP, MCP, and A2A are detected and<br />need no declaration. |  | Enum: [Kafka NATS] <br />Optional: \{\} <br /> |
 | `tls` _[TLSOptions](#tlsoptions)_ | TLS selects how the wire proxy handles TLS. |  | Optional: \{\} <br /> |
 
@@ -509,6 +510,39 @@ _Validation:_
 _Appears in:_
 - [SinkGuard](#sinkguard)
 - [Source](#source)
+
+
+
+#### JSONField
+
+
+
+JSONField selects a member of the objects in a JSON document, at each depth.
+
+
+
+_Appears in:_
+- [Destination](#destination)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name is the name of the member. The comparison ignores the case, "_", "-", and<br />spaces, because some parsers do the same. |  | MaxLength: 128 <br />Pattern: `[^ _-]` <br />Required: \{\} <br /> |
+| `values` _[JSONValuePattern](#jsonvaluepattern) array_ | Values are the values of the member that the guard applies to. A number matches<br />each pattern, an array matches if one of its elements matches, and an object does<br />not match. If the list is absent, each value matches. |  | MaxItems: 32 <br />MaxLength: 100 <br />MinItems: 1 <br />Pattern: `^[!-~]+$` <br />Optional: \{\} <br /> |
+
+
+#### JSONValuePattern
+
+_Underlying type:_ _string_
+
+JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+comparison ignores the case, white space, and control characters.
+
+_Validation:_
+- MaxLength: 100
+- Pattern: `^[!-~]+$`
+
+_Appears in:_
+- [JSONField](#jsonfield)
 
 
 

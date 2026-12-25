@@ -135,16 +135,22 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 		return d, policyInput{}
 	}
 	methods := requestMethods(r.Method, headers)
-	tools, known := requestTools(r, headers, methods)
+	body, known := requestBody(r, headers, methods)
+	tools, toolsKnown := []string(nil), known
+	if len(body) > 0 {
+		tools, toolsKnown = mcpTools(headers, body)
+	}
 	apply := func(needsBody bool) {
 		for _, g := range guards {
-			if len(g.McpTools) > 0 == needsBody && guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
+			if (len(g.McpTools) > 0 || len(g.JsonFields) > 0) == needsBody && !from.label.Satisfies(g.bounds) &&
+				guardApplies(g.SinkGuard, methods, tools, toolsKnown) &&
+				(len(g.JsonFields) == 0 || !known || hasJSONField(headers, body, g.JsonFields)) {
 				s.violation(&d, g.SinkGuard)
 			}
 		}
 	}
-	// The Envoy filter decides before it has the body if a guard without mcpTools denies
-	// the request, and the two components must give the same result.
+	// The Envoy filter decides before it has the body if a guard without mcpTools and
+	// jsonFields denies the request, and the two components must give the same result.
 	if apply(false); d.status == http.StatusOK {
 		apply(true)
 	}
@@ -224,20 +230,17 @@ func requestHeaders(r *authv3.AttributeContext_HttpRequest) map[string]string {
 	return headers
 }
 
-// requestTools returns the MCP tools that a request calls. known is false if the
-// request can have a body that Envoy did not send completely.
-func requestTools(r *authv3.AttributeContext_HttpRequest, headers map[string]string, methods []string) (tools []string, known bool) {
-	body := r.RawBody
-	if len(body) == 0 {
-		body = []byte(r.Body)
-	}
+// requestBody returns the body of a request. known is false if the request can have a
+// body that Envoy did not send completely.
+func requestBody(r *authv3.AttributeContext_HttpRequest, headers map[string]string, methods []string) (body []byte, known bool) {
 	if headers[partialBodyHeader] == "true" {
 		return nil, false
 	}
-	if len(body) > 0 {
-		return mcpTools(headers, body)
+	body = r.RawBody
+	if len(body) == 0 {
+		body = []byte(r.Body)
 	}
-	return nil, !canHaveBody(r, headers, methods)
+	return body, len(body) > 0 || !canHaveBody(r, headers, methods)
 }
 
 // canHaveBody reports whether a request can have a body that the enforcer does

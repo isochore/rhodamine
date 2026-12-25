@@ -1,6 +1,6 @@
 # TLS interception
 
-A guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` needs the content of a request. If the application uses HTTPS, the wire proxy sees only encrypted data, and each guard of the destination applies to all requests. The field `tls.mode` lets the proxy read these requests.
+A guard with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier` needs the content of a request. If the application uses HTTPS, the wire proxy sees only encrypted data, and each guard of the destination applies to all requests. The field `tls.mode` lets the proxy read these requests.
 
 ## Select the mode
 

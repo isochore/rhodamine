@@ -7,7 +7,9 @@ use hickory_proto::op::{Message, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use lattice::proto::sink_guard::Action;
-use lattice::proto::{DeclassifierBinding, Protocol, PublicKey, SinkGuard, Usage, resource};
+use lattice::proto::{
+    DeclassifierBinding, JsonField, Protocol, PublicKey, SinkGuard, Usage, resource,
+};
 use lattice::{http_binding, message_binding};
 use prost::Message as _;
 use serde_json::{Value, json};
@@ -99,6 +101,108 @@ async fn guard_on_a_tool_selects_calls() {
         let headers = request.headers_mut();
         headers.insert("content-type", kind.parse().unwrap());
         assert_eq!(text(send(&mut http, request).await).await.0, want, "{kind}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn guard_on_a_json_field_selects_bodies() {
+    let host = TestNode::new().await;
+    let external = host.external("external");
+    let inside = host.pod("inside", sandbox(2, vec![])).await;
+    let ip = [10, 0, 0, 120].into();
+    connections::service(&host, ip, &[&inside]).await;
+    let guarded = |mut target: node::Target| {
+        let field = |name: &str, values: &[&str]| JsonField {
+            name: name.into(),
+            values: values.iter().map(|v| (*v).into()).collect(),
+        };
+        target.sink(SinkGuard {
+            name: "ns/policy/guard".into(),
+            bounds: Some(node::ceiling(64)),
+            json_fields: vec![field("mcp_servers", &[]), field("type", &["web_*"])],
+            ..Default::default()
+        });
+        target
+    };
+    let targets = vec![
+        guarded(only(&external).remove(0)),
+        guarded(only(&inside).remove(0)),
+        target("10.0.0.120", 80),
+    ];
+    let client = host.pod("client", sandbox(1, targets)).await;
+    client.taint(SECRET);
+    let (sender, mut complete) = mpsc::unbounded_channel();
+    for app in [&external, &inside] {
+        let sender = sender.clone();
+        serve(app.listen(80), move |request| {
+            let sender = sender.clone();
+            async move {
+                let body = request.into_body().collect().await;
+                if let Ok(body) = body {
+                    sender.send(body.to_bytes().len()).unwrap();
+                }
+                Response::new(web::full(""))
+            }
+        });
+    }
+    let put = |kind: &str, body: String| {
+        let request = Request::put("/v1/messages").header("host", "api.test");
+        let request = request.header("content-type", kind);
+        request.body(web::full(body)).unwrap()
+    };
+    let json = "application/json";
+    let long = |end: &str| format!(r#"{{"text":"{}"{end}"#, "a".repeat(5 << 20));
+    for (name, kind, body, want) in [
+        (
+            "no field",
+            json,
+            r#"{"type":"text"}"#.into(),
+            StatusCode::OK,
+        ),
+        (
+            "a member",
+            json,
+            r#"{"mcpServers":[]}"#.into(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "a value",
+            json,
+            r#"[{"type":"web_search"}]"#.into(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "not JSON",
+            json,
+            "{} mcp_servers".into(),
+            StatusCode::FORBIDDEN,
+        ),
+        ("a form", "text/plain", "a".into(), StatusCode::FORBIDDEN),
+        ("no body", "text/plain", String::new(), StatusCode::OK),
+        ("a stream", json, long("}"), StatusCode::OK),
+        (
+            "the end of a stream",
+            json,
+            long(r#","mcp_servers":[]}"#),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "an incomplete stream",
+            json,
+            long(""),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        for to in [external.at(80), SocketAddr::new(ip, 80)] {
+            let mut http = http1(client.dial(to).unwrap()).await;
+            let length = body.len();
+            let status = send(&mut http, put(kind, body.clone())).await.status();
+            assert_eq!(status, want, "{name} to {to}");
+            let got = complete.try_recv().ok();
+            let is_complete = status == StatusCode::OK;
+            assert_eq!(got, is_complete.then_some(length), "{name} to {to}");
+        }
     }
 }
 

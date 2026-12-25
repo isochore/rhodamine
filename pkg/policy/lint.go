@@ -152,7 +152,8 @@ func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, r
 		g.Bounds.MinIntegrityTier == 0 && in.Dictionary != nil && mask == allCompartments(in.Dictionary) {
 		report(g.Name, NoEffect, "the bounds accept all labels")
 	}
-	needsHTTP := len(g.Target.HTTPMethods) > 0 || len(g.Target.MCPTools) > 0 || g.OnViolation.Action == v1alpha1.RedirectToDeclassifier
+	needsHTTP := len(g.Target.HTTPMethods) > 0 || len(g.Target.MCPTools) > 0 || len(g.Target.JSONFields) > 0 ||
+		g.OnViolation.Action == v1alpha1.RedirectToDeclassifier
 	if !needsHTTP || tlsMode(&g.Target) != 0 {
 		return
 	}

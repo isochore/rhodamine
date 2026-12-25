@@ -215,7 +215,8 @@ impl Target {
     }
 
     pub fn sink(&mut self, sink: proto::SinkGuard) {
-        if sink.http_methods.is_empty() && sink.mcp_tools.is_empty() {
+        let methods = sink.http_methods.is_empty();
+        if methods && sink.mcp_tools.is_empty() && sink.json_fields.is_empty() {
             self.rule.enforce = sink.bounds;
         }
         self.rule.opaque_enforce = sink.bounds;

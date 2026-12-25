@@ -58,10 +58,10 @@ pub fn request_methods<'a>(
     methods
 }
 
-/// Reports whether the L7 conditions of a guard match a request. `methods` is the
-/// result of [`request_methods`]. `tools` has the names of the MCP tools that the
-/// request calls, or `None` if the evaluator cannot know them. A condition matches
-/// if its values are not known.
+/// Reports whether the L7 conditions of a guard, except `jsonFields`, match a request.
+/// `methods` is the result of [`request_methods`]. `tools` has the names of the MCP
+/// tools that the request calls, or `None` if the evaluator cannot know them. A
+/// condition matches if its values are not known.
 #[must_use]
 pub fn guard_applies(guard: &SinkGuard, methods: &[String], tools: Option<&[String]>) -> bool {
     let method_matches = guard.http_methods.is_empty()
@@ -126,6 +126,22 @@ pub fn is_utf8<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bo
             true
         }
     })
+}
+
+/// Reports whether each server reads the body of a message as JSON in UTF-8. A server
+/// can find different members in a form with the same bytes. `headers` are those of
+/// [`is_utf8`].
+#[must_use]
+pub fn is_json<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
+    let mut has_type = false;
+    let headers = headers.into_iter().inspect(|(name, value)| {
+        let essence = value.split(|b| *b == b';').next().unwrap_or(value);
+        has_type |= same_header(name, "content-type")
+            && essence
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"application/json");
+    });
+    is_utf8(headers) && has_type
 }
 
 fn has_utf8_charset(content_type: &[u8]) -> bool {
@@ -228,15 +244,24 @@ pub fn members<'a, const N: usize>(
     Ok(found)
 }
 
-// For example, encoding/json/v2 of Go can ignore `_` and `-`, and fastjson2 of Java also spaces.
-// The two characters outside ASCII are equal to `s` and `k` in Unicode case folding.
-fn fold(name: &str) -> impl Iterator<Item = char> {
-    let letters = name.chars().filter(|c| !matches!(c, '_' | '-' | ' '));
-    letters.map(|c| match c {
+/// Returns one form for all names that some parser reads as the same name.
+pub(crate) fn fold(name: &str) -> impl Iterator<Item = char> {
+    name.chars().filter_map(fold_letter)
+}
+
+/// Returns `None` for a separator. For example, encoding/json/v2 of Go can ignore `_` and
+/// `-`, and fastjson2 of Java also spaces.
+pub(crate) fn fold_letter(c: char) -> Option<char> {
+    (!matches!(c, '_' | '-' | ' ')).then(|| fold_case(c))
+}
+
+/// The two characters outside ASCII are equal to `s` and `k` in Unicode case folding.
+pub(crate) fn fold_case(c: char) -> char {
+    match c {
         '\u{17f}' => 's',
         '\u{212a}' => 'k',
         c => c.to_ascii_lowercase(),
-    })
+    }
 }
 
 /// Returns the value of `x-rhodamine-declassifier-uri`: the endpoint of the

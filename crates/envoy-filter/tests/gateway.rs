@@ -89,6 +89,13 @@ fn gateway() -> Gateway {
             mcp_tools: vec!["payout".into()],
             ..guard("audit-tool")
         },
+        proto::SinkGuard {
+            json_fields: vec![proto::JsonField {
+                name: "mcp_servers".into(),
+                values: vec![],
+            }],
+            ..guard("field")
+        },
         redirect("async", "prod/async"),
         redirect("deleted", "prod/deleted"),
         bad,
@@ -318,6 +325,29 @@ fn the_headers_of_a_body_select_the_guards() {
         let config = config("internal", &["payout"]);
         let outcome = gateway().check(&config, TAINTED, &headers, Part::Body(Some(body)));
         assert_eq!(outcome.denial.map(|d| d.status), want, "{name}: {value}");
+    }
+}
+
+#[test]
+fn a_field_of_the_body_selects_the_guards() {
+    let gateway = gateway();
+    let config = config("internal", &["field"]);
+    assert!(gateway.needs_body(&config));
+    for (kind, part, want) in [
+        ("application/json", Part::Headers, None),
+        ("application/json", Part::Body(None), Some(403)),
+        ("application/json", Part::Body(Some(br#"{"a":1}"#)), None),
+        (
+            "application/json",
+            Part::Body(Some(br#"{"mcpServers":1}"#)),
+            Some(403),
+        ),
+        ("text/plain", Part::Body(Some(br#"{"a":1}"#)), Some(403)),
+    ] {
+        let headers = [(":method", "POST"), ("content-type", kind)];
+        let headers = headers.map(|(n, v)| (n.to_owned(), v.to_owned().into()));
+        let outcome = gateway.check(&config, TAINTED, &headers, part);
+        assert_eq!(outcome.denial.map(|d| d.status), want, "{kind}: {part:?}");
     }
 }
 

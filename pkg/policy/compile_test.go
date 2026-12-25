@@ -631,6 +631,8 @@ func TestLeaseScopeNeedsProxy(t *testing.T) {
 	target := cidrs("10.0.0.1/32")
 	post := target
 	post.HTTPMethods = []v1alpha1.HTTPMethod{"POST"}
+	field := target
+	field.JSONFields = []v1alpha1.JSONField{{Name: "mcp_servers"}}
 	kafka := target
 	kafka.Protocol = v1alpha1.ProtocolKafka
 	src := []v1alpha1.Source{source("s", target, v1alpha1.LatticeLabel{SecrecyTier: 128})}
@@ -651,6 +653,7 @@ func TestLeaseScopeNeedsProxy(t *testing.T) {
 		{"open_guard", "10.0.0.1", newPolicy("p", nil, open("g", target)), effect{false, false, true, true}, effect{true, false, false, true}},
 		{"open_protocol_guard", "10.0.0.1", newPolicy("p", nil, open("g", kafka)), effect{true, true, true, true}, effect{true, false, false, true}},
 		{"open_l7_guard", "10.0.0.1", newPolicy("p", nil, open("g", post)), effect{true, true, false, true}, effect{true, true, false, true}},
+		{"open_field_guard", "10.0.0.1", newPolicy("p", nil, open("g", field)), effect{true, true, false, true}, effect{true, true, false, true}},
 		{"open_l7_guard_and_source", "10.0.0.1", newPolicy("p", src, open("g", post)), effect{true, true, false, true}, effect{true, false, false, true}},
 		{"open_l7_guard_and_guard", "10.0.0.1", newPolicy("p", nil, open("a", post), open("b", target)), effect{true, true, true, true}, effect{true, false, false, true}},
 		{"external_label", "203.0.113.7", newPolicy("p", nil), effect{}, effect{Redirect: true}},

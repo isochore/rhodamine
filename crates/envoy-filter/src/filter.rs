@@ -272,7 +272,7 @@ impl HttpContext for Stream {
         if needs_body && !self.denied {
             // By default, Envoy does not give the body to a filter that stops at the
             // headers. The upstream can thus receive the headers of a request that a
-            // guard with `mcpTools` denies, but never a byte of its body.
+            // guard with `mcpTools` or `jsonFields` denies, but never a byte of its body.
             self.pending = Some(request);
         }
         action
@@ -283,7 +283,7 @@ impl HttpContext for Stream {
         if waits {
             return Action::Pause;
         }
-        // A request without a body calls no tool.
+        // A request without a body calls no tool and has no field.
         let Some(request) = self.pending.take().filter(|_| body_size > 0) else {
             return Action::Continue;
         };

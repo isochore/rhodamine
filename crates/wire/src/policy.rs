@@ -5,13 +5,14 @@ use std::io;
 use std::sync::Arc;
 
 use lattice::proto::{self, sink_guard::Action};
-use lattice::{Guard, Label, OutOfRange, guard_applies};
+use lattice::{Guard, JsonFields, Label, OutOfRange, Scan, guard_applies};
 
 /// A guard with its L7 condition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sink {
     pub guard: proto::SinkGuard,
     pub bounds: Guard,
+    pub json_fields: Arc<JsonFields>,
 }
 
 /// The effect of a policy set on one destination.
@@ -46,6 +47,8 @@ pub struct Policy {
     ports: HashMap<(u32, u32), HashSet<u32>>,
     external: u32,
     rules: Vec<Arc<Rule>>,
+    /// The result of [`Rules::json_fields`] for all rules.
+    pub json_fields: Vec<Arc<JsonFields>>,
 }
 
 impl Policy {
@@ -61,7 +64,13 @@ impl Policy {
                 .or_default()
                 .insert(f.rule);
         }
+        let rules: Vec<_> = set
+            .rules
+            .iter()
+            .map(|r| Rule::new(r, set.dictionary_epoch).map(Arc::new))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
+            json_fields: json_fields(&rules),
             id: set.kernel_id,
             epoch: set.dictionary_epoch,
             granularity: set.granularity(),
@@ -69,11 +78,7 @@ impl Policy {
             fqdns,
             ports,
             external: set.external_rule,
-            rules: set
-                .rules
-                .iter()
-                .map(|r| Rule::new(r, set.dictionary_epoch).map(Arc::new))
-                .collect::<Result<_, _>>()?,
+            rules,
         })
     }
 
@@ -170,6 +175,7 @@ impl Sink {
     fn new(s: &proto::SinkGuard) -> Result<Self, OutOfRange> {
         Ok(Self {
             bounds: s.bounds.as_ref().try_into()?,
+            json_fields: Arc::new(JsonFields::new(&s.json_fields)),
             guard: s.clone(),
         })
     }
@@ -177,9 +183,18 @@ impl Sink {
     fn applies(&self, traffic: &Traffic) -> bool {
         match traffic {
             Traffic::Opaque => true,
-            Traffic::Other => self.guard.http_methods.is_empty() && self.guard.mcp_tools.is_empty(),
-            Traffic::Http { methods, tools } => {
+            Traffic::Other => {
+                self.guard.http_methods.is_empty()
+                    && self.guard.mcp_tools.is_empty()
+                    && self.json_fields.is_empty()
+            }
+            Traffic::Http {
+                methods,
+                tools,
+                json,
+            } => {
                 guard_applies(&self.guard, methods, tools.as_deref())
+                    && (self.json_fields.is_empty() || json.matches(&self.json_fields))
             }
         }
     }
@@ -200,9 +215,70 @@ pub enum Traffic {
         methods: Vec<String>,
         /// The MCP tools that the request calls. `None` if the proxy cannot know them.
         tools: Option<Vec<String>>,
+        json: Json,
     },
     /// The proxy parsed it, and it is not a request: a response or a DNS query.
     Other,
+}
+
+/// What the proxy knows about the body of a request, for `jsonFields`.
+#[derive(Clone, Debug)]
+pub enum Json {
+    /// The request has no body.
+    Empty,
+    /// The comparison with some `jsonFields`. All others match.
+    Scans(Vec<(Arc<JsonFields>, Scan)>),
+}
+
+impl Json {
+    /// Starts the comparison with some `jsonFields`.
+    pub fn new(fields: &[Arc<JsonFields>]) -> Self {
+        Self::Scans(
+            fields
+                .iter()
+                .map(|f| (f.clone(), Scan::default()))
+                .collect(),
+        )
+    }
+
+    /// Reads a part of the body, or its end. Returns true if more `jsonFields` match.
+    pub fn read(&mut self, part: Option<&[u8]>) -> bool {
+        let Self::Scans(scans) = self else {
+            return false;
+        };
+        let mut has_changed = false;
+        for (fields, scan) in scans.iter_mut().filter(|(_, scan)| !scan.is_match()) {
+            match part {
+                Some(part) => scan.push(fields, part),
+                None => scan.finish(),
+            }
+            has_changed |= scan.is_match();
+        }
+        has_changed
+    }
+
+    fn matches(&self, fields: &Arc<JsonFields>) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Scans(scans) => {
+                let mut scans = scans.iter();
+                scans
+                    .find(|(f, _)| f == fields)
+                    .is_none_or(|(_, scan)| scan.is_match())
+            }
+        }
+    }
+}
+
+/// The different `jsonFields` of the guards in some rules.
+fn json_fields<'a>(rules: impl IntoIterator<Item = &'a Arc<Rule>>) -> Vec<Arc<JsonFields>> {
+    let mut all = Vec::new();
+    for sink in rules.into_iter().flat_map(|r| &r.sinks) {
+        if !sink.json_fields.is_empty() && !all.contains(&sink.json_fields) {
+            all.push(sink.json_fields.clone());
+        }
+    }
+    all
 }
 
 /// The rules for one destination, by index. Two policy sets can have different rules with one index.
@@ -241,6 +317,11 @@ impl Rules {
     pub fn has_tools(&self) -> bool {
         self.iter()
             .any(|r| r.sinks.iter().any(|s| !s.guard.mcp_tools.is_empty()))
+    }
+
+    /// The different `jsonFields` of the guards.
+    pub fn json_fields(&self) -> Vec<Arc<JsonFields>> {
+        json_fields(self.iter())
     }
 
     pub fn protocol(&self) -> proto::Protocol {
@@ -384,6 +465,7 @@ mod tests {
         let http = |methods: &[&str], tools| Traffic::Http {
             methods: methods.iter().map(|m| (*m).to_owned()).collect(),
             tools,
+            json: Json::Empty,
         };
         for (traffic, want) in [
             (Traffic::Opaque, vec!["m", "t"]),
@@ -408,6 +490,46 @@ mod tests {
                 "{traffic:?}"
             );
         }
+    }
+
+    #[test]
+    fn json_fields_select_guards() {
+        let guard = |name: &str| proto::SinkGuard {
+            json_fields: vec![proto::JsonField {
+                name: name.into(),
+                values: vec![],
+            }],
+            ..sink(name, &["POST"], &[])
+        };
+        let rules = policy(vec![guard("a"), guard("b")]).rules([1]).unwrap();
+        let low = Label {
+            integrity: 0,
+            ..Label::BOTTOM
+        };
+        let names = |method: &str, json: &Json| {
+            let traffic = Traffic::Http {
+                methods: vec![method.into()],
+                tools: None,
+                json: json.clone(),
+            };
+            let violation = rules.checks(&traffic).violation(low);
+            violation.map_or(vec![], |v| v.names())
+        };
+        let fields = rules.json_fields();
+        let mut json = Json::new(&fields);
+        for (part, has_changed, want) in [
+            (&br#"{"c":1,"#[..], false, vec![]),
+            (br#""b":"#, true, vec!["b"]),
+            (b"2,", false, vec!["b"]),
+        ] {
+            assert_eq!(json.read(Some(part)), has_changed);
+            assert_eq!(names("POST", &json), want);
+        }
+        assert!(json.read(None), "the document is not complete");
+        assert_eq!(names("POST", &json), ["a", "b"]);
+        assert!(names("GET", &json).is_empty());
+        assert!(names("POST", &Json::Empty).is_empty());
+        assert_eq!(names("POST", &Json::new(&fields[..1])), ["b"]);
     }
 
     #[test]

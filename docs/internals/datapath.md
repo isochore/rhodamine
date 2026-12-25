@@ -326,7 +326,7 @@ A rule has four guards, because a policy can enforce or only report, and because
 | opaque enforce | Policies with `Enforce`, all guards | Nobody reads the request. |
 | opaque audit | The same for policies with `Audit` | |
 
-A condition on the request is `httpMethods`, `mcpTools`, or the action `RedirectToDeclassifier`. For opaque data, each condition could match, so each guard applies. In `ContextLeaseScope`, all guards are only in the opaque pair, because only the wire proxy knows the label of a lease.
+A condition on the request is `httpMethods`, `mcpTools`, `jsonFields`, or the action `RedirectToDeclassifier`. For opaque data, each condition could match, so each guard applies. In `ContextLeaseScope`, all guards are only in the opaque pair, because only the wire proxy knows the label of a lease.
 
 The path of the data selects the pair:
 

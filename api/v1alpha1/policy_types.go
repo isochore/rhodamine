@@ -209,7 +209,7 @@ type ItemName string
 
 // Source gives a label to the data from a set of peers.
 //
-// +kubebuilder:validation:XValidation:rule="!has(self.match.httpMethods) && !has(self.match.mcpTools)",message="httpMethods and mcpTools are valid only in a sink guard"
+// +kubebuilder:validation:XValidation:rule="!has(self.match.httpMethods) && !has(self.match.mcpTools) && !has(self.match.jsonFields)",message="httpMethods, mcpTools, and jsonFields are valid only in a sink guard"
 type Source struct {
 	// Name is unique in the policy.
 	//
@@ -308,7 +308,7 @@ type ViolationResponse struct {
 //
 // +kubebuilder:validation:XValidation:rule="has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService) || has(self.mcpServers)",message="at least one of cidrBlocks, dnsPatterns, kubernetesService, and mcpServers is necessary"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludeCIDRs) || has(self.cidrBlocks)",message="excludeCIDRs needs cidrBlocks"
-// +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools) || has(self.mcpServers))",message="httpMethods, mcpTools, and mcpServers need HTTP, so protocol must not be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools) || has(self.jsonFields) || has(self.mcpServers))",message="httpMethods, mcpTools, jsonFields, and mcpServers need HTTP, so protocol must not be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'Originate'",message="tls.mode Originate needs HTTP, so protocol must not be set"
 type Destination struct {
 	// CIDRBlocks select addresses. A block selects only addresses of its own family.
@@ -380,6 +380,18 @@ type Destination struct {
 	// +optional
 	MCPTools []MCPToolPattern `json:"mcpTools,omitempty"`
 
+	// JSONFields are the members in the JSON body of a request that the guard applies
+	// to. The guard also applies to a body that is not one JSON document with the content
+	// type application/json, but not to a request without a body. If the list is absent,
+	// the guard applies to all traffic.
+	//
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	JSONFields []JSONField `json:"jsonFields,omitempty"`
+
 	// Protocol is the message protocol of the peer. HTTP, MCP, and A2A are detected and
 	// need no declaration.
 	//
@@ -424,6 +436,34 @@ type HTTPMethod string
 // +kubebuilder:validation:MaxLength=128
 // +kubebuilder:validation:Pattern=`^[A-Za-z0-9_./*?-]+$`
 type MCPToolPattern string
+
+// JSONField selects a member of the objects in a JSON document, at each depth.
+type JSONField struct {
+	// Name is the name of the member. The comparison ignores the case, "_", "-", and
+	// spaces, because some parsers do the same.
+	//
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`[^ _-]`
+	// +required
+	Name string `json:"name"`
+
+	// Values are the values of the member that the guard applies to. A number matches
+	// each pattern, an array matches if one of its elements matches, and an object does
+	// not match. If the list is absent, each value matches.
+	//
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Values []JSONValuePattern `json:"values,omitempty"`
+}
+
+// JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+// comparison ignores the case, white space, and control characters.
+//
+// +kubebuilder:validation:MaxLength=100
+// +kubebuilder:validation:Pattern=`^[!-~]+$`
+type JSONValuePattern string
 
 // Protocol is a message protocol that the wire proxy cannot detect.
 //

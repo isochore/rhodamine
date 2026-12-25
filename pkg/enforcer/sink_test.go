@@ -1,6 +1,7 @@
 package enforcer
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"slices"
@@ -36,6 +37,14 @@ func TestSinkVectors(t *testing.T) {
 			Tools       *[]string
 			Want        bool
 		} `json:"guard_applies"`
+		JSONFields []struct {
+			Name    string
+			Fields  []*pb.JsonField
+			Headers *[][2]string
+			Body    string
+			BodyHex string `json:"body_hex"`
+			Want    bool
+		} `json:"json_fields"`
 		DeclassifierURI []struct{ Namespace, Name, Endpoint, Want string } `json:"declassifier_uri"`
 	}
 	b, err := os.ReadFile("../../test/vectors/sink.json")
@@ -51,13 +60,16 @@ func TestSinkVectors(t *testing.T) {
 		}
 		return *tools, true
 	}
-	for _, c := range v.MCPTools {
-		want, wantKnown := optional(c.Want)
+	joined := func(all [][2]string) map[string]string {
 		var list corev3.HeaderMap
-		for _, h := range c.Headers {
+		for _, h := range all {
 			list.Headers = append(list.Headers, &corev3.HeaderValue{Key: h[0], RawValue: []byte(h[1])})
 		}
-		headers := requestHeaders(&authv3.AttributeContext_HttpRequest{HeaderMap: &list})
+		return requestHeaders(&authv3.AttributeContext_HttpRequest{HeaderMap: &list})
+	}
+	for _, c := range v.MCPTools {
+		want, wantKnown := optional(c.Want)
+		headers := joined(c.Headers)
 		if got, known := mcpTools(headers, []byte(c.Body)); known != wantKnown || !slices.Equal(got, want) {
 			t.Errorf("%s: mcpTools(%q, %s) = %q, %v, want %q, %v", c.Name, headers, c.Body, got, known, want, wantKnown)
 		}
@@ -77,6 +89,19 @@ func TestSinkVectors(t *testing.T) {
 		tools, known := optional(c.Tools)
 		if got := guardApplies(&pb.SinkGuard{HttpMethods: c.HTTPMethods, McpTools: c.MCPTools}, c.Methods, tools, known); got != c.Want {
 			t.Errorf("%s: guardApplies() = %v, want %v", c.Name, got, c.Want)
+		}
+	}
+	for _, c := range v.JSONFields {
+		headers := map[string]string{"content-type": "application/json"}
+		if c.Headers != nil {
+			headers = joined(*c.Headers)
+		}
+		binary, err := hex.DecodeString(c.BodyHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := hasJSONField(headers, append([]byte(c.Body), binary...), c.Fields); got != c.Want {
+			t.Errorf("%s: hasJSONField(%q, %q) = %v, want %v", c.Name, headers, c.Body, got, c.Want)
 		}
 	}
 	for _, c := range v.DeclassifierURI {

@@ -77,6 +77,7 @@ A source has the field `match`, and a guard has the field `target`. Both use the
 | `ports` | TCP and UDP ports. For a Service, these are service ports. If the field is absent, all ports match. A guard with `ports` applies to SCTP only for a port of a Service. | 64 |
 | `httpMethods` | HTTP methods in upper case. Only in a guard. | 16 |
 | `mcpTools` | Names of MCP tools, with the wildcards `*` and `?`. Only in a guard. | 64 |
+| `jsonFields` | Members in the JSON body of a request, with patterns for their values. Only in a guard. See [Fields of a JSON body](#fields-of-a-json-body). | 16 |
 | `protocol` | `Kafka` or `NATS`. The proxy detects HTTP, MCP, and A2A. | |
 | `tls.mode` | How the wire proxy handles TLS: `Passthrough` (default), `Originate`, or `Intercept`. See [TLS interception](../guides/tls-interception.md). | |
 
@@ -84,8 +85,8 @@ The API server rejects these combinations:
 
 * none of `cidrBlocks`, `dnsPatterns`, `kubernetesService`, and `mcpServers`
 * `excludeCIDRs` without `cidrBlocks`
-* `httpMethods` or `mcpTools` in a source
-* `protocol` together with `httpMethods`, `mcpTools`, `mcpServers`, or `tls.mode: Originate`
+* `httpMethods`, `mcpTools`, or `jsonFields` in a source
+* `protocol` together with `httpMethods`, `mcpTools`, `jsonFields`, `mcpServers`, or `tls.mode: Originate`
 
 ### Services
 
@@ -128,7 +129,7 @@ A DNS query can carry data out of a pod, because an attacker can read the names 
 
 If the DNS server is governed, it must also have port 53 with TCP. See [DNS](../limits.md#dns).
 
-A guard with `ports`, `httpMethods`, or `mcpTools` does not apply to the queries for external names. To stop this path, use a guard with `cidrBlocks: ["0.0.0.0/0", "::/0"]` and without these fields, as in the example.
+A guard with `ports`, `httpMethods`, `mcpTools`, or `jsonFields` does not apply to the queries for external names. To stop this path, use a guard with `cidrBlocks: ["0.0.0.0/0", "::/0"]` and without these fields, as in the example.
 
 ## Sources
 
@@ -183,7 +184,7 @@ A destination that no guard selects accepts each label.
 
 ### Conditions on the request
 
-`httpMethods` and `mcpTools` limit a guard to some requests. The wire proxy must read the request to apply them. If a guard has both fields, both must match.
+`httpMethods`, `mcpTools`, and `jsonFields` limit a guard to some requests. The wire proxy must read the request to apply them. If a guard has more than one of them, all must match.
 
 If the proxy cannot read the traffic, all guards of the destination apply, as if each condition matched. This occurs for TLS with the mode `Passthrough`, for a protocol that the proxy does not know, and for UDP. A guard on `POST` thus also stops a `GET` request that uses HTTPS. To read HTTPS, set `tls.mode`.
 
@@ -195,6 +196,52 @@ Some frameworks take the method from the header `x-http-method-override`, `x-htt
 * `Content-Type` is present more than one time, or it has a comma or an unusual character or form.
 * `Content-Encoding` is present. The enforcer and the Envoy filter permit the value `identity`.
 * The method, the name of a tool, or the name of its member has a NUL character (`\u0000`). A server in C can read only the text before it.
+
+### Fields of a JSON body
+
+`jsonFields` limits a guard to requests that use some functions of an API. An API for a model, for example, can start a tool that sends data to a different server. This guard stops such a request from a subject with the secrecy 128, and permits the other requests of this subject:
+
+```yaml
+sinkGuards:
+- name: no-server-tools
+  target:
+    kubernetesService: {name: model}
+    jsonFields:
+    - name: mcp_servers
+    - name: type
+      values: ["mcp", "web_search*"]
+  bounds:
+    maxSecrecyTier: 0
+    minIntegrityTier: 0
+```
+
+The condition matches if the body has one of the members at any depth. Each member with the name counts, also if an object has the name two times.
+
+| Part | Comparison |
+| :--- | :--- |
+| `name` | Without the case, `_`, `-`, and spaces. `mcp_servers` thus also selects `mcpServers`. |
+| `values` absent | Each value matches, also `null`. |
+| `values` with a text, `true`, `false`, or `null` | With the wildcards `*` and `?`, and without the case, white space, and control characters |
+| A number in the body | Matches each pattern, because a number has more than one form |
+| An array in the body | Matches if one of its elements matches |
+| An object in the body | Does not match a pattern. Its members can match a different item of `jsonFields`. |
+
+An escape such as `\u006d` is the same as its character. The condition also matches each body that is not empty and that the proxy cannot read safely:
+
+* The body is not one correct JSON document in UTF-8, or it has more than 128 levels of arrays and objects.
+* `Content-Type` is absent or is not `application/json`, or one of the cases for `mcpTools` occurs. A multipart upload is thus such a body.
+
+A request without a body does not match. The condition does not examine these items:
+
+* the path, the query, and the headers
+* JSON in a text, for example `arguments` of a tool call in the history of a conversation
+* data that is not in the request, for example a stored prompt that a member names by its ID
+
+Select the member that refers to such data, for example the one with the ID. An API can also get a new function with a new name, and the guard does not know it. For a server that you do not control, give a guard without a condition the correct bounds first, and use `jsonFields` for the functions that extend the flow.
+
+The wire proxy keeps a body with at most 4 MiB until it has all of it. A server thus receives no byte of a request that the guard stops. The proxy examines a larger body while it sends the body. If a member matches after this limit, the proxy stops the request, but the parts before the match arrived at the server. The proxy also keeps the last part until it knows that the document is complete. The protection of a larger body thus needs a server that does not use a JSON document without its end.
+
+If the action of the guard is `RedirectToDeclassifier`, a body above 4 MiB is denied, because a declassifier receives 4 MiB at most.
 
 ### Violations
 
@@ -236,7 +283,7 @@ Add Rhodamine to a cluster with applications in this sequence:
 
 These flows need the proxy:
 
-* flows to a destination that has a guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`
+* flows to a destination that has a guard with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier`
 * flows to a destination that has a source or a guard with `mcpServers`, `protocol`, or the TLS modes `Originate` and `Intercept`
 * flows to a governed pod, and DNS queries
 * in `ContextLeaseScope`, TCP connections to each destination that has a source, a guard, or the default external label
@@ -249,11 +296,11 @@ The kernel applies all other guards, and they do not depend on the proxy.
 | `FailOpenWithAlert` | After 3 seconds without a signal from the proxy, the kernel sends the flows directly to the destination and reports each one. |
 
 > [!WARNING]
-> While a flow fails open, the guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect on it. The other guards still apply. Do not use `FailOpenWithAlert` for a guard that protects against an attacker, because the attacker can wait for a failure of the proxy.
+> While a flow fails open, the guards with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier` have no effect on it. The other guards still apply. Do not use `FailOpenWithAlert` for a guard that protects against an attacker, because the attacker can wait for a failure of the proxy.
 
 A destination fails open only if each guard that needs the proxy there has `FailOpenWithAlert`. A source that needs the proxy always fails closed. A destination with the TLS mode `Originate` always fails closed, because the kernel cannot add TLS.
 
-In `ContextLeaseScope`, a destination fails open only if it has neither a source nor a default external label. Each of its guards must also have `httpMethods`, `mcpTools`, or `RedirectToDeclassifier`. The kernel does not know the lease of a flow, so it cannot apply the other guards.
+In `ContextLeaseScope`, a destination fails open only if it has neither a source nor a default external label. Each of its guards must also have `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier`. The kernel does not know the lease of a flow, so it cannot apply the other guards.
 
 ## Granularity
 

@@ -203,6 +203,12 @@ message SinkGuard {
   Action action = 6;
   string binding = 7; // <namespace>/<name>
   bool fail_open = 8;
+  repeated JsonField json_fields = 10; // empty = no condition
+}
+
+message JsonField {
+  string name = 1;
+  repeated string values = 2; // globs; empty = each value
 }
 
 message Prefix {

@@ -152,9 +152,10 @@ Before Linux 6.5, no program sees `sendfile` to a Unix socket. If the connection
 | The wire proxy finds the addresses of a wildcard name only in DNS answers. | A pod that connects to a fixed address without a DNS query does not get the source or the guard. | Use a CIDR block, a Service, or an exact name for a source with secrecy. Add a guard for `0.0.0.0/0` and `::/0`. |
 | No guard applies to the TCP replies of a pod to a process of the node outside each pod, for example the kubelet. A guard in the mode `Audit` thus makes no event for such a reply. | A client of a proxy that `systemd` starts on the node can get data from a pod with a label through this proxy. On k3s, the API server is also such a process, so a client of `pods/proxy` can get this data. | Run the proxies of a node as pods. Limit access to the other proxies of the node. On k3s, limit `pods/proxy` with RBAC. |
 | This exception does not apply if the process of the node connects to the ClusterIP of a Service, or if it uses MPTCP. | A guard for the addresses of the nodes stops the reply if the label of the pod is too high. | Connect to the address of the pod with TCP. |
-| `FailOpenWithAlert` permits flows while the wire proxy does not operate. | The guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect at this time. This does not apply to a flow to a governed pod, which fails. | Do not use it for a guard against an attacker. |
+| `FailOpenWithAlert` permits flows while the wire proxy does not operate. | The guards with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier` have no effect at this time. This does not apply to a flow to a governed pod, which fails. | Do not use it for a guard against an attacker. |
 | Some frameworks take the method from a query or form field, for example `_method`. | Guards with `httpMethods`, and Cedar and Rego policies, do not see this method. They see only the method of the request and the headers in [Conditions on the request](concepts/policies.md#conditions-on-the-request). | Turn off this function in the framework, or use a guard without `httpMethods`. |
-| A server can decode a JSON body without a `charset` in a different way than as UTF-8, although RFC 8259 permits only UTF-8. | Guards with `mcpTools` compare the names that the body has in UTF-8. | Do not change the default encoding of the server to one that is different from UTF-8 for ASCII characters, or use a guard without `mcpTools`. |
+| A server can decode a JSON body without a `charset` in a different way than as UTF-8, although RFC 8259 permits only UTF-8. | Guards with `mcpTools` or `jsonFields` compare the names that the body has in UTF-8. | Do not change the default encoding of the server to one that is different from UTF-8 for ASCII characters, or use a guard without these fields. |
+| A guard with `jsonFields` examines the members of a JSON body, but not JSON in a text, the query, or a header. | A server that takes a function from one of these places gets the request. | Use a guard without `jsonFields` for such a server. |
 | When a node has no connection to the controller for more than 5 seconds, a new pod gets the default of its namespace. | The pod has all policies of the namespace and the labels of all its annotated Secrets and volumes. It keeps this label until you delete it. | Start the pod again when the controller operates. |
 | A new pod waits for its configuration, also in a namespace without a policy. The namespaces in `agent.bootstrapNamespaces` are the exception. | The pod has no network until the controller sends the configuration. If the controller is slow, an agent that has a configuration waits 5 seconds at most. | None is necessary if the controller operates. |
 | A node can miss the first policy of a namespace. This occurs if the controller does not send a new pod in 5 seconds, or if the node had no connection for that time. | The pod starts without a label and without guards. It gets the policies when the configuration arrives, but not the labels of its earlier network traffic. | Before you write the first policy of a namespace, make sure that all nodes are connected. Then start the pods again. |
@@ -298,6 +299,8 @@ These limits apply to requests and responses that go through the wire proxy.
 | JSON body of a `POST` request without an envelope in its header, to a pod with an inbound proxy | 4 MiB | Status 413 |
 | MCP response without an envelope in its header | 4 MiB | Status 502 |
 | Body for a guard with `mcpTools` | 4 MiB | The proxy cannot read the name of the tool. All guards of the destination with `mcpTools` apply. |
+| Body for a guard with `jsonFields` | 4 MiB | The proxy examines the body while it sends the body. The parts before a match [arrive at the server](concepts/policies.md#fields-of-a-json-body). |
+| Arrays and objects around a value, for a guard with `jsonFields` | 128 | All guards of the destination with `jsonFields` apply. |
 | Request or response of a declassifier | 4 MiB | The violation has the result `Deny` |
 | Events in one CloudEvents batch, or MCP and A2A messages in one JSON-RPC batch | 4096 | Status 413 for a request, and status 502 for a response |
 | One event of a stream of server-sent events (SSE) | 16 MiB, in the [memory limit of the pod](#wire-proxy) | The stream ends |
@@ -305,7 +308,7 @@ These limits apply to requests and responses that go through the wire proxy.
 | Parallel streams on an HTTP/2 connection | 1024 | The client waits |
 | Time for the headers of a request | 60 seconds | The connection ends |
 
-The proxy cannot read these types of traffic. The label then applies to the connection, and each guard of the destination applies, also a guard with `httpMethods` or `mcpTools`:
+The proxy cannot read these types of traffic. The label then applies to the connection, and each guard of the destination applies, also a guard with `httpMethods`, `mcpTools`, or `jsonFields`:
 
 * TLS that the application starts, unless the policy has the TLS mode `Intercept`
 * WebSocket and `CONNECT`, after the first request

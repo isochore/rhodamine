@@ -72,6 +72,7 @@ func TestLint(t *testing.T) {
 		{"method_with_originate", newPolicy("p", nil, guard("g", withMethods(service("ledger"), v1alpha1.TLSOriginate))), nil},
 		{"method_passthrough", newPolicy("p", nil, guard("g", withMethods(service("ledger"), v1alpha1.TLSPassthrough))), []Code{MethodNeedsTLSMode}},
 		{"tool_on_tls_port", newPolicy("p", nil, guard("g", destination{MCPServers: []v1alpha1.MCPServer{"mcp://mcp.example.com:8443"}, MCPTools: []v1alpha1.MCPToolPattern{"delete_*"}})), []Code{MethodNeedsTLSMode}},
+		{"field_on_tls_port", newPolicy("p", nil, guard("g", destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{443}, JSONFields: []v1alpha1.JSONField{{Name: "a"}}})), []Code{MethodNeedsTLSMode}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -853,6 +853,16 @@ impl Gate {
         Ok(label)
     }
 
+    /// Compares a part of the body, or its end, with the guards before the server gets it.
+    pub fn read(&mut self, part: Option<&[u8]>) -> io::Result<()> {
+        if let Traffic::Http { json, .. } = &mut self.traffic
+            && json.read(part)
+        {
+            self.last = None;
+        }
+        self.chunk()
+    }
+
     /// Checks a chunk that the subject sent.
     pub fn chunk(&mut self) -> io::Result<()> {
         let label = self.permit()?;

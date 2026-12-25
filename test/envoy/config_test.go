@@ -27,6 +27,7 @@ var listeners = map[string]listener{
 	"changes":  {sinks: []string{"prod/ledger/changes"}},
 	"mcp":      {sinks: []string{"prod/ledger/payout"}, withBody: true},
 	"async":    {sinks: []string{"prod/ledger/async"}},
+	"json":     {sinks: []string{"prod/ledger/field"}, withBody: true},
 	"both":     {sinks: []string{"prod/ledger/payout", "prod/ledger/changes"}, withBody: true},
 	"redirect": {sinks: []string{"prod/ledger/payout", "prod/ledger/async"}, withBody: true},
 	"unknown":  {sinks: []string{"prod/ledger/none"}},

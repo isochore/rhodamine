@@ -118,6 +118,29 @@ The proxy of the receiver removes all envelopes from the body, and joins the lab
 
 All edits change only the bytes of the member. The other bytes stay the same, also the sequence of members and the form of numbers. An application can thus calculate a digest of the other content.
 
+## Fields of a JSON body
+
+A guard with `jsonFields` applies to a request that has one of the members in its body, at any depth. The comparison reads the body one time from start to end:
+
+```text
+condition(jsonFields) matches  <=>
+    the body is not empty, and one of these is true:
+        headers permit an encoding other than UTF-8
+        Content-Type is not application/json
+        the body is not one correct JSON text in UTF-8, with 128 levels at most
+        a member of an object has a name of jsonFields, and one of its values:
+            jsonFields has no values for the name
+            or value is a number
+            or value is a text, true, false, or null, and matches a pattern
+            or value is an array, and one of its elements matches in the same way
+```
+
+Two servers can select different members if a name exists two times, so each member counts. The comparison decodes the escapes first, and then ignores the same differences in a name as for JSON-RPC. In a value, it ignores the case, white space, and control characters, because a server can remove them. `1`, `1.0`, and `10e-1` are the same number, so a number matches each pattern.
+
+The comparison holds the start of one name, one bit for each position in each pattern, and one item for each open array or object. Its memory thus does not depend on the size of the body, and the proxy can examine a body in parts. It has one result for each division of a body into parts, and the tests compare it with a different parser.
+
+The proxy reads a body with 4 MiB at most before it applies the guards. For a larger one, it applies the guards for the parts that it has, and then for each new part before it sends the part. It keeps the last part until the end of the body, because only the end shows that the document is correct. If a guard denies the request, the proxy resets the stream to the server.
+
 ## CloudEvents over HTTP
 
 A broker for CloudEvents, for example in Knative, stores an event and sends it later as a new request. An envelope for the first request is not valid then. The proxy of the producer thus adds a `STORED` envelope to each event as the attribute `rhodamineflow`, in all three modes. It does this only if the destination is in the cluster.

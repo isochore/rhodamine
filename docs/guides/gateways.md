@@ -28,7 +28,7 @@ Use the enforcer if you need custom policies, or if the routes of one listener n
 1. Envoy sends the request headers, and the body if the configuration requires it.
 2. The component verifies the envelope: the signature of the node, the time, the method, the authority, the path, and the nonce. The [mode](#modes-of-a-route) of the route can change this step.
 3. The component compares the address in the envelope with the `target` of the guards that the route names. See [Address of the gateway](#address-of-the-gateway).
-4. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests. A header can [replace the method](../concepts/policies.md#conditions-on-the-request).
+4. The component applies each sink guard that the route names. A guard with `httpMethods`, `mcpTools`, or `jsonFields` applies only to those requests. A header can [replace the method](../concepts/policies.md#conditions-on-the-request).
 5. The enforcer evaluates its Cedar and Rego policies, if it has a policy directory.
 6. The component removes all `x-rhodamine-*` headers, and Envoy sends the request to the upstream.
 
@@ -38,7 +38,7 @@ Use the enforcer if you need custom policies, or if the routes of one listener n
 | 428 | A guard with `onViolation: RedirectToDeclassifier` denies the request. The header `x-rhodamine-declassifier-uri` has the URL of the declassifier, or the Kubernetes API path of the `DeclassifierBinding` if the binding has no endpoint. |
 | 503 | The component has no configuration yet |
 
-The body of the response has the reason. The guards without `mcpTools` decide first, and the guards with `mcpTools` apply only if they permit the request. If one guard of the same group denies a request and a different one permits declassification, the status is 403. A guard of a policy with `enforcementMode: Audit` only counts and logs the violation.
+The body of the response has the reason. The guards that do not need the body decide first, and the guards with `mcpTools` or `jsonFields` apply only if they permit the request. If one guard of the same group denies a request and a different one permits declassification, the status is 403. A guard of a policy with `enforcementMode: Audit` only counts and logs the violation.
 
 An application must not trust the address in `x-rhodamine-declassifier-uri` more than the rest of the response, because each upstream can send this header. The guards of the pod also check each request that the application sends to that address.
 
@@ -133,7 +133,7 @@ The kernel and the wire proxy of the pod compare the label of the pod with this 
 
 * The bounds are the same as those of the guard at the gateway, or stricter.
 * The policy has `enforcementMode: Enforce`. The mode `Audit` only reports.
-* The guard has `failureMode: FailClosed`, which is the default. With `FailOpenWithAlert`, a guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` has no effect while the wire proxy does not operate. See [Failure mode](../concepts/policies.md#failure-mode).
+* The guard has `failureMode: FailClosed`, which is the default. With `FailOpenWithAlert`, a guard with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier` has no effect while the wire proxy does not operate. See [Failure mode](../concepts/policies.md#failure-mode).
 * The guard has all addresses of the gateway. `kubernetesService` includes the IP addresses of a load balancer. If the load balancer has a host name, the guard has only the addresses in the DNS answers. A pod can connect to a different address of it. Add all addresses of this load balancer to `cidrBlocks`.
 
 In the mode `internal`, this guard is optional. Without it, a part of the request arrives at the gateway before the gateway denies it.
@@ -345,9 +345,9 @@ Cedar and Rego deny a request that no rule permits. An error in the evaluation o
 
 The enforcer reads the directory every 5 seconds. If a new file is not valid, the last valid policies stay active, `rhodamine_enforcer_policies_valid` becomes 0, and the log has the error. At the start, an empty directory or a policy that is not valid stops the enforcer.
 
-## Check MCP tools
+## Check the body of a request
 
-A guard with `mcpTools` needs the body of the request. For the enforcer, add this field to the `ExtAuthz` configuration:
+A guard with `mcpTools` or `jsonFields` needs the body of the request. For the enforcer, add this field to the `ExtAuthz` configuration:
 
 ```yaml
 with_request_body:
@@ -355,13 +355,13 @@ with_request_body:
   allow_partial_message: true
 ```
 
-Set `max_request_bytes` to more than the largest correct MCP request. The wire proxy adds an envelope of about 300 bytes to the `_meta` field of each MCP call. This envelope is for the wire proxy of the server. It has no address, so a gateway does not accept it, and the server cannot use it there. If the body is larger, Envoy sends a part of it. The enforcer then cannot know the tool, and each guard with `mcpTools` applies. With `allow_partial_message: false`, Envoy itself answers 413.
+Set `max_request_bytes` to more than the largest correct request. The wire proxy adds an envelope of about 300 bytes to the `_meta` field of each MCP call. This envelope is for the wire proxy of the server. It has no address, so a gateway does not accept it, and the server cannot use it there. If the body is larger, Envoy sends a part of it. The enforcer then cannot examine the body, and each guard with `mcpTools` or `jsonFields` applies. With `allow_partial_message: false`, Envoy itself answers 413.
 
-The guards also apply if the body is not one JSON-RPC message or a batch, or if the headers permit [an encoding other than UTF-8](../concepts/policies.md#conditions-on-the-request).
+The guards with `mcpTools` also apply if the body is not one JSON-RPC message or a batch. The guards with `jsonFields` also apply if the body is not [one JSON document](../concepts/policies.md#fields-of-a-json-body). Both apply if the headers permit [an encoding other than UTF-8](../concepts/policies.md#conditions-on-the-request).
 
-Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body. An MCP client opens an event stream with such a request. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
+Without `with_request_body`, these guards apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body. An MCP client opens an event stream with such a request. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route with such a guard.
 
-The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. If a guard with `mcpTools` denies the request, the upstream can have the headers, but it does not receive a byte of the body. The other guards of the filter decide before the upstream receives the headers.
+The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. If such a guard denies the request, the upstream can have the headers, but it does not receive a byte of the body. The other guards of the filter decide before the upstream receives the headers.
 
 ## Configure the Envoy filter
 
