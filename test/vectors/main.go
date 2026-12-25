@@ -1,7 +1,8 @@
 // Command vectors writes ed25519.json, envelope.json, and node_key.json, which the
 // Go and Rust tests read. Run it from the root of the repository: go run ./test/vectors.
 // With UPDATE_VECTORS=1, the test matches_the_vector in crates/wire/src/receipt.rs
-// writes receipt.json. The files label.json and sink.json are written by hand.
+// writes receipt.json. The files dictionary.json, label.json, and sink.json are written
+// by hand.
 package main
 
 import (

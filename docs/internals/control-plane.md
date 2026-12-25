@@ -290,22 +290,27 @@ A new CA certificate exists for some weeks before the controller signs with it. 
 
 A label has bits, and the dictionary gives a name to each bit. If a compartment moves to a different bit, all labels in the system have the old meaning. [Change of the dictionary](../concepts/label-algorithms.md#change-of-the-dictionary) has the two translations and the reason why they are safe. This section describes the sequence.
 
-The controller accepts a dictionary only in these conditions. A Secret has the accepted epoch and the one before it, so that a user cannot avoid the rule with a deletion of the object.
+The controller accepts a dictionary only in these conditions. A Secret has the accepted epoch, the one before it, and the names of the removed compartments with their last bits, so that a user cannot avoid the rule with a deletion of the object.
 
 | Change | Condition |
 | :--- | :--- |
 | Only new names on free bits | The epoch does not decrease. |
-| A name is removed or moves | The epoch increases by at least 1. |
+| A name is removed or moves. A removed name that returns with a different bit also moves. | The epoch increases by at least 1. |
 | Each change | The epoch increases by 255 at most, because a label has only its low 8 bits. |
+| A name gets a bit that it did not have | The bit is not the last bit of a removed name. |
 
-If the conditions are not true, the stored dictionary stays in use, and the condition of the object is `EpochNotPermitted`.
+If the conditions are not true, the stored dictionary stays in use, and the condition of the object is `ChangeNotPermitted`.
+
+The last rule has no end. A label in use keeps its bits until the pod ends, and other pods can join it. No component knows when the last label with a bit is gone. If a different name got the bit, a guard for this name would permit the data of the removed compartment.
+
+The nodes and the gateways get the removed names together with the names in use. An agent can miss an epoch, because the controller sends only the newest state to a slow node, or because the agent stopped during two changes. It then translates its labels from an older epoch, and must find each name of that epoch. The nodes thus also keep the dictionary after you delete the object. The policy compiler gets only the names in use. A removed name in a policy or in an annotation is thus the same as an unknown name.
 
 After the change, the nodes do not change at the same time. Each step keeps the labels correct:
 
 1. The controller sends the new dictionary and new policy sets. A set has the epoch of its bits.
 2. The agent increases the number in `moves`, and waits for all running programs. The program `move_compartments` then adds the new bit of each moved compartment to each label in the kernel. Without this step, a label looks lower to the new rules than it is.
 3. The agent writes the new sets to the kernel, and sends them to the wire proxy with the dictionary. The wire proxy adds the new bits to its leases and connections.
-4. Each pod gets its new set.
+4. Each pod gets its new set. Before this, the guards of the old set permit a compartment that was removed, if their policy permitted it.
 5. Until step 4, the rules of the old set added labels with old bits. The agent thus does step 2 again after the last pod of an old set changed.
 
 A rule from a DNS answer in the storage of a socket has no name of a policy, so nothing can translate it. It is valid only for one value of `moves`. After a move, the kernel denies the packets of such a connection, and the application connects again.

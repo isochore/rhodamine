@@ -91,11 +91,13 @@ All sources and all guards apply. Each guard keeps the mode of its policy, and t
 
 ### Can a compartment move to a different bit?
 
-Yes, if the administrator increases the epoch of the dictionary. Live labels then get the new bit and keep the old one.
+Yes, if the administrator increases the epoch of the dictionary. Live labels then get the new bit and keep the old one. Only the bit of a removed compartment is not available, until the administrator [releases it](../operations/upgrade.md#use-the-bit-of-a-removed-compartment-again).
 
 | Alternative | What goes wrong |
 | :--- | :--- |
-| Never use a bit again | A label has 64 bits, and a cluster cannot replace compartments for its full life. |
+| Never use a bit again | A label has 64 bits. Two compartments could not exchange their bits, and a cluster could not replace compartments for its full life. |
+| Give the bit of a removed compartment to a different one, and change the labels with this bit to all 64 compartments | A label in the kernel has no epoch, and the agent changes the labels more than one time. A pod that has only the new compartment would also get all 64. |
+| Send only the compartments in use to the nodes | An agent that missed an epoch does not find the new bit of a compartment that moved and was then removed. The old bit in its labels can have a different name now. |
 | Remove the old bit from live labels | A component with the old epoch can still join the old bit. A mistake in the sequence would lower a label. |
 | Permit the change without an epoch | An old label gets a new meaning without a report. |
 

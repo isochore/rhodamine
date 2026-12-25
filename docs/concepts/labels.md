@@ -70,7 +70,10 @@ These rules apply to the dictionary:
 * `epoch` is 1 or higher, and cannot decrease.
 * You can add a compartment without a new epoch.
 * To remove a compartment or to change its `bitIndex`, increase `epoch`. One change can increase it by 255 at most, because a label has only the low 8 bits.
-* The controller keeps the last epoch if you delete the object. The same rules apply when you create the object again. If the new object breaks a rule, the stored compartments stay in effect, and the condition `Accepted` is false with the reason `EpochNotPermitted`.
+* The bit of a removed compartment stays reserved for its name, because labels in use can still have it. A different compartment cannot get this bit. If the removed compartment returns with a different bit, increase `epoch`.
+* The controller keeps the last epoch and the removed compartments if you delete the object. The same rules apply when you create the object again.
+
+If a change breaks a rule for the epoch or for a removed compartment, the stored compartments stay in effect. The condition `Accepted` is then false with the reason `ChangeNotPermitted`.
 
 After an increase of the epoch, each node adds the new bit of each moved compartment to the labels in use. It does not remove the old bit. A label can thus become stricter than necessary, and a new pod does not have this effect.
 

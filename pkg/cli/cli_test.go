@@ -37,6 +37,7 @@ import (
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/agent"
+	"github.com/isoyuki/laminar/pkg/lattice"
 	"github.com/isoyuki/laminar/pkg/terminal"
 )
 
@@ -276,6 +277,16 @@ func TestRow(t *testing.T) {
 	row(&out, "a\x1b[31m", "b\nc\td", "")
 	if got, want := out.String(), `a\u001b[31m`+"\t"+`b\u000ac\u0009d`+"\t-\n"; got != want {
 		t.Errorf("row() = %q, want %q", got, want)
+	}
+}
+
+func TestCompartmentNames(t *testing.T) {
+	var d v1alpha1.CompartmentDictionary
+	d.Spec.Compartments = []v1alpha1.Compartment{{Name: "Refused", BitIndex: 1}}
+	d.Status.Current = &v1alpha1.DictionaryEpoch{Epoch: 2, Bits: map[string]int32{"PII": 0, "Removed": 1}}
+	got := newLabelView(lattice.Label{Compartments: 0b111}, compartmentNames(&d)).Compartments
+	if want := []string{"PII", "Removed", "bit2"}; !slices.Equal(got, want) {
+		t.Errorf("compartments = %v, want %v", got, want)
 	}
 }
 

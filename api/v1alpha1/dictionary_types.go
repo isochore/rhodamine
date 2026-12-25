@@ -78,7 +78,8 @@ type Compartment struct {
 	// +required
 	Name CompartmentName `json:"name"`
 
-	// BitIndex is the bit of the compartment in a label.
+	// BitIndex is the bit of the compartment in a label. The bit of a removed
+	// compartment is not available for a different one.
 	//
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=63
@@ -132,7 +133,8 @@ type Transform struct {
 
 // CompartmentDictionaryStatus is the state of the dictionary.
 type CompartmentDictionaryStatus struct {
-	// Current has the bits that the controller sends to the nodes.
+	// Current has the bits that the controller sends to the nodes. It also has the
+	// removed compartments, because labels in use keep their bits.
 	//
 	// +optional
 	Current *DictionaryEpoch `json:"current,omitempty"`

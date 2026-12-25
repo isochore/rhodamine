@@ -473,9 +473,9 @@ func TestCopyFQDN(t *testing.T) {
 	}{
 		{"the newer rule stays", 1, 2, nil, 1 << 20, 1 << 20},
 		{"same dictionary", 1, 3, nil, moved | removed | stays, moved | removed | stays},
-		{"different dictionary", 1, 4, map[uint32]uint32{0: 4, 2: 2}, movedTo | stays, movedTo | stays},
-		{"no common compartment", 1, 5, map[uint32]uint32{}, 0, 0},
-		{"guard for all compartments", 6, 7, map[uint32]uint32{0: 4}, 0, math.MaxUint64},
+		{"different dictionary", 1, 4, map[uint32]uint32{0: 4, 2: 2}, moved | movedTo | removed | stays, movedTo | stays},
+		{"no common compartment", 1, 5, map[uint32]uint32{}, moved | removed | stays, 0},
+		{"guard for all compartments", 6, 7, map[uint32]uint32{0: 4}, 1 << 63, math.MaxUint64},
 	} {
 		if err := n.CopyFQDN(tt.from, tt.to, tt.bits); err != nil {
 			t.Fatal(err)

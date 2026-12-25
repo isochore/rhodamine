@@ -38,7 +38,7 @@ func (r *statusReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		next.Status.Current, next.Status.Previous = d.record.Current, d.record.Previous
 		reason, message := "Accepted", ""
 		if d.err != nil {
-			reason, message = "EpochNotPermitted", d.err.Error()
+			reason, message = "ChangeNotPermitted", d.err.Error()
 		}
 		setCondition(&next.Status.Conditions, next.Generation, v1alpha1.ConditionAccepted, d.err == nil, reason, message)
 		errs = append(errs, r.write(ctx, d.object, next))

@@ -698,8 +698,8 @@ mod tests {
     use super::*;
     use crate::maps::UDP;
 
-    fn dictionary(epoch: u32, bits: &[(&str, u32)], previous: &[(&str, u32)]) -> Resource {
-        let map = |bits: &[(&str, u32)]| {
+    fn dictionary<S: ToString>(epoch: u32, bits: &[(S, u32)], previous: &[(S, u32)]) -> Resource {
+        let map = |bits: &[(S, u32)]| {
             bits.iter()
                 .map(|(name, bit)| (name.to_string(), *bit))
                 .collect()
@@ -920,6 +920,30 @@ mod tests {
         assert_eq!(store.carry(held).compartments, 0b101);
         assert_eq!(store.carry(store.carry(held)), store.carry(held));
         assert_eq!(source_and_guard(&store, "policy/2"), (0b110, 0b100));
+    }
+
+    #[test]
+    fn a_skipped_epoch_keeps_each_compartment() {
+        let vectors = include_str!("../../../test/vectors/dictionary.json");
+        let vectors: Vec<serde_json::Value> = serde_json::from_str(vectors).unwrap();
+        assert_ne!(vectors.len(), 0);
+        for v in &vectors {
+            let bits = |value: &serde_json::Value| -> Vec<(String, u32)> {
+                let bits = value.as_object().unwrap().iter();
+                bits.map(|(name, bit)| (name.clone(), bit.as_u64().unwrap() as u32))
+                    .collect()
+            };
+            let [first, second] = [0, 1].map(|i| bits(&v["epochs"][i]));
+            let mut store = Store::default();
+            apply(&mut store, vec![dictionary(1, &first, &[])]);
+            let label = Label {
+                compartments: v["label"].as_u64().unwrap(),
+                ..Label::BOTTOM
+            };
+            let held = store.join(label, Label::BOTTOM);
+            apply(&mut store, vec![dictionary(3, &bits(&v["sent"]), &second)]);
+            assert_eq!(store.carry(held).compartments, v["want"], "{v}");
+        }
     }
 
     #[test]

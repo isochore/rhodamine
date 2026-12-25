@@ -34,10 +34,13 @@ func (v labelView) String() string {
 	return fmt.Sprintf("S=%d C={%s} I=%d", v.Secrecy, strings.Join(v.Compartments, ","), v.Integrity)
 }
 
+// compartmentNames uses the status, because the controller can refuse the specification.
 func compartmentNames(d *v1alpha1.CompartmentDictionary) map[uint32]string {
-	names := make(map[uint32]string, len(d.Spec.Compartments))
-	for _, c := range d.Spec.Compartments {
-		names[uint32(c.BitIndex)] = string(c.Name)
+	names := map[uint32]string{}
+	if d.Status.Current != nil {
+		for name, bit := range d.Status.Current.Bits {
+			names[uint32(bit)] = name
+		}
 	}
 	return names
 }

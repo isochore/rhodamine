@@ -46,7 +46,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _[CompartmentName](#compartmentname)_ | Name is unique in the dictionary. |  | MaxLength: 63 <br />MinLength: 1 <br />Pattern: `^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$` <br />Required: \{\} <br /> |
-| `bitIndex` _integer_ | BitIndex is the bit of the compartment in a label. |  | Maximum: 63 <br />Minimum: 0 <br />Required: \{\} <br /> |
+| `bitIndex` _integer_ | BitIndex is the bit of the compartment in a label. The bit of a removed<br />compartment is not available for a different one. |  | Maximum: 63 <br />Minimum: 0 <br />Required: \{\} <br /> |
 | `description` _string_ | Description is text for people. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 
 
@@ -103,7 +103,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `current` _[DictionaryEpoch](#dictionaryepoch)_ | Current has the bits that the controller sends to the nodes. |  | Optional: \{\} <br /> |
+| `current` _[DictionaryEpoch](#dictionaryepoch)_ | Current has the bits that the controller sends to the nodes. It also has the<br />removed compartments, because labels in use keep their bits. |  | Optional: \{\} <br /> |
 | `previous` _[DictionaryEpoch](#dictionaryepoch)_ | Previous has the bits of the epoch before the current epoch. Receivers use it to<br />translate the envelopes that are in transit. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions has the Accepted condition. |  | Optional: \{\} <br /> |
 

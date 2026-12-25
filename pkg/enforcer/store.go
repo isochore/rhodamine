@@ -209,8 +209,8 @@ func (s *Store) setDictionary(d *pb.Dictionary) error {
 	return nil
 }
 
-// compartmentNames returns the names of the compartments in mask. A bit without
-// a name can be present after a compartment is removed from the dictionary.
+// compartmentNames returns the names of the compartments in mask. A bit can have no
+// name, because a label in use keeps the old bit of a moved compartment.
 func (s *Store) compartmentNames(mask uint64) []string {
 	names := []string{}
 	for bit, name := range s.compartments {

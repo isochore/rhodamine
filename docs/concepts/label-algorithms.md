@@ -182,6 +182,10 @@ B' = B \cup \{\, \mathrm{new}(n) \mid n \in M,\ \mathrm{old}(n) \in B \,\}
 
 This is safe, because each name that was in the label is also in the new label. The label can become stricter than necessary: the old bit can now belong to a different name, or to none.
 
+A removed compartment has no new bit, so its last bit is the only sign of it in a label. This bit thus never gets a different name. If it did, a guard that permits the new name would accept the data of the removed compartment. The controller [refuses](../internals/control-plane.md#epochs-of-the-dictionary) such a dictionary. If a policy still names the removed compartment, its guards do not permit the bit.
+
+A node can miss a version of the dictionary. The dictionary for the nodes thus also has each removed name with its last bit, so the translation finds each name of an older version.
+
 Example: the dictionary exchanges the bits of `CustomerPII` (0) and `PaymentCard` (1). A pod with `CustomerPII` has the bits $\lbrace 0 \rbrace$, and then $\lbrace 0, 1 \rbrace$. It now has both compartments. A new pod does not have this effect.
 
 It is not safe to remove the old bit of a label in use:

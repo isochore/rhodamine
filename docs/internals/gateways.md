@@ -154,7 +154,7 @@ The check has one limit. If a guard contains a wide block, a server in the block
 
 ## Cedar and Rego
 
-The enforcer changes the verified label to values that a person can write in a policy. A compartment becomes its name in the dictionary. A bit that has no name in the dictionary becomes `unknown:<bit>`, for example `unknown:17`. The bit is thus visible to a policy that permits only known compartments.
+The enforcer changes the verified label to values that a person can write in a policy. A compartment becomes its name in the dictionary, also if it was removed. A bit can have no name, because a label in use keeps the old bit of a moved compartment. It becomes `unknown:<bit>`, for example `unknown:17`, and is thus visible to a policy that permits only known compartments.
 
 | Value | Cedar | Rego |
 | :--- | :--- | :--- |

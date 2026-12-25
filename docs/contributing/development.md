@@ -114,9 +114,9 @@ Components with different versions run together during an upgrade. Don't change 
 
 ## Change the lattice
 
-`pkg/lattice` (Go), `crates/lattice` (Rust), and `bpf/label.h` (C) have the same operations. The files in `test/vectors` have inputs and expected results that all of them must agree with. The file `sink.json` does the same for the conditions of HTTP and MCP guards in the wire proxy, the enforcer, and the Envoy filter.
+`pkg/lattice` (Go), `crates/lattice` (Rust), and `bpf/label.h` (C) have the same operations. The files in `test/vectors` have inputs and expected results that all of them must agree with. The file `sink.json` does the same for the conditions of HTTP and MCP guards in the wire proxy, the enforcer, and the Envoy filter. `dictionary.json` has the dictionary that the controller sends after some changes, and the label that the agent and the wire proxy must make with it.
 
-`label.json` and `sink.json` are written by hand. The first command writes `ed25519.json`, `envelope.json`, and `node_key.json` again, and the second one `receipt.json`:
+`dictionary.json`, `label.json`, and `sink.json` are written by hand. The first command writes `ed25519.json`, `envelope.json`, and `node_key.json` again, and the second one `receipt.json`:
 
 ```sh
 go run ./test/vectors

@@ -64,7 +64,9 @@ spec:
                   description: Compartment is one secrecy compartment.
                   properties:
                     bitIndex:
-                      description: BitIndex is the bit of the compartment in a label.
+                      description: |-
+                        BitIndex is the bit of the compartment in a label. The bit of a removed
+                        compartment is not available for a different one.
                       format: int32
                       maximum: 63
                       minimum: 0
@@ -228,8 +230,9 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               current:
-                description: Current has the bits that the controller sends to the
-                  nodes.
+                description: |-
+                  Current has the bits that the controller sends to the nodes. It also has the
+                  removed compartments, because labels in use keep their bits.
                 properties:
                   bits:
                     additionalProperties:

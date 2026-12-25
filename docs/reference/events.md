@@ -24,7 +24,7 @@ Laminar does not create `Event` objects of Kubernetes, so `kubectl get events` d
 | Resource | Status | Reason | Meaning |
 | :--- | :--- | :--- | :--- |
 | `CompartmentDictionary` | True | `Accepted` | The compartments are in use. |
-| | False | `EpochNotPermitted` | The change needs a different `spec.epoch`. The old compartments stay in use. The message has the permitted values. |
+| | False | `ChangeNotPermitted` | The change needs a different `spec.epoch`, or it gives a different compartment the bit of a removed one. The old compartments stay in use. The message has the permitted epochs, or the bit. |
 | `DeclassifierBinding` | True | `Granted` | `status.effective` has the transform: the limits of the binding and of the grant together. |
 | | False | `NoGrant` | The dictionary has no grant for the namespace. |
 | | False | `ServiceAccountConflict` | A different binding of the namespace has the same ServiceAccount. The message has its name. |

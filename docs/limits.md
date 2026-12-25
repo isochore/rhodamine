@@ -109,6 +109,7 @@ Do not use Laminar as the protection for such a pod. Do not select it with a pol
 | A policy has 64 sources and 64 guards at most. | The API server rejects a larger policy. | Use more than one policy. |
 | A policy selects pods only in its own namespace. | There is no policy for the full cluster. | Add a policy to each namespace. |
 | The dictionary has 64 compartments at most, because a label has one bit for each. | The API server rejects a larger dictionary. | Use one compartment for each type of data, and not for each application. |
+| The bit of a removed compartment is not available for a different compartment. | The controller refuses the change. The stored compartments stay in use. | Use a free bit. If none is free, [release the reserved bits](operations/upgrade.md#use-the-bit-of-a-removed-compartment-again). |
 | One change can increase `spec.epoch` of the dictionary by 255 at most. | The controller refuses a larger step. The stored compartments stay in use. | Use the next number. |
 | The wire proxy finds the addresses of a wildcard name only in DNS answers. | A pod that connects to a fixed address without a DNS query does not get the source or the guard. | Use a CIDR block, a Service, or an exact name for a source with secrecy. Add a guard for `0.0.0.0/0` and `::/0`. |
 | No guard applies to the TCP replies of a pod to a process of the node outside each pod, for example the kubelet. A guard in the mode `Audit` thus makes no event for such a reply. | A client of a proxy that `systemd` starts on the node can get data from a pod with a label through this proxy. On k3s, the API server is also such a process, so a client of `pods/proxy` can get this data. | Run the proxies of a node as pods. Limit access to the other proxies of the node. On k3s, limit `pods/proxy` with RBAC. |
@@ -203,7 +204,7 @@ If you add a guard with a DNS name, it does not apply to an open connection whos
 
 If you add the TLS mode `Originate`, an open connection that does not go through the wire proxy continues to send plain text. The guards still apply to it. Start the pods again. See [Add the mode to a policy that is in use](guides/tls-interception.md#add-the-mode-to-a-policy-that-is-in-use).
 
-If you move or remove a compartment of the dictionary, the kernel cannot translate the rules of such a connection. It drops the packets, and the application must open the connection again.
+If you move a compartment of the dictionary, the kernel cannot translate the rules of such a connection. It drops the packets, and the application must open the connection again. If you remove a compartment, the guard of such a connection continues to permit it. Start the pods again to end these connections.
 
 ## Traffic between governed pods
 

@@ -463,32 +463,19 @@ func TestDictionaryEpoch(t *testing.T) {
 		wantEpoch       int32
 		want, previous  uint32 // bits
 	}{
-		{"low_epoch", first, 7, metav1.ConditionFalse, "EpochNotPermitted", lowest, current, 41, 40},
-		{"same_epoch_and_moved_bit", current, 7, metav1.ConditionFalse, "EpochNotPermitted", lowest, current, 41, 40},
+		{"low_epoch", first, 7, metav1.ConditionFalse, "ChangeNotPermitted", lowest, current, 41, 40},
+		{"same_epoch_and_moved_bit", current, 7, metav1.ConditionFalse, "ChangeNotPermitted", lowest, current, 41, 40},
 		{"same_epoch_and_same_bits", current, 41, metav1.ConditionTrue, "Accepted", "", current, 41, 40},
 		{"high_epoch", current + 1, 7, metav1.ConditionTrue, "Accepted", "", current + 1, 7, 41},
 	} {
 		if err := cluster.client.Delete(ctx, d); err != nil {
 			t.Fatal(err)
 		}
-		r.check(t, func(resources map[string]*pb.Resource) error {
-			if resources["dictionary"] != nil {
-				return fmt.Errorf("%s: the node has a dictionary after the deletion", tt.name)
-			}
-			return nil
-		})
 		d = &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: d.Name}, Spec: *d.Spec.DeepCopy()}
 		d.Spec.Epoch, d.Spec.Compartments[2].BitIndex = tt.epoch, tt.bit
 		if err := cluster.client.Create(ctx, d); err != nil {
 			t.Fatal(err)
 		}
-		r.check(t, func(resources map[string]*pb.Resource) error {
-			got := resources["dictionary"].GetDictionary()
-			if got.GetEpoch() != uint32(tt.wantEpoch) || got.PreviousEpoch != uint32(tt.wantEpoch-1) || got.Bits["Moved"] != tt.want || got.PreviousBits["Moved"] != tt.previous {
-				return fmt.Errorf("%s: dictionary = %v, want the epoch %d with the bit %d, and the previous bit %d", tt.name, got, tt.wantEpoch, tt.want, tt.previous)
-			}
-			return nil
-		})
 		eventually(t, func() error {
 			if err := get(ctx, d); err != nil {
 				return err
@@ -498,6 +485,13 @@ func TestDictionaryEpoch(t *testing.T) {
 			}
 			if c := meta.FindStatusCondition(d.Status.Conditions, v1alpha1.ConditionAccepted); !strings.Contains(c.Message, tt.message) || d.Status.Current.Epoch != tt.wantEpoch {
 				return fmt.Errorf("%s: message = %q and current epoch = %d, want %q and %d", tt.name, c.Message, d.Status.Current.Epoch, tt.message, tt.wantEpoch)
+			}
+			return nil
+		})
+		r.check(t, func(resources map[string]*pb.Resource) error {
+			got := resources["dictionary"].GetDictionary()
+			if got.GetEpoch() != uint32(tt.wantEpoch) || got.PreviousEpoch != uint32(tt.wantEpoch-1) || got.Bits["Moved"] != tt.want || got.PreviousBits["Moved"] != tt.previous {
+				return fmt.Errorf("%s: dictionary = %v, want the epoch %d with the bit %d, and the previous bit %d", tt.name, got, tt.wantEpoch, tt.want, tt.previous)
 			}
 			return nil
 		})

@@ -1,0 +1,16 @@
+[
+  {
+    "name": "exchanged_and_removed",
+    "epochs": [{"A": 0, "B": 1}, {"A": 1, "B": 0}, {"A": 1}],
+    "sent": {"A": 1, "B": 0},
+    "label": 2,
+    "want": 3
+  },
+  {
+    "name": "moved_and_removed",
+    "epochs": [{"A": 0, "B": 1}, {"A": 0, "B": 5}, {"A": 0, "C": 1}],
+    "sent": {"A": 0, "B": 5, "C": 1},
+    "label": 2,
+    "want": 34
+  }
+]

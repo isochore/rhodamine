@@ -412,7 +412,8 @@ func (s *pass) addCommon(now time.Time) {
 	add(false, &pb.Resource{Name: "settings", Kind: &pb.Resource_Settings{Settings: &pb.Settings{
 		TrustDomain: s.b.opts.TrustDomain, ClusterDomain: s.b.settings.ClusterDomain, InternalCidrs: internal,
 	}}})
-	if s.dictionary != nil {
+	// Labels keep their bits after the object is gone.
+	if s.record.Current != nil {
 		add(true, s.record.resource())
 	}
 	for _, n := range s.in.flowNodes {
@@ -636,7 +637,7 @@ func (s *pass) newSet(policies []*policyReport, prev *compiled) *compiled {
 	in := policy.Input{Dictionary: s.dictionary, Services: map[types.NamespacedName]policy.Service{}, Settings: s.b.settings}
 	var inputs []string
 	if s.dictionary != nil {
-		inputs = append(inputs, fmt.Sprint(*s.record.Current))
+		inputs = append(inputs, fmt.Sprint(s.dictionary.Spec.Epoch, s.dictionary.Spec.Compartments))
 	}
 	for _, r := range policies {
 		inputs = append(inputs, version(r.object))

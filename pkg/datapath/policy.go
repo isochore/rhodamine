@@ -199,10 +199,10 @@ func (d *Datapath) CopyFQDN(from, to uint32, bits map[uint32]uint32) error {
 	return nil
 }
 
-// translate gives a rule the bits of a different dictionary. A bit without an
-// entry can have a new meaning there, so the rule neither adds nor permits it.
+// translate gives a rule the bits of a different dictionary. The source of a policy with
+// an unknown compartment has all 64 bits, also those without a name, so it keeps its bits.
 func translate(r *coreRule, bits map[uint32]uint32) {
-	r.Source.Compartments = translateBits(r.Source.Compartments, bits)
+	r.Source.Compartments |= translateBits(r.Source.Compartments, bits)
 	for i := range r.Guards {
 		// This guard permits all compartments, also the ones that are new.
 		if g := &r.Guards[i]; g.Allowed != math.MaxUint64 {

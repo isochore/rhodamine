@@ -124,13 +124,13 @@ func (m *memoryCache) put(tb testing.TB, objects ...client.Object) {
 }
 
 // storeEpoch does the work of the leader.
-func (m *memoryCache) storeEpoch(tb testing.TB, epoch int32, bits map[string]int32) {
+func (m *memoryCache) storeEpoch(tb testing.TB, epoch int32, bits map[string]int32, removed ...string) {
 	tb.Helper()
-	data, err := json.Marshal(dictionaryRecord{Current: &v1alpha1.DictionaryEpoch{Epoch: epoch, Bits: bits}})
+	data, err := json.Marshal(dictionaryRecord{Current: &v1alpha1.DictionaryEpoch{Epoch: epoch, Bits: bits}, Removed: removed})
 	if err != nil {
 		tb.Fatal(err)
 	}
-	o := metav1.ObjectMeta{Namespace: systemNamespace, Name: dictionarySecret, ResourceVersion: fmt.Sprint(epoch)}
+	o := metav1.ObjectMeta{Namespace: systemNamespace, Name: dictionarySecret, ResourceVersion: fmt.Sprint(epoch, removed)}
 	m.live.secret = &corev1.Secret{ObjectMeta: o, Data: map[string][]byte{dictionaryFile: data}}
 	m.put(tb, &metav1.PartialObjectMetadata{ObjectMeta: o})
 }
@@ -764,6 +764,40 @@ func TestEpochBeforeTheLeaderStoresIt(t *testing.T) {
 	if st := build(t, newBuilder(m)); !proto.Equal(policySet(last), policySet(st)) {
 		t.Errorf("policy set after a new compartment = %v, want %v", policySet(st), policySet(last))
 	}
+}
+
+// The nodes need the name of a removed compartment for their labels, but no policy can use it.
+func TestRemovedCompartment(t *testing.T) {
+	m := newMemoryCache(t)
+	bits := map[string]int32{"PII": 0, "Old": 1}
+	m.storeEpoch(t, 1, bits, "Old")
+	dictionary := newDictionary(1, 0)
+	m.put(t, dictionary, egressPolicy("ns", "p", "app", func(p *v1alpha1.FlowLatticePolicy) {
+		p.Spec.SinkGuards[0].Bounds.AllowedCompartments = []v1alpha1.CompartmentName{"PII", "Old"}
+	}))
+	b := newBuilder(m)
+	check := func(step string, allowed uint64) {
+		t.Helper()
+		resources := build(t, b).global.resources
+		if got, want := resources["dictionary"].GetDictionary().GetBits(), map[string]uint32{"PII": 0, "Old": 1}; !maps.Equal(got, want) {
+			t.Errorf("%s: the nodes get the compartments %v, want %v", step, got, want)
+		}
+		set := resources[resources["namespace/ns"].GetNamespaceDefault().PolicySet].GetPolicySet()
+		i := slices.IndexFunc(set.Rules, func(r *pb.Rule) bool { return len(r.SinkGuards) == 1 })
+		if got := set.Rules[i].SinkGuards[0].Bounds.AllowedCompartments; got != allowed {
+			t.Errorf("%s: the guard permits the compartments %b, want %b", step, got, allowed)
+		}
+	}
+	check("removed", 0b01)
+	returned := dictionary.DeepCopy()
+	returned.Spec.Compartments = append(returned.Spec.Compartments, v1alpha1.Compartment{Name: "Old", BitIndex: 1})
+	m.put(t, returned)
+	m.storeEpoch(t, 1, bits)
+	check("returned", 0b11)
+	if err := m.stores[reflect.TypeOf(returned)].Delete(returned); err != nil {
+		t.Fatal(err)
+	}
+	check("without the object", 0)
 }
 
 func TestReconcileWaits(t *testing.T) {

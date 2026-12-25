@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1181,9 +1182,6 @@ func TestNewContainerOfDeclassifier(t *testing.T) {
 
 // The agent must end the attestation also if it cannot complete the change of the pod.
 func TestAttestationEnds(t *testing.T) {
-	dictionary := func(bit uint32) *pb.Resource {
-		return &pb.Resource{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: &pb.Dictionary{Epoch: 1 + bit, Bits: map[string]uint32{"PII": bit}}}}
-	}
 	tests := []struct {
 		name   string
 		change func(n *node, p *testPod, config *pb.Resource)
@@ -1207,14 +1205,14 @@ func TestAttestationEnds(t *testing.T) {
 		}},
 		{"new_container_while_the_kernel_fails", func(n *node, p *testPod, _ *pb.Resource) {
 			n.datapath.Close() //nolint:errcheck // each call after this fails
-			n.set(dictionary(1))
+			n.set(dictionary(2, map[string]uint32{"PII": 1}))
 			n.newContainer(t.Context(), p.cgroup)
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			n, p, config := attestedPod(t)
-			n.set(dictionary(0))
+			n.set(dictionary(1, map[string]uint32{"PII": 0}))
 			for range 3 {
 				n.step(0)
 				n.confirm(p)
@@ -1713,11 +1711,52 @@ func TestStaticPod(t *testing.T) {
 	}
 }
 
+func dictionary(epoch uint32, bits map[string]uint32) *pb.Resource {
+	return &pb.Resource{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: &pb.Dictionary{Epoch: epoch, Bits: bits}}}
+}
+
+// The controller can skip an epoch for a slow stream, and an agent can stop during two changes.
+func TestSkippedDictionaryEpoch(t *testing.T) {
+	data, err := os.ReadFile("../../test/vectors/dictionary.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []struct {
+		Name        string
+		Epochs      []map[string]uint32
+		Sent        map[string]uint32
+		Label, Want uint64
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vectors {
+		for _, stops := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stops=%t", v.Name, stops), func(t *testing.T) {
+				n := newNode(t)
+				n.attach()
+				p := n.pod("a", "10.0.0.2")
+				n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), dictionary(1, v.Epochs[0]),
+					podConfig("a", "set/1", lattice.Label{Compartments: v.Label}))
+				n.step(0)
+				n.confirm(p)
+				n.step(0)
+				slot := n.registered("in the first epoch", p, true).Slot
+				if stops {
+					n.restart()
+				}
+				n.set(dictionary(3, v.Sent))
+				n.step(time.Second)
+				if got := n.datapath.Label(slot).Compartments; got != v.Want {
+					t.Errorf("the compartments are %b after the third epoch, want %b", got, v.Want)
+				}
+			})
+		}
+	}
+}
+
 func TestDictionaryChange(t *testing.T) {
 	n := newNode(t)
-	dictionary := func(epoch uint32, bits map[string]uint32) *pb.Resource {
-		return &pb.Resource{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: &pb.Dictionary{Epoch: epoch, Bits: bits}}}
-	}
 	moves := func() (count uint32) {
 		m, err := ebpf.LoadPinnedMap(filepath.Join(n.opts.PinPath, "moves"), nil)
 		if err != nil {

@@ -357,7 +357,7 @@ kubectl describe declassifierbinding payout-validator --namespace claims-prod
 
 | Reason | Cause | Correction |
 | :--- | :--- | :--- |
-| `EpochNotPermitted` | The change of the dictionary needs a different `epoch`. The old compartments stay in use. | Set `spec.epoch` to a value in the range that the message gives. |
+| `ChangeNotPermitted` | The change of the dictionary needs a different `epoch`, or it uses the bit of a removed compartment. The old compartments stay in use. | Set `spec.epoch` to a value in the range that the message gives, or select a different `bitIndex`. If no bit is free, see [Use the bit of a removed compartment again](upgrade.md#use-the-bit-of-a-removed-compartment-again). |
 | `NoGrant` | The dictionary has no grant for the namespace of the binding. | Add the [grant](../guides/declassification.md#step-1-add-the-grant). |
 | `ServiceAccountConflict` | A different binding in the namespace has the same ServiceAccount. The message has its name. | Use one ServiceAccount for each binding. |
 

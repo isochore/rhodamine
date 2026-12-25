@@ -173,10 +173,27 @@ These are the effects:
 * Each node adds the new bit of a moved compartment to the labels in use. It does not remove the old bit, so a label can be stricter than necessary until the pod is deleted.
 * If the condition `Accepted` of a policy has the reason `Invalid` or `TooLarge`, its pods can be without a new policy set. A pod that runs then keeps the old set with the old bits. A source or a volume then adds only the old bit of a moved compartment, and other nodes do not see the new compartment. The agent adds the new bit when the pod gets a valid set.
 * If a policy names a removed compartment, it stays in effect. Its sources add all 64 compartments, and its guards do not permit the removed one. The label of a pod keeps these compartments until you delete the pod.
-* The kernel drops the packets of an open connection if its rule came from a DNS answer that ended. The application must connect again.
+* If a compartment moved, the kernel drops the packets of an open connection whose rule came from a DNS answer that ended. The application must connect again. If compartments were only removed, such a connection [keeps its old guard](../limits.md#open-connections-and-dns-names), which can permit them.
 * A receiver translates the labels of the previous epoch, and rejects older ones. Before a second change, wait until your brokers have no messages of the previous epoch.
 
 To reverse a change, increase the epoch again and write the old compartments. The epoch cannot decrease. This is also true after you delete the object, because the Secret `dictionary-epochs` has the last epoch.
+
+### Use the bit of a removed compartment again
+
+The controller reserves the bit of a removed compartment. A new compartment thus needs a different bit, also if it only replaces the name. This command shows all bits that are not free. A name that is not in `spec.compartments` is a removed compartment:
+
+```sh
+kubectl get compartmentdictionary default --output jsonpath='{.status.current.bits}'
+```
+
+If no other bit is free, release the reserved bits:
+
+1. Delete all governed pods of the cluster, and do not start one before step 4 is complete. A label with a reserved bit is then in no memory.
+2. Save the `CompartmentDictionary` in a file, and delete the object.
+3. Delete the Secret `dictionary-epochs` in `laminar-system`.
+4. Change the compartments in the file, increase `spec.epoch` by 1, and create the object.
+
+The consumers reject the messages that your brokers have from before the change.
 
 ## Remove Laminar
 
@@ -210,7 +227,7 @@ These objects stay after step 4:
 
 | Object | Content |
 | :--- | :--- |
-| Secrets `controller-ca`, `geneve-key`, `interception-ca`, `dictionary-epochs`, and the ConfigMap `ca` in `laminar-system` | Keys, and the last epochs of the dictionary. The controller made them. |
+| Secrets `controller-ca`, `geneve-key`, `interception-ca`, `dictionary-epochs`, and the ConfigMap `ca` in `laminar-system` | Keys, the last epochs of the dictionary, and its removed compartments. The controller made them. |
 | CustomResourceDefinitions, and all objects of these types | The dictionary, the bindings, and a `FlowNode` for each node with its public keys. If you delete a CustomResourceDefinition, Kubernetes deletes its objects. |
 | Annotations of Secrets and PersistentVolumeClaims | The labels that you gave to them. They have no effect without Laminar. |
 | Before Linux 6.6, a `clsact` filter at the interfaces of each pod that was governed | The filter has no effect. It stays until the pod ends. |
