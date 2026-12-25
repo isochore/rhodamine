@@ -66,7 +66,7 @@ The exit status is 1 if there is a finding.`,
 			}
 			var findings []finding
 			if fromCluster || len(files) == 0 {
-				kube, _, err := o.connect()
+				kube, _, err := o.connect(cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}

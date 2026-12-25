@@ -37,6 +37,7 @@ import (
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/api/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/agent"
+	"github.com/isoyuki/laminar/pkg/terminal"
 )
 
 const (
@@ -270,10 +271,10 @@ func TestNodePools(t *testing.T) {
 	}
 }
 
-func TestRowRemovesControlCharacters(t *testing.T) {
+func TestRow(t *testing.T) {
 	var out bytes.Buffer
-	row(&out, "a\x1b[31m", "b\nc", "")
-	if got, want := out.String(), "a\uFFFD[31m\tb\uFFFDc\t-\n"; got != want {
+	row(&out, "a\x1b[31m", "b\nc\td", "")
+	if got, want := out.String(), `a\u001b[31m`+"\t"+`b\u000ac\u0009d`+"\t-\n"; got != want {
 		t.Errorf("row() = %q, want %q", got, want)
 	}
 }
@@ -569,14 +570,14 @@ func TestFlowsJSON(t *testing.T) {
 			}
 			scanner := bufio.NewScanner(&out)
 			for scanner.Scan() {
-				if err := f(scanner.Bytes()); err != nil {
+				if err := f(append([]byte("\r"), scanner.Bytes()...)); err != nil {
 					return err
 				}
 			}
 			return scanner.Err()
 		}
 		var out bytes.Buffer
-		if err := (&options{output: outputJSON}).showEvents(t.Context(), &out, lines, req, nil); err != nil {
+		if err := (&options{output: outputJSON}).showEvents(t.Context(), terminal.Writer{Writer: &out}, lines, req, nil); err != nil {
 			t.Fatal(err)
 		}
 		type event struct {

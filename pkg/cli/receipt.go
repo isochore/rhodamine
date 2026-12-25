@@ -183,7 +183,7 @@ verify a receipt without the cluster. The file has a FlowNode in YAML or JSON:
 			}
 			keys := fileKeys(keyFile)
 			if keyFile == "" {
-				kube, _, err := o.connect()
+				kube, _, err := o.connect(cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}

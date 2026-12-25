@@ -73,7 +73,7 @@ because of a privilege, a runtime class, or a node without enforcement. The exit
 status is 1 if a component, a node, or an object is not ready. Such a pod does not
 change the exit status.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kube, _, err := o.connect()
+			kube, _, err := o.connect(cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}

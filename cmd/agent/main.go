@@ -19,6 +19,7 @@ import (
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/agent"
+	"github.com/isoyuki/laminar/pkg/terminal"
 )
 
 var version = "devel" // set by the linker
@@ -38,6 +39,7 @@ func command() *cobra.Command {
 		Use: "agent", Short: "Node agent of Laminar", Version: version,
 		SilenceUsage: true, SilenceErrors: true, Args: cobra.NoArgs,
 	}
+	root.SetOut(terminal.Writer{Writer: os.Stdout})
 	stateDir := root.PersistentFlags().String("state-dir", "/run/laminar", "directory of the agent socket and the saved configuration")
 	pinPath := root.PersistentFlags().String("pin-path", "/sys/fs/bpf/laminar", "directory of the pinned programs and maps")
 	root.AddCommand(runCommand(stateDir, pinPath), observeCommand(stateDir), checkCommand(), &cobra.Command{

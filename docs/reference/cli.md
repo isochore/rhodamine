@@ -25,7 +25,7 @@ The columns of a table can change in a new release. Use `--output json` in a scr
 
 The exit status is 0 if the command completed and found no problem, and 1 in all other cases. The results go to the standard output. The errors and the progress of `cleanup` go to the standard error.
 
-A result from a pod can have characters that control a terminal. The tables show each of them as `�`.
+A file, a pod, a node, or the cluster can supply text that controls a terminal. The command writes each character that is not printable in its JSON form, for example `\u001b`, in tables, JSON results, and errors. The meaning of a JSON result does not change.
 
 ## laminarctl check
 

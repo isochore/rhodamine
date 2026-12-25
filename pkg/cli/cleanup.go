@@ -43,7 +43,7 @@ second run continues.
 "helm rollback" to the last revision starts Laminar again. If you ran the command
 yourself, "helm upgrade" does the same.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kube, _, err := o.connect()
+			kube, _, err := o.connect(cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}

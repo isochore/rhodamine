@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
-	"unicode"
 
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isoyuki/laminar/pkg/terminal"
 )
 
 const (
@@ -48,6 +48,8 @@ func New(version string) *cobra.Command {
 			return nil
 		},
 	}
+	root.SetOut(terminal.Writer{Writer: os.Stdout})
+	root.SetErr(terminal.Writer{Writer: os.Stderr})
 	f := root.PersistentFlags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path of the kubeconfig file")
 	f.StringVar(&o.context, "context", "", "context in the kubeconfig file")
@@ -66,15 +68,16 @@ func New(version string) *cobra.Command {
 	return root
 }
 
-// connect returns a client for the cluster that the flags select.
-func (o *options) connect() (client.Client, *rest.Config, error) {
+// connect returns a client for the cluster that the flags select. The client writes the
+// warnings of the API server.
+func (o *options) connect(warnings io.Writer) (client.Client, *rest.Config, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	rules.ExplicitPath = o.kubeconfig
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: o.context}).ClientConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("loading the kubeconfig: %w", err)
 	}
-	cfg.WarningHandler = rest.NewWarningWriter(os.Stderr, rest.WarningWriterOptions{Deduplicate: true})
+	cfg.WarningHandler = rest.NewWarningWriter(warnings, rest.WarningWriterOptions{Deduplicate: true})
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		return nil, nil, fmt.Errorf("creating the client: %w", err)
@@ -104,17 +107,11 @@ func (o *options) print(out io.Writer, v any, table func(io.Writer)) error {
 	return nil
 }
 
-// row writes one line. Some cells come from pods, so a control character must
-// not reach the terminal.
+// row writes one line. A cell must not start a new cell or a new line.
 func row(w io.Writer, cells ...any) {
 	text := make([]string, len(cells))
 	for i, c := range cells {
-		text[i] = cmp.Or(strings.Map(func(r rune) rune {
-			if unicode.IsPrint(r) {
-				return r
-			}
-			return unicode.ReplacementChar
-		}, fmt.Sprint(c)), "-")
+		text[i] = cmp.Or(terminal.Escape(fmt.Sprint(c), ""), "-")
 	}
 	_, _ = fmt.Fprintln(w, strings.Join(text, "\t"))
 }

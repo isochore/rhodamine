@@ -66,7 +66,7 @@ the kernel. The agent does a full probe when it starts, and "laminarctl status"
 shows that result.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kube, cfg, err := o.connect()
+			kube, cfg, err := o.connect(cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}

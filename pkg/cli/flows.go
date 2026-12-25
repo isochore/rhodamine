@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -152,7 +153,7 @@ domain, because a pod can put data into them.`,
 			if req.Pod != "" && req.Namespace == "" {
 				return errors.New("--namespace is necessary with --pod")
 			}
-			kube, cfg, err := o.connect()
+			kube, cfg, err := o.connect(cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -204,8 +205,7 @@ func (o *options) showEvents(ctx context.Context, out io.Writer, lines lineReade
 	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	show := func(e event) error {
 		if o.output == outputJSON {
-			_, err := fmt.Fprintf(out, "%s\n", e.line)
-			return err
+			return json.NewEncoder(out).Encode(json.RawMessage(e.line))
 		}
 		return eventRow(w, e.Event, names)
 	}
