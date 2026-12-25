@@ -31,7 +31,7 @@ use crate::jsonrpc::TooMany;
 use crate::node::{Node, log_failure};
 use crate::pod::{Pod, Reservation};
 use crate::policy::Violation;
-use crate::relay::Io;
+use crate::relay::{Io, is_denied};
 use crate::sync::lock;
 use crate::tls::Channel;
 
@@ -54,6 +54,11 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The header that gives the address of a declassifier to the application.
 pub const DECLASSIFIER_HEADER: &str = "x-rhodamine-declassifier-uri";
+
+const LABEL: Problem = Problem::new(
+    StatusCode::FORBIDDEN,
+    "a guard does not accept the label of the data",
+);
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -88,7 +93,7 @@ impl Problem {
         let detail = if violation.is_closed() {
             "a guard with a credential does not accept this host, this method, or a key in the query"
         } else {
-            "a guard does not accept the label of the data"
+            LABEL.detail
         };
         Self {
             guards: violation.names(),
@@ -107,6 +112,9 @@ impl Problem {
 
     /// A failure in the proxy, or a guard that stopped the data. The request fails closed.
     pub fn internal(pod: &Pod, error: &io::Error) -> Self {
+        if is_denied(error) {
+            return LABEL;
+        }
         log_failure(&pod.name, error, "request not checked");
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -114,15 +122,20 @@ impl Problem {
         )
     }
 
-    /// An adapter did not accept a request. The problem is `self` if the reason is not its size.
-    pub fn or_too_many(self, error: &anyhow::Error) -> Self {
+    /// The proxy did not accept a message. The problem is `self` if the reason is not the size or a
+    /// guard.
+    pub fn or_cause(self, error: impl Into<anyhow::Error>) -> Self {
+        let error = error.into();
         if error.is::<TooMany>() {
             return Self::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "the message has too many calls or events",
             );
         }
-        self
+        match error.downcast_ref::<io::Error>() {
+            Some(e) if is_denied(e) => LABEL,
+            _ => self,
+        }
     }
 
     fn response(self) -> Response<Body> {

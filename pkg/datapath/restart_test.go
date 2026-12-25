@@ -431,6 +431,38 @@ func TestMigrationToLongerLabels(t *testing.T) {
 	}
 }
 
+// The first upgrade makes the limits. The earlier labels can have more slots than the
+// configuration, and more than earlier limits.
+func TestLoadWithoutLimits(t *testing.T) {
+	n := newNode(t)
+	slots, pin := len(n.labels), filepath.Join(n.cfg.PinPath, coreMapLimits)
+	n.cfg.MaxPods = slots / 2
+	spec, err := loadCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	smaller := spec.Maps[coreMapLimits]
+	smaller.MaxEntries = uint32(n.cfg.MaxPods)
+	for _, exists := range []bool{false, true} {
+		if err := os.Remove(pin); err != nil {
+			t.Fatal(err)
+		}
+		if exists {
+			m, err := ebpf.NewMap(smaller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(m.Pin(pin), m.Close()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n.load(t)
+		if len(n.labels) != slots || len(n.limits) != slots {
+			t.Errorf("%d labels and %d limits, want %d", len(n.labels), len(n.limits), slots)
+		}
+	}
+}
+
 func mapID(t *testing.T, m *ebpf.Map) ebpf.MapID {
 	t.Helper()
 	info, err := m.Info()
@@ -568,8 +600,11 @@ func TestDeletePod(t *testing.T) {
 	n := newNode(t)
 	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
 	p, other := n.governed(t, "client", 0), n.governed(t, "other", 0)
-	for _, id := range []uint64{p.id, other.id} {
+	for id, slot := range map[uint64]uint32{p.id: p.slot, other.id: other.slot} {
 		if err := n.SetVolume(id, unix.Mkdev(8, 1), secret); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.SetLimits(id, slot, Limits{Hidden: noSecret}); err != nil {
 			t.Fatal(err)
 		}
 		if err := n.core.Maps[coreMapFlows].Put(coreFlowKey{Netns: id}, coreFlow{CgroupId: id}); err != nil {
@@ -589,7 +624,12 @@ func TestDeletePod(t *testing.T) {
 	if want := map[netip.Addr]Peer{other.v4: {Slot: other.slot}, other.v6: {Slot: other.slot}}; err != nil || !maps.Equal(peers, want) {
 		t.Errorf("Peers() = %v, %v, want %v", peers, err, want)
 	}
-	for name, count := range map[string]int{coreMapPods: 1, coreMapVolumes: 1, coreMapFlows: 1, coreMapFlowLabels: 1} {
+	if n.Join(p.slot, secret); n.Exceeded(p.slot) {
+		t.Error("Exceeded() = true in the slot of the deleted pod, want false")
+	}
+	for name, count := range map[string]int{
+		coreMapPods: 1, coreMapVolumes: 1, coreMapVolumeLimits: 1, coreMapWriters: 1, coreMapFlows: 1, coreMapFlowLabels: 1,
+	} {
 		var key, value []byte
 		got := 0
 		for entries := n.core.Maps[name].Iterate(); entries.Next(&key, &value); {

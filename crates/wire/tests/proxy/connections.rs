@@ -1019,6 +1019,65 @@ async fn http_removes_reserved_headers_and_carries_labels() {
     assert_eq!(client.label(), SECRET.join(PII));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn guard_of_a_volume_refuses_data() {
+    let host = TestNode::new().await;
+    let server = host.pod("server", sandbox(1, vec![])).await;
+    serve(server.listen(80), |_| async {
+        Response::new(web::full("secret"))
+    });
+    let opaque = server.listen(81);
+    server.taint(SECRET);
+    let volume = || target("192.0.2.1", 0).guard(64, &[], &[]);
+    for (id, granularity) in (2..).zip([
+        lattice::proto::Granularity::Sandbox,
+        lattice::proto::Granularity::Lease,
+        lattice::proto::Granularity::Task,
+    ]) {
+        let mut targets = only(&server);
+        targets.push(volume());
+        let set = node::policy(id, granularity, targets);
+        let client = host.pod(&format!("client{id}"), set).await;
+        client.limit(64);
+        let mut http = http1(client.dial(server.at(80)).unwrap()).await;
+        let (status, problem) = text(send(&mut http, get("/")).await).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{granularity:?}: {problem}");
+        let event = violation(&host).await;
+        assert!(event.blocked);
+        assert_eq!(event.rules, ["ns/policy/guard"], "{granularity:?}");
+
+        let (mut a, mut b) = open(client.dial(server.at(81)).unwrap(), &opaque).await;
+        b.write_all(b"secret").await.unwrap();
+        assert!(closed(&mut a).await, "{granularity:?}");
+        assert_eq!(client.label(), Label::BOTTOM, "{granularity:?}");
+
+        client.limit(u8::MAX);
+        let mut http = http1(client.dial(server.at(80)).unwrap()).await;
+        let answer = text(send(&mut http, get("/")).await).await;
+        assert_eq!(answer, (StatusCode::OK, "secret".into()), "{granularity:?}");
+    }
+
+    let client = host.pod("client", sandbox(5, only(&server))).await;
+    client.taint(SECRET);
+    let limited = host
+        .pod(
+            "limited",
+            sandbox(6, vec![target("192.0.2.2", 0), volume()]),
+        )
+        .await;
+    serve(limited.listen(80), |_| async {
+        Response::new(web::full(""))
+    });
+    limited.limit(64);
+    let set = sandbox(5, vec![target("0.0.0.0/0", 0)]);
+    client.set_policy(set).await;
+    let mut http = http1(client.dial(limited.at(80)).unwrap()).await;
+    let (status, problem) = text(send(&mut http, get("/")).await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert_eq!(limited.label(), Label::BOTTOM);
+}
+
 /// A tolerant server reads each of these requests, also if the proxy does not find HTTP in time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]

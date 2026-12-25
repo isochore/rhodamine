@@ -208,6 +208,36 @@ type geneveVolumeKey struct {
 	Pad      uint32
 }
 
+type geneveVolumeLimits struct {
+	_      structs.HostLayout
+	Limits [2]struct {
+		_         structs.HostLayout
+		Secrecy   uint8
+		Integrity uint8
+		Pad       [2]uint8
+		Rule      uint32
+		Denied    uint64
+	}
+	Lock struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Pad uint32
+}
+
+type geneveWriter struct {
+	_      structs.HostLayout
+	Files  uint32
+	Always uint32
+	Lock   struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Enforced uint32
+	Slot     uint32
+	LimitsId uint32
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
@@ -215,6 +245,7 @@ const (
 	geneveMapClients             = "clients"
 	geneveMapDatagrams           = "datagrams"
 	geneveMapEvents              = "events"
+	geneveMapFiles               = "files"
 	geneveMapFlowLabels          = "flow_labels"
 	geneveMapFlows               = "flows"
 	geneveMapFqdnRules           = "fqdn_rules"
@@ -222,6 +253,7 @@ const (
 	geneveMapHeartbeat           = "heartbeat"
 	geneveMapKeys                = "keys"
 	geneveMapLabels              = "labels"
+	geneveMapLimits              = "limits"
 	geneveMapListeners           = "listeners"
 	geneveMapLostEvents          = "lost_events"
 	geneveMapMoves               = "moves"
@@ -236,7 +268,9 @@ const (
 	geneveMapTasks               = "tasks"
 	geneveMapThrottle            = "throttle"
 	geneveMapUnixSocks           = "unix_socks"
+	geneveMapVolumeLimits        = "volume_limits"
 	geneveMapVolumes             = "volumes"
+	geneveMapWriters             = "writers"
 	geneveProgGeneveEgress       = "geneve_egress"
 	geneveProgGeneveIngress      = "geneve_ingress"
 	geneveVarUnusedEvent         = "unused_event"
@@ -244,6 +278,7 @@ const (
 	geneveVarUnusedFlowDirection = "unused_flow_direction"
 	geneveVarUnusedFlowKeys      = "unused_flow_keys"
 	geneveVarUnusedGuardKind     = "unused_guard_kind"
+	geneveVarUnusedLimitKind     = "unused_limit_kind"
 	geneveVarUnusedPeerFlag      = "unused_peer_flag"
 	geneveVarUnusedPodFlag       = "unused_pod_flag"
 	geneveVarUnusedRemote        = "unused_remote"
@@ -304,6 +339,7 @@ type geneveMapSpecs struct {
 	Clients      *ebpf.MapSpec `ebpf:"clients"`
 	Datagrams    *ebpf.MapSpec `ebpf:"datagrams"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
+	Files        *ebpf.MapSpec `ebpf:"files"`
 	FlowLabels   *ebpf.MapSpec `ebpf:"flow_labels"`
 	Flows        *ebpf.MapSpec `ebpf:"flows"`
 	FqdnRules    *ebpf.MapSpec `ebpf:"fqdn_rules"`
@@ -311,6 +347,7 @@ type geneveMapSpecs struct {
 	Heartbeat    *ebpf.MapSpec `ebpf:"heartbeat"`
 	Keys         *ebpf.MapSpec `ebpf:"keys"`
 	Labels       *ebpf.MapSpec `ebpf:"labels"`
+	Limits       *ebpf.MapSpec `ebpf:"limits"`
 	Listeners    *ebpf.MapSpec `ebpf:"listeners"`
 	LostEvents   *ebpf.MapSpec `ebpf:"lost_events"`
 	Moves        *ebpf.MapSpec `ebpf:"moves"`
@@ -325,7 +362,9 @@ type geneveMapSpecs struct {
 	Tasks        *ebpf.MapSpec `ebpf:"tasks"`
 	Throttle     *ebpf.MapSpec `ebpf:"throttle"`
 	UnixSocks    *ebpf.MapSpec `ebpf:"unix_socks"`
+	VolumeLimits *ebpf.MapSpec `ebpf:"volume_limits"`
 	Volumes      *ebpf.MapSpec `ebpf:"volumes"`
+	Writers      *ebpf.MapSpec `ebpf:"writers"`
 }
 
 // geneveVariableSpecs contains global variables before they are loaded into the kernel.
@@ -337,6 +376,7 @@ type geneveVariableSpecs struct {
 	UnusedFlowDirection *ebpf.VariableSpec `ebpf:"unused_flow_direction"`
 	UnusedFlowKeys      *ebpf.VariableSpec `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
+	UnusedLimitKind     *ebpf.VariableSpec `ebpf:"unused_limit_kind"`
 	UnusedPeerFlag      *ebpf.VariableSpec `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
 	UnusedRemote        *ebpf.VariableSpec `ebpf:"unused_remote"`
@@ -367,6 +407,7 @@ type geneveMaps struct {
 	Clients      *ebpf.Map `ebpf:"clients"`
 	Datagrams    *ebpf.Map `ebpf:"datagrams"`
 	Events       *ebpf.Map `ebpf:"events"`
+	Files        *ebpf.Map `ebpf:"files"`
 	FlowLabels   *ebpf.Map `ebpf:"flow_labels"`
 	Flows        *ebpf.Map `ebpf:"flows"`
 	FqdnRules    *ebpf.Map `ebpf:"fqdn_rules"`
@@ -374,6 +415,7 @@ type geneveMaps struct {
 	Heartbeat    *ebpf.Map `ebpf:"heartbeat"`
 	Keys         *ebpf.Map `ebpf:"keys"`
 	Labels       *ebpf.Map `ebpf:"labels"`
+	Limits       *ebpf.Map `ebpf:"limits"`
 	Listeners    *ebpf.Map `ebpf:"listeners"`
 	LostEvents   *ebpf.Map `ebpf:"lost_events"`
 	Moves        *ebpf.Map `ebpf:"moves"`
@@ -388,7 +430,9 @@ type geneveMaps struct {
 	Tasks        *ebpf.Map `ebpf:"tasks"`
 	Throttle     *ebpf.Map `ebpf:"throttle"`
 	UnixSocks    *ebpf.Map `ebpf:"unix_socks"`
+	VolumeLimits *ebpf.Map `ebpf:"volume_limits"`
 	Volumes      *ebpf.Map `ebpf:"volumes"`
+	Writers      *ebpf.Map `ebpf:"writers"`
 }
 
 func (m *geneveMaps) Close() error {
@@ -396,6 +440,7 @@ func (m *geneveMaps) Close() error {
 		m.Clients,
 		m.Datagrams,
 		m.Events,
+		m.Files,
 		m.FlowLabels,
 		m.Flows,
 		m.FqdnRules,
@@ -403,6 +448,7 @@ func (m *geneveMaps) Close() error {
 		m.Heartbeat,
 		m.Keys,
 		m.Labels,
+		m.Limits,
 		m.Listeners,
 		m.LostEvents,
 		m.Moves,
@@ -417,7 +463,9 @@ func (m *geneveMaps) Close() error {
 		m.Tasks,
 		m.Throttle,
 		m.UnixSocks,
+		m.VolumeLimits,
 		m.Volumes,
+		m.Writers,
 	)
 }
 
@@ -430,6 +478,7 @@ type geneveVariables struct {
 	UnusedFlowDirection *ebpf.Variable `ebpf:"unused_flow_direction"`
 	UnusedFlowKeys      *ebpf.Variable `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.Variable `ebpf:"unused_guard_kind"`
+	UnusedLimitKind     *ebpf.Variable `ebpf:"unused_limit_kind"`
 	UnusedPeerFlag      *ebpf.Variable `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.Variable `ebpf:"unused_pod_flag"`
 	UnusedRemote        *ebpf.Variable `ebpf:"unused_remote"`

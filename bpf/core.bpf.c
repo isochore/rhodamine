@@ -9,6 +9,7 @@
 #include <bpf/bpf_tracing.h>
 #include "sock.h"
 #include "unix.h"
+#include "volume.h"
 
 #define EPERM 1
 #define ENOMEM 12
@@ -428,6 +429,8 @@ static __always_inline int receive_proxied(struct __sk_buff *skb, const struct s
 	struct label src = bottom;
 
 	if (sk->state == BPF_TCP_LISTEN) {
+		limit_kinds *limits = slot_limits(s->pod.slot);
+		struct label *l;
 		/* The data ends the handshake. sock_ops gives the label to the accepted socket. */
 		struct flow_key key = {
 			.netns = skb_netns(skb),
@@ -438,7 +441,8 @@ static __always_inline int receive_proxied(struct __sk_buff *skb, const struct s
 		};
 		struct flow *f = bpf_map_lookup_elem(&flows, &key);
 
-		if (!f || !find_flow_label(f->cookie, FLOW_TO_PROCESS))
+		l = f ? find_flow_label(f->cookie, FLOW_TO_PROCESS) : NULL;
+		if (!limits || !l || is_refused(s->cgroup_id, limits, l, &p->remote, 0))
 			return DROP;
 		skb->priority = STAMP_HANDSHAKE;
 		return PASS;
@@ -812,6 +816,7 @@ static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct f
 {
 	struct task_sock t = {.sent = bottom, .received = bottom, .initiator = flow->cookie};
 	struct subject s = {.cgroup_id = flow->cgroup_id, .pod.slot = slot};
+	struct pod_label *pod = slot_label(slot);
 	__u64 cookie = bpf_get_socket_cookie(ctx);
 	struct remote from = {};
 
@@ -821,11 +826,13 @@ static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct f
 		return true;
 	/*
 	 * The socket can get a new entry later. It has no label for the data and no initiator,
-	 * so the pod gets the label, and the proxy must find none for the answer.
+	 * so the pod gets the label, and the proxy must find none for the answer. The pod can
+	 * read the data now, so a limit cannot stop this join.
 	 */
 	report_full(&s, &t.received, &from);
 	delete_flow_label(flow->cookie, FLOW_FROM_PROCESS);
-	join_pod(&s, t.initiator == INITIATOR_LOST ? &top : &t.received, &from, 0, 0);
+	if (pod)
+		raise_pod(&s, pod, t.initiator == INITIATOR_LOST ? &top : &t.received, &from, 0, 0);
 	return false;
 }
 
@@ -1088,8 +1095,7 @@ int BPF_PROG(unix_stream_connect, struct sock *sk, struct sock *listener, struct
 	    s.cgroup_id == to.cgroup_id)
 		return 0;
 	RETURN_ERRNO(blocks_unknown(&s, sk, &to, listener), EPERM);
-	/* The reader must join the newest label of the sender, and only tracing programs see it. */
-	if (skips_tracing && s.pod.policy && to.pod.policy) {
+	if (s.pod.policy && to.pod.policy && blocks_connection(&s, &to)) {
 		report_socket(&s, EVENT_UNIX_STREAM);
 		RETURN_ERRNO(true, EPERM);
 	}
@@ -1217,9 +1223,9 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	if (ends) {
 		if (!find_pod(ends->peer, &receiver))
 			return 0;
-		/* The connection can be older than the policy of a pod. */
-		if (skips_tracing || has_files(msg)) {
-			report_socket(&s, skips_tracing ? EVENT_UNIX_STREAM : EVENT_VIOLATION);
+		/* The connection can be older than the policy of a pod, or than the guard of its volume. */
+		if (blocks_connection(&s, &receiver) || has_files(msg)) {
+			report_socket(&s, has_files(msg) ? EVENT_VIOLATION : EVENT_UNIX_STREAM);
 			RETURN_ERRNO(true, EPERM);
 		}
 		/* The sender can change these pages later. EINVAL tells a program to copy the data. */
@@ -1346,19 +1352,119 @@ int BPF_PROG(file_permission, struct file *file, int mask)
 SEC("lsm/file_open")
 int BPF_PROG(file_open, struct file *file)
 {
-	struct volume_key key = {};
 	struct remote none = {};
 	struct subject s;
 	struct label *l;
 
 	if (!find_governed(&s))
 		return 0;
-	key.cgroup_id = s.cgroup_id;
-	key.dev = file->f_inode->i_sb->s_dev;
-	l = bpf_map_lookup_elem(&volumes, &key);
-	if (!l)
-		return 0;
-	RETURN_ERRNO(join_current(&s, l, &none), EPERM);
+	l = find_volume(&volumes, &s, file->f_inode->i_sb->s_dev);
+	RETURN_ERRNO(l && join_current(&s, l, &none), EPERM);
+	RETURN_ERRNO(file->f_mode & FMODE_WRITE && !start_writes(&s, file), EPERM);
+	return 0;
+}
+
+SEC("lsm/file_free_security")
+int BPF_PROG(file_free, struct file *file)
+{
+	end_writes(file);
+	return 0;
+}
+
+static __always_inline bool blocks_change_of(const struct super_block *sb)
+{
+	struct volume_limits *v;
+	struct subject s;
+
+	if (!find_governed(&s))
+		return false;
+	v = find_volume(&volume_limits, &s, BPF_CORE_READ(sb, s_dev));
+	return v && blocks_change(&s, v);
+}
+
+/* From now on, the calling process can write to the file. */
+static __always_inline bool blocks_writes(const struct file *file)
+{
+	struct subject s;
+
+	return find_governed(&s) && !start_writes(&s, file);
+}
+
+/*
+ * A pod without a policy, which has no entry for the file, can have sent it. In TaskScope, the
+ * process can also have a higher label than the one that opened the file.
+ */
+SEC("lsm/file_receive")
+int BPF_PROG(file_receive, struct file *file)
+{
+	RETURN_ERRNO(file->f_mode & FMODE_WRITE && blocks_writes(file), EPERM);
+	return 0;
+}
+
+/* The kernel copied the name, the value, and the arguments of the call before each of these hooks. */
+#define CHANGE_HOOK(hook, sb, ...)                              \
+	SEC("lsm/" #hook)                                       \
+	int BPF_PROG(hook, __VA_ARGS__)                         \
+	{                                                       \
+		RETURN_ERRNO(blocks_change_of(sb), EPERM);      \
+		return 0;                                       \
+	}
+
+/* Linux 6.12 and the function of fmod_ret since 6.1 have a different first argument. */
+const volatile bool setattr_has_idmap;
+
+CHANGE_HOOK(inode_create, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_link, dir->i_sb, struct dentry *old, struct inode *dir)
+CHANGE_HOOK(inode_unlink, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_symlink, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_mkdir, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_rmdir, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_mknod, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_rename, dir->i_sb, struct inode *dir)
+CHANGE_HOOK(inode_setattr, BPF_CORE_READ((struct dentry *)(setattr_has_idmap ? second : first), d_sb), void *first, void *second)
+CHANGE_HOOK(inode_setxattr, dentry->d_sb, void *idmap, struct dentry *dentry)
+CHANGE_HOOK(inode_removexattr, dentry->d_sb, void *idmap, struct dentry *dentry)
+CHANGE_HOOK(inode_set_acl, dentry->d_sb, void *idmap, struct dentry *dentry)
+CHANGE_HOOK(inode_remove_acl, dentry->d_sb, void *idmap, struct dentry *dentry)
+CHANGE_HOOK(inode_file_setattr, dentry->d_sb, struct dentry *dentry)
+
+/*
+ * Commands of the type 'T' are for terminals and open files, and no file system has one that
+ * changes a file. isatty uses one for each file that an application opens. The other commands
+ * have no common sign for a change: EXT4_IOC_SWAP_BOOT has no direction. The kernel copies
+ * their argument after this hook, so the file counts as open for write.
+ */
+static __always_inline bool blocks_command(const struct file *file, unsigned int cmd)
+{
+	/* FUSE also sends the data of a command with this flag to its server. */
+	const unsigned int ioc_write = 1U << 30;
+
+	return (cmd & (ioc_write | 0xff00)) != 'T' << 8 && blocks_writes(file);
+}
+
+SEC("lsm/file_ioctl")
+int BPF_PROG(file_ioctl, struct file *file, unsigned int cmd)
+{
+	RETURN_ERRNO(blocks_command(file, cmd), EPERM);
+	return 0;
+}
+
+SEC("lsm/file_ioctl_compat")
+int BPF_PROG(file_ioctl_compat, struct file *file, unsigned int cmd)
+{
+	RETURN_ERRNO(blocks_command(file, cmd), EPERM);
+	return 0;
+}
+
+/* An lsm program also gets the protection that the process requested. */
+const volatile bool mmap_has_reqprot;
+
+/* The protection has no function here, because mprotect can change it later. */
+SEC("lsm/mmap_file")
+int BPF_PROG(mmap_file, struct file *file, unsigned long prot, unsigned long third, unsigned long fourth)
+{
+	if (file && (mmap_has_reqprot ? fourth : third) & MAP_SHARED && file->f_mode & FMODE_WRITE)
+		keep_limits(file);
 	return 0;
 }
 
@@ -1377,6 +1483,9 @@ int BPF_PROG(task_alloc, struct task_struct *child, unsigned long clone_flags)
 
 	if (!find_governed(&s) || !(s.pod.flags & POD_TASK_SCOPE))
 		return 0;
+	/* A process could write to a file that a different process opens later. */
+	RETURN_ERRNO((clone_flags & (CLONE_FILES | CLONE_THREAD)) == CLONE_FILES &&
+		     refuses_data(&s), EPERM);
 	new.label = bottom;
 	new.cgroup_id = s.cgroup_id;
 	if (clone_flags & CLONE_THREAD) {
@@ -1589,6 +1698,38 @@ int change_pod(struct __sk_buff *skb)
 
 	if (pod)
 		copy_pod(pod, &changed_pod);
+	return 0;
+}
+
+struct writer_change {
+	__u64 cgroup_id;
+	__u32 always;
+	__u32 limits_id;
+	struct limit limits[LIMIT_KINDS]; /* the bounds of all volumes of the pod */
+} changed_writer;
+
+/* Changes the limits of a pod while its processes open and close files. The agent starts this program. */
+SEC("tc")
+int change_writer(struct __sk_buff *skb)
+{
+	const struct limit no_limit = {};
+	__u64 id = changed_writer.cgroup_id;
+	struct writer *w = bpf_map_lookup_elem(&writers, &id);
+	limit_kinds *limits = w ? slot_limits(w->slot) : NULL;
+
+	if (!limits)
+		return 0;
+	bpf_spin_lock(&w->lock);
+	w->always |= changed_writer.always;
+	w->limits_id = changed_writer.limits_id;
+	w->enforced = !!changed_writer.limits[LIMIT_ENFORCE].rule;
+	if (w->files || w->always) {
+		(*limits)[LIMIT_ENFORCE] = changed_writer.limits[LIMIT_ENFORCE];
+		(*limits)[LIMIT_AUDIT] = changed_writer.limits[LIMIT_AUDIT];
+	} else {
+		(*limits)[LIMIT_ENFORCE] = (*limits)[LIMIT_AUDIT] = no_limit;
+	}
+	bpf_spin_unlock(&w->lock);
 	return 0;
 }
 

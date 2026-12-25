@@ -14,6 +14,7 @@ const enum rule_flag *unused_rule_flag __attribute__((unused));
 const enum pod_flag *unused_pod_flag __attribute__((unused));
 const enum peer_flag *unused_peer_flag __attribute__((unused));
 const enum flow_direction *unused_flow_direction __attribute__((unused));
+const enum limit_kind *unused_limit_kind __attribute__((unused));
 
 /* The remote end of a flow. */
 struct remote {
@@ -79,8 +80,6 @@ static __noinline void emit(const struct report *r)
 	*e = (struct event){
 		.time_ns = now,
 		.cgroup_id = r->cgroup_id,
-		.label = *r->label,
-		.daddr = r->remote->addr,
 		.dport = r->remote->port,
 		.protocol = r->remote->protocol,
 		.kind = r->kind,
@@ -88,5 +87,8 @@ static __noinline void emit(const struct report *r)
 		.rule = r->rule,
 		.blocked = r->blocked,
 	};
+	/* In the initializer, clang would copy these to the stack first. The stack of ingress is almost full. */
+	e->label = *r->label;
+	e->daddr = r->remote->addr;
 	bpf_ringbuf_submit(e, 0);
 }

@@ -70,6 +70,15 @@ static __always_inline bool can_send_files(void)
 	return !note || (*note && has_files((const struct msghdr *)*note));
 }
 
+/*
+ * Returns true if the pods cannot have a connection. The reader must join the newest label of
+ * the sender. Only tracing programs see it, and they cannot refuse the data.
+ */
+static __always_inline bool blocks_connection(const struct subject *s, const struct subject *to)
+{
+	return skips_tracing || refuses_data(s) || refuses_data(to);
+}
+
 /* Returns true for a pod that the agent does not know yet. A pod in the network of the node stays unknown. */
 static __always_inline bool is_unknown(const struct subject *s, const struct sock *sk)
 {
@@ -100,17 +109,32 @@ static __always_inline int join_receiver(const struct subject *s, const struct s
 	return process_label(&s->pod, &l) ? -1 : join_pod(to, &l, &none, 0, 0);
 }
 
-/* Joins the label of a pod into the calling process, before the process gets data from it. */
+/*
+ * Joins the label of a pod into the calling process, before the process gets data from it.
+ * fentry cannot deny the call. The data can be in memory that other processes of the pod share,
+ * and in a file of a volume, so an event for data over the limits does not tell that it is blocked.
+ */
 static __always_inline void join_sender(__u64 cgroup_id)
 {
+	struct verdict v = {};
 	struct remote none = {};
 	struct subject s, from = {};
-	struct pod_label *l;
+	struct pod_label *own, *l;
+	limit_kinds *limits;
 
 	if (!find_governed(&s) || cgroup_id == s.cgroup_id || !find_pod(cgroup_id, &from))
 		return;
+	own = slot_label(s.pod.slot);
 	l = slot_label(from.pod.slot);
-	/* fentry cannot deny the call. */
-	if (!l || join_current(&s, &l->all, &none))
-		bpf_send_signal(SIGKILL);
+	limits = slot_limits(s.pod.slot);
+	if (limits && l) {
+		v.audited = exceeds(&l->all, &(*limits)[LIMIT_ENFORCE]);
+		v.rule = (*limits)[LIMIT_ENFORCE].rule;
+		if (!v.audited && !join_current(&s, &l->all, &none))
+			return;
+		report_verdict(&s, &l->all, &none, &v, current_tgid());
+	}
+	if (own)
+		raise_pod(&s, own, l ? &l->all : &top, &none, 0, 0);
+	bpf_send_signal(SIGKILL);
 }

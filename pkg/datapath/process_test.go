@@ -213,7 +213,7 @@ func execute(c Call, r *Result) (err error) {
 		}
 	case "crowd": // repeats Calls for one second in threads that share a CPU
 		return crowd(c)
-	case "stall", "send stalled", "send stalled second", "wait for stall", "resume":
+	case "stall", "send stalled", "send stalled second", "set stalled attribute", "wait for stall", "resume":
 		return stall(c, r)
 	case "recvmsg", "read", "splice":
 		return receive(c, r)
@@ -271,6 +271,33 @@ func execute(c Call, r *Result) (err error) {
 	case "open":
 		r.Data, err = os.ReadFile(c.Path)
 		return err
+	case "open file": // with the flags in Type
+		r.N, err = unix.Open(c.Path, c.Type|unix.O_CLOEXEC, 0o600)
+		return err
+	case "open files": // Value files for write, until the end of the process
+		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: uint64(2 * c.Value), Max: uint64(2 * c.Value)}); err != nil {
+			return err
+		}
+		for range c.Value {
+			if _, err := unix.Open(c.Path, unix.O_WRONLY|unix.O_CLOEXEC, 0); err != nil {
+				return err
+			}
+		}
+	case "read file":
+		return readFile(c.Path)
+	case "ioctl":
+		return unix.IoctlSetPointerInt(c.FD, uint(c.Value), 0)
+	case "change":
+		return changeVolume(c)
+	case "map", "unmap": // the first page of the file, shared if Type has no flags
+		return mapFile(c)
+	case "copy stalled":
+		return copyStalled(c)
+	case "write pipe": // Value bytes from the pipe File
+		_, err = unix.Splice(c.File, nil, c.FD, nil, c.Value, 0)
+		return err
+	case "write pipe async", "register buffer", "read into buffer":
+		return useRing(c)
 	case "steer":
 		m, err := ebpf.LoadPinnedMap(c.Path, nil)
 		if err != nil {
@@ -304,6 +331,16 @@ func execute(c Call, r *Result) (err error) {
 			return err
 		}
 		go func() { _ = cmd.Wait() }()
+	case "clone": // a process with the flags in Type that ends immediately
+		pid, _, errno := unix.RawSyscall(unix.SYS_CLONE, uintptr(c.Type|int(unix.SIGCHLD)), 0, 0)
+		if errno != 0 {
+			return errno
+		}
+		if pid == 0 {
+			_, _, _ = unix.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
+		}
+		_, err = unix.Wait4(int(pid), nil, 0, nil)
+		return err
 	case "exec":
 		return execFromThread(c.Path)
 	case "run":
@@ -601,6 +638,20 @@ func stall(c Call, r *Result) error {
 		n, err := sendTwo(c.FD, unsafe.Pointer(&to), unix.SizeofSockaddrInet4, [2][]byte{c.Data, page[:c.Value]}, nil)
 		r.N = n
 		return err
+	case "set stalled attribute": // the value is on the page, and also the name if Type is not 0
+		path, err := unix.BytePtrFromString(c.Path)
+		if err != nil {
+			return err
+		}
+		name := &append([]byte(newAttribute), 0)[0]
+		if c.Type != 0 {
+			name = &page[0]
+		}
+		if _, _, errno := unix.Syscall6(unix.SYS_SETXATTR, uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(name)),
+			uintptr(unsafe.Pointer(&page[len(newAttribute)+1])), 1, 0, 0); errno != 0 {
+			return errno
+		}
+		return nil
 	case "wait for stall":
 		n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, int(ioTimeout.Milliseconds()))
 		if err == nil && n == 0 {

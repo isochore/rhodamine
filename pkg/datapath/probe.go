@@ -280,7 +280,9 @@ func readKernel(addr uint64) (uint32, error) {
 }
 
 // voidHooks have no result that a program can change. The value is the function that calls the hook.
-var voidHooks = map[string]string{"sk_free_security": "security_sk_free", "task_free": "security_task_free"}
+var voidHooks = map[string]string{
+	"sk_free_security": "security_sk_free", "task_free": "security_task_free", "file_free_security": "security_file_free",
+}
 
 // useFmodRet changes an LSM program to a program on the function that calls the
 // LSM hooks. The arguments and the result have the same meaning.
@@ -292,6 +294,43 @@ func useFmodRet(p *ebpf.ProgramSpec) {
 	}
 	p.AttachType = ebpf.AttachModifyReturn
 	p.AttachTo = "security_" + p.AttachTo
+}
+
+// adaptVolumePrograms removes the programs for hooks that the kernel does not have, and finds
+// the arguments of inode_setattr and mmap_file.
+func adaptVolumePrograms(spec *ebpf.CollectionSpec) error {
+	types, err := btf.LoadKernelSpec()
+	if err != nil {
+		return err
+	}
+	for _, name := range volumePrograms {
+		p := spec.Programs[name]
+		function := p.AttachTo
+		if p.Type == ebpf.LSM {
+			function = "bpf_lsm_" + function
+		}
+		var hook *btf.Func
+		if err := types.TypeByName(function, &hook); errors.Is(err, btf.ErrNotFound) {
+			delete(spec.Programs, name)
+			continue
+		} else if err != nil {
+			return err
+		}
+		// The variable is true if the function has this number of arguments.
+		v, count := "", 0
+		switch name {
+		case coreProgInodeSetattr:
+			v, count = coreVarSetattrHasIdmap, 3
+		case coreProgMmapFile:
+			v, count = coreVarMmapHasReqprot, 4
+		}
+		if proto, ok := hook.Type.(*btf.FuncProto); ok && v != "" {
+			if err := spec.Variables[v].Set(len(proto.Params) == count); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func attachHook(p *ebpf.Program) (link.Link, error) {

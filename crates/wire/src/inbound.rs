@@ -318,7 +318,7 @@ impl Inbound {
             Some(value) => Some(
                 envelopes
                     .header(&mut intake, value.as_bytes())
-                    .map_err(|_| BAD_ENVELOPE)?,
+                    .map_err(|e| BAD_ENVELOPE.or_cause(e))?,
             ),
             // The proxy of the client adds an envelope to each request.
             None if self.source.is_some() => {
@@ -353,7 +353,7 @@ impl Inbound {
         let mut input = None;
         let body = match body {
             Ok(mut data) => {
-                let refused = |e| BAD_ENVELOPE.or_too_many(&e);
+                let refused = |e: anyhow::Error| BAD_ENVELOPE.or_cause(e);
                 let mut new = None;
                 if is_event {
                     let shared = Arc::new(Mutex::new(intake));
@@ -372,7 +372,7 @@ impl Inbound {
                     has_calls = !found.is_empty();
                     let first = envelopes
                         .body(&mut intake, &found)
-                        .map_err(|_| BAD_ENVELOPE)?;
+                        .map_err(|e| BAD_ENVELOPE.or_cause(e))?;
                     envelope = envelope.or(first);
                     new = Some(rest);
                 }

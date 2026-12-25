@@ -617,7 +617,7 @@ impl Outbound {
                         Ok(None)
                     }
                 });
-                if let Some(new) = new.map_err(|e| BAD_MESSAGE.or_too_many(&e))? {
+                if let Some(new) = new.map_err(|e| BAD_MESSAGE.or_cause(e))? {
                     has_calls = is_rpc;
                     body = Ok(web::held(node, pod, new).map_err(|_| BUSY)?);
                 }
@@ -710,7 +710,7 @@ impl Outbound {
         if let (Some(envelopes), Some(value)) = (&mut envelopes, &flow) {
             envelopes
                 .header(&mut intake, value.as_bytes())
-                .map_err(|_| BAD_REPLY)?;
+                .map_err(|e| BAD_REPLY.or_cause(e))?;
         }
         let switched = head.status == StatusCode::SWITCHING_PROTOCOLS
             || head.status.is_success() && target.method == Method::CONNECT;
@@ -748,7 +748,7 @@ impl Outbound {
                     let new = web::parse(&data, || {
                         cloudevents::detach(&mut head.headers, &data, &hooks)
                     });
-                    match new.map_err(|_| BAD_REPLY)? {
+                    match new.map_err(|e| BAD_REPLY.or_cause(e))? {
                         Some(new) => {
                             web::set_length(&mut head.headers, new.len());
                             web::full(web::held(node, pod, new).map_err(|_| BUSY)?)
@@ -760,7 +760,9 @@ impl Outbound {
                 Ok(data) => {
                     let (data, found) =
                         web::parse(&data, || jsonrpc::detach(&data)).map_err(|_| BAD_REPLY)?;
-                    envelopes.body(&mut intake, &found).map_err(|_| BAD_REPLY)?;
+                    envelopes
+                        .body(&mut intake, &found)
+                        .map_err(|e| BAD_REPLY.or_cause(e))?;
                     intake.chunk().map_err(internal)?;
                     web::set_length(&mut head.headers, data.len());
                     web::full(web::held(node, pod, data).map_err(|_| BUSY)?)

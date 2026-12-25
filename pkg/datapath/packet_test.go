@@ -440,6 +440,7 @@ func BenchmarkPrograms(b *testing.B) {
 	n.register(b, ungoverned, Pod{Slot: 100})
 	bottom, tainted := n.governed(b, "bottom", 0), n.governed(b, "tainted", 0)
 	n.Join(tainted.slot, secret)
+	limited := n.governed(b, "limited", 0, Limits{Hidden: noSecret})
 	remote, named := netip.MustParseAddr("10.101.7.9"), netip.MustParseAddr("10.101.7.10")
 	n.putFQDN(b, policyID, netip.AddrPortFrom(named, 443), &pb.Rule{})
 	for _, program := range []string{coreProgEgress, coreProgIngress} {
@@ -453,6 +454,7 @@ func BenchmarkPrograms(b *testing.B) {
 			{"bottom", bottom, remote},
 			{"tainted", tainted, remote},
 			{"tainted, DNS rule", tainted, named},
+			{"limited", limited, remote},
 		} {
 			b.Run(program+"/"+bb.name, func(b *testing.B) {
 				run := n.runner(b, bb.pod, program)

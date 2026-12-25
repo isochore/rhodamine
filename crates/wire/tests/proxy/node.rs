@@ -668,6 +668,13 @@ impl App {
             .unwrap();
     }
 
+    /// Limits the data of the pod, as if it can write to a volume whose guard is the rule 2.
+    pub fn limit(&self, max_secrecy: u8) {
+        self.host.call(
+            json!({"op": "limit", "name": self.name, "Slot": self.slot, "MaxSecrecy": max_secrecy}),
+        );
+    }
+
     /// Changes the policy set of the pod as the agent does.
     pub async fn set_policy(&self, set: PolicySet) {
         let id = set.kernel_id;

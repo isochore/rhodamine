@@ -121,6 +121,12 @@ func (t *transaction) load(spec *ebpf.CollectionSpec, shared map[string]*ebpf.Ma
 			stale[name] = m
 		}
 	}
+	// A slot is an index in both maps, and the labels can be older than the limits.
+	labels, limits := spec.Maps[coreMapLabels], spec.Maps[coreMapLimits]
+	limits.MaxEntries = max(limits.MaxEntries, labels.MaxEntries)
+	if m := reuse[coreMapLimits]; m != nil && m.MaxEntries() < limits.MaxEntries {
+		retire(coreMapLimits)
+	}
 	if slices.ContainsFunc(flowMaps, func(name string) bool { return reuse[name] == nil }) {
 		for _, name := range flowMaps {
 			retire(name)

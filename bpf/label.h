@@ -87,6 +87,12 @@ static __always_inline bool is_below(const struct label *l, const struct label *
 	       !(l->compartments & ~upper->compartments);
 }
 
+static __always_inline bool exceeds(const struct label *l, const struct limit *limit)
+{
+	return l->secrecy + READ_ONCE(limit->secrecy) > 255 || l->integrity < READ_ONCE(limit->integrity) ||
+	       l->compartments & READ_ONCE(limit->denied);
+}
+
 static __always_inline bool satisfies(const struct label *l, const struct guard *g)
 {
 	return !g->closed && l->secrecy <= g->max_secrecy && l->integrity >= g->min_integrity &&

@@ -171,14 +171,14 @@ func (n *node) pod(t testing.TB, name, class string) *pod {
 }
 
 // governed starts a pod and registers it with a policy set.
-func (n *node) governed(t testing.TB, name string, flags uint32) *pod {
+func (n *node) governed(t testing.TB, name string, flags uint32, limits ...Limits) *pod {
 	t.Helper()
 	p := n.pod(t, name, "burstable")
 	id, err := NodeNetns(p.netns, n.netns)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.register(t, p, Pod{Slot: uint32(n.next), Policy: policyID, Flags: flags, NodeNetns: id})
+	n.register(t, p, Pod{Slot: uint32(n.next), Policy: policyID, Flags: flags, NodeNetns: id}, limits...)
 	for _, addr := range []netip.Addr{p.v4, p.v6} {
 		if err := n.SetLocalPeer(addr, p.slot); err != nil {
 			t.Fatal(err)
@@ -187,9 +187,14 @@ func (n *node) governed(t testing.TB, name string, flags uint32) *pod {
 	return p
 }
 
-func (n *node) register(t testing.TB, p *pod, entry Pod) {
+func (n *node) register(t testing.TB, p *pod, entry Pod, limits ...Limits) {
 	t.Helper()
 	n.Reset(entry.Slot)
+	for _, l := range limits {
+		if err := n.SetLimits(p.id, entry.Slot, l); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := n.SetPod(p.id, entry); err != nil {
 		t.Fatal(err)
 	}

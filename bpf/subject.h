@@ -129,6 +129,14 @@ static __always_inline struct pod_label *slot_label(__u32 slot)
 	return slot ? bpf_map_lookup_elem(&labels, &slot) : NULL;
 }
 
+typedef struct limit limit_kinds[LIMIT_KINDS];
+
+/* Returns the limits of a pod by kind. A caller that gets NULL must refuse the data. */
+static __always_inline limit_kinds *slot_limits(__u32 slot)
+{
+	return slot ? bpf_map_lookup_elem(&limits, &slot) : NULL;
+}
+
 static __always_inline __u32 current_tgid(void)
 {
 	return bpf_get_current_pid_tgid() >> 32;
