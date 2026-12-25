@@ -88,6 +88,8 @@ The API server rejects these combinations:
 * `httpMethods`, `mcpTools`, or `jsonFields` in a source
 * `protocol` together with `httpMethods`, `mcpTools`, `jsonFields`, `mcpServers`, or `tls.mode: Originate`
 
+A guard with a [`credential`](#credential-of-a-destination) has more conditions.
+
 ### Services
 
 A Service selects these addresses:
@@ -243,6 +245,77 @@ The wire proxy keeps a body with at most 4 MiB until it has all of it. A server 
 
 If the action of the guard is `RedirectToDeclassifier`, a body above 4 MiB is denied, because a declassifier receives 4 MiB at most.
 
+### Credential of a destination
+
+A guard can permit a destination, but it cannot see which account of the destination gets the data. An attacker who controls the application can thus use a different API key at a permitted API. A guard with `credential` prevents this. The wire proxy sets a header with the value of a Secret in each request, and removes the credentials that the application sends:
+
+```yaml
+sinkGuards:
+- name: ledger-api
+  target:
+    kubernetesService: {name: ledger, namespace: finance-prod}
+    tls: {mode: Originate}
+  credential:
+    header: authorization
+    prefix: "Bearer "
+    secretKeyRef: {name: ledger-token, key: token}
+  bounds:
+    maxSecrecyTier: 192
+    minIntegrityTier: 0
+```
+
+The application does not need the key, so remove the Secret from the pod. [APIs of language models](../guides/model-apis.md) has complete policies.
+
+| Field | Meaning |
+| :--- | :--- |
+| `header` | Name of the header, for example `authorization` or `x-api-key` |
+| `prefix` | Text before the value, for example `"Bearer "`. Not necessary for all servers. |
+| `secretKeyRef` | Name and key of a Secret in the namespace of the policy. The value must not have a space or a new line at its ends. |
+
+#### Consent of the Secret
+
+The Secret must have the annotation `rhodamine.isochore.github.io/credential-for`. Its value is a list of the hosts that can get the credential, with commas between them:
+
+* each name in `dnsPatterns`
+* `<service>.<namespace>.svc` for `kubernetesService`
+
+Without this annotation, a person who can write a policy but not read Secrets could send a Secret to a different host. With it, a person who can write policies in the namespace can use the Secret only for these hosts.
+
+#### Requests that get the credential
+
+The host of the request must be one of these names, and must be the name in the TLS connection to the server:
+
+* an exact name in `dnsPatterns`. Wildcards are not valid.
+* for a Service, `<service>.<namespace>`, `<service>.<namespace>.svc`, and the same name with the cluster domain. `<service>` alone is valid if the Service is in the namespace of the policy.
+
+`cidrBlocks` adds addresses to the guard, but no hosts. Use it with `dnsPatterns` for the known addresses of the server. The guard then also stops a different host at these addresses.
+
+For all other data to the destination, the guard accepts no label, also not the lowest one:
+
+* a request to a different host, or with the method `CONNECT` or `TRACE`
+* a request with an `Upgrade` to a protocol other than WebSocket
+* a request with a credential in the query, for example `?api_key=`
+* TLS that the application starts, unless `tls.mode` is `Intercept`
+* a different protocol in plain text, and UDP
+
+The proxy removes the header `header`, and each other header whose name contains a word for an identity, for example `cookie` or `x-auth-token`. It does this also in the trailers. A [declassifier](../guides/declassification.md) and an event do not get the credential.
+
+An application gets the status 503 if the node does not have the credential, or if two guards have different credentials for one host. The proxy does not send such a request, also in the mode `Audit`.
+
+#### Conditions of a guard with a credential
+
+A credential applies to all requests, so the API server rejects these combinations:
+
+* `credential` together with `httpMethods`, `mcpTools`, `jsonFields`, `protocol`, or `mcpServers`. Use a second guard for such a condition.
+* `credential` without `dnsPatterns` and `kubernetesService`, or with a wildcard in `dnsPatterns`
+* `dnsPatterns` or `cidrBlocks` without the TLS mode `Originate` or `Intercept`
+* `failureMode: FailOpenWithAlert`
+* a header that has a function in HTTP, for example `host` or `content-type`
+
+A Service can have a credential without a TLS mode. The request then goes to the endpoint as plain text, unless the endpoint is a governed pod. Policy lint reports this as `CredentialWithoutTLS`.
+
+The controller sends the credential only to nodes with a pod that has the guard. If you change the value of the Secret, the nodes get the new value in some seconds, and no restart is necessary. [Credentials](../limits.md#credentials) has the limits.
+
 ### Violations
 
 `onViolation.action` selects the result of a flow that the guard does not accept:
@@ -262,6 +335,8 @@ If the label violates a guard with `Deny` and a guard with `RedirectToDeclassifi
 | :--- | :--- |
 | `Enforce` (default) | Rhodamine stops the flow and reports it. |
 | `Audit` | Rhodamine reports the violation and permits the flow. |
+
+In `Audit`, the wire proxy also sets the [credential](#credential-of-a-destination) of a guard. A request that this guard does not accept gets no credential, and keeps the credentials of the application.
 
 Sources operate in both modes, so labels also rise in `Audit`. Start a new policy in `Audit`, examine the events, and then change the mode:
 
@@ -283,7 +358,7 @@ Add Rhodamine to a cluster with applications in this sequence:
 
 These flows need the proxy:
 
-* flows to a destination that has a guard with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier`
+* flows to a destination that has a guard with `httpMethods`, `mcpTools`, `jsonFields`, `credential`, or `RedirectToDeclassifier`
 * flows to a destination that has a source or a guard with `mcpServers`, `protocol`, or the TLS modes `Originate` and `Intercept`
 * flows to a governed pod, and DNS queries
 * in `ContextLeaseScope`, TCP connections to each destination that has a source, a guard, or the default external label
@@ -321,6 +396,7 @@ More than one policy can select a pod. Their order has no effect:
 | `strictHeapIsolation` | `true`, unless each policy with `ContextLeaseScope` sets `false` |
 | `protocol` | One value applies to all sources and guards of a destination. If two of them set different values, the proxy does not read the messages, and all guards apply. |
 | `tls.mode` | All modes apply to a destination: `Originate` to plain HTTP, and `Intercept` to TLS. |
+| `credential` | All guards with a credential for a host must have the same header and the same value. If not, a request to the host gets the status 503. |
 
 A second policy cannot remove a source or a guard of the first one. It can make the default external label weaker, because `defaultExternalLabel` and a source with `cidrBlocks` replace the built-in label with integrity 0. A platform team that must have integrity 0 for all external data can add it as a source. All sources apply, so the policy of a different team cannot make this label weaker.
 
@@ -377,6 +453,9 @@ The first command needs no cluster. The second command uses the dictionary and t
 | `NoEffect` | The bounds of the guard accept all labels. | Correct the bounds, or remove the guard. |
 | `WildcardSecrecy` | A source with secrecy uses a wildcard, and the application can avoid it. | Use an exact name, a CIDR block, or a Service. |
 | `MethodNeedsTLSMode` | A guard reads the request, but the port normally has TLS (443, 6443, 8443, or 9443). The guard thus applies to all requests. | Set `tls.mode`, or accept this. |
+| `UnresolvedCredential` | The Secret does not exist, does not have the key or a valid value, or its annotation does not have each host of the guard. Only in the status of the policy. For an `ExternalName` Service, also with `--from-cluster`. | Correct the Secret. For an `ExternalName` Service, use `dnsPatterns`. |
+| `CredentialConflict` | Two guards have different credentials for one host. | Use one credential for each host. |
+| `CredentialWithoutTLS` | The credential goes to a Service as plain text. | Set `tls.mode: Originate`, or accept this. |
 | `StricterDefaultLabel` | A source by DNS name or by port has a weaker label than the default external label, which also applies. | Use `cidrBlocks` without `ports`, or change the label. |
 
 ## Status conditions
@@ -394,8 +473,10 @@ The columns `Accepted`, `Resolved`, and `Confined` show the three conditions. Th
 | | False | `UnknownCompartment` | The policy is in effect. An unknown name gives a source all compartments, and permits no compartment in a guard. |
 | | False | `Invalid` | This policy, or a different policy of the namespace, does not compile. The message has the name of the policy with the error. |
 | | False | `TooLarge` | The policies of the namespace are above a [limit](../limits.md#policies-and-services-of-one-namespace). A new pod for which the controller has no policy set has no network. |
-| `ResolvedRefs` | True | `ResolvedRefs` | Each Service and each binding exists. |
+| `ResolvedRefs` | True | `ResolvedRefs` | Each Service and each binding exists, and each guard with a credential has its value. |
 | | False | `UnresolvedService` | A Service does not exist or has no address. The source or the guard has no effect for this Service. |
+| | False | `UnresolvedCredential` | A guard has no credential. Each request to its hosts gets the status 503. |
+| | False | `CredentialConflict` | Two guards of one pod have different credentials for one host. Each request to this host gets the status 503. |
 | | False | `UnresolvedBinding` | A `DeclassifierBinding` does not exist or has no effect. A violation has the result `Deny`. |
 | `PodsConfined` | True | `PodsConfined` | No selected pod can avoid the guards because of a privilege, a runtime class, or a [node without enforcement](#pods-without-enforcement). |
 | | False | `UnconfinedPods` | At least one selected pod can avoid the guards. The policy stays in effect for all pods. The message has the number of these pods, and the names of the five oldest with one cause for each: `has a privilege`, `has the runtime class <name>`, `is on a node without an agent`, or `started before the agent`. |
@@ -460,5 +541,6 @@ The metric `rhodamine_controller_unconfined_pods` is the number of pods with one
 * [Declassification](../guides/declassification.md)
 * [Events and storage](../guides/events-and-storage.md)
 * [Gateways](../guides/gateways.md)
+* [APIs of language models](../guides/model-apis.md)
 * [TLS interception](../guides/tls-interception.md)
 * [Troubleshooting](../operations/troubleshooting.md)

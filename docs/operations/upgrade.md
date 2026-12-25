@@ -36,7 +36,9 @@ rhodaminectl status
 
 Kubernetes changes the DaemonSet `node` on one node after the other. `node.maxUnavailable` permits more nodes at the same time. Each node needs about 10 seconds, and up to `wire.drainSeconds` more if connections are open. In a cluster with 100 nodes, use for example `10%`. The enforcer and the controller are Deployments with two replicas, so one replica answers while the other one starts.
 
-Use a new field of a policy only after the last command shows no error. Install a new version of the Envoy filter in your gateways at the end.
+Install a new version of the Envoy filter in your gateways at the end.
+
+Use a new field of a policy only after `rhodaminectl status` shows the new version for each node, and after your gateways have the new filter. An [older component ignores the field](#different-versions-at-the-same-time).
 
 ### Order of the components
 
@@ -58,7 +60,14 @@ Helm starts the change of steps 2, 3, and 4 at the same time. This is safe, beca
 | Wire proxy to the wire proxy, the enforcer, or the Envoy filter on a different node | The tunnel has the protocol name `rhodamine/1`, and an envelope has the version 1. A receiver rejects a different value, and the flow fails. |
 | Agent to the programs in the kernel | The new agent replaces the programs and uses their maps again. See [Labels and connections](#labels-and-connections). |
 
-A component also ignores a new field if the field is part of a guard. If a policy uses such a field before the end of the upgrade, the old nodes apply the guard without it.
+A component also ignores a new field if the field is part of a guard. If a policy uses such a field before the end of the upgrade, the old components apply the guard without it. The version 0.4.0-beta.1 does not know these fields:
+
+| Field of a guard | What a component with version 0.4.0-beta.1 does |
+| :--- | :--- |
+| `credential` | It permits all traffic to the destination whose label satisfies the guard, also TLS from the application and other protocols. The server gets the key that the application sends, which can be the key of an attacker. |
+| `jsonFields` | It applies the guard without this condition. A guard without other conditions then applies to all traffic to the destination, and to the DNS queries for its names. If the label of a pod does not satisfy the guard, the pod cannot use the destination. |
+
+Thus keep the key in the application until the upgrade is complete. Then apply the policy with the `credential`, and remove the key from the application.
 
 Without the chart, the agent and the wire proxy can have different versions on a node. The proxy then compares the size of the keys and the values of each map with its own layout. If a size is different, it does not use the maps, and the flows that need the proxy fail. Its log has `agent stream ended` with the text `the map has the key size`.
 
@@ -144,7 +153,7 @@ helm rollback rhodamine --namespace rhodamine-system
 Obey these rules:
 
 * Do not apply the CustomResourceDefinitions of the old version. The API server would remove the new fields from the policies that have them.
-* Remove the new fields from your policies before the rollback. The old components ignore them.
+* Remove the new fields from your policies before the rollback. The old components [ignore them](#different-versions-at-the-same-time). If you remove a `credential`, the application needs its own key again.
 * If the version that you leave added a field to a map, the old agent cannot read the new map. It stops with the error `no conversion exists`, and the rollback stops at this node. The pods that run keep their labels and their guards. Flows that need the proxy fail, and new pods on the node have no network. The maps `flows`, `flow_labels`, `proxied`, and `socks` do not have this limit, because the agent never copies them.
 
 For the last case, install the version that you left again, or a corrected version of it. The new pods then get their network, their labels, and their guards. If you must have the old version, [restart the machine](../installation.md#restart-a-machine) of each node. The pinned maps are in the memory of the kernel, so they are then gone.

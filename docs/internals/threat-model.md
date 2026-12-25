@@ -173,6 +173,9 @@ An external server gets no label, except a broker for which a policy sets the pr
 | Attack | Defence | What remains |
 | :--- | :--- | :--- |
 | Send instructions to an application | The data gets the default external label, with integrity 0. The guards of the internal sinks then stop changes. | The application can still make each request that its guards permit. |
+| Let an application send data to a permitted API with the key of the attacker | A guard with a [`credential`](../concepts/policies.md#credential-of-a-destination) removes the key of the application, and sets the key of the operator | A key in a [part of the request](../limits.md#credentials) that the proxy does not examine |
+| Let an application use a function of a permitted API that connects to other servers, for example a web search | A guard with [`jsonFields`](../concepts/policies.md#fields-of-a-json-body) stops the known functions for data with a label | A function that the list does not have. Turn off the functions at the provider. |
+| Return the credential of a guard to the application | None. The proxy does not examine an answer for it. | Use a credential only for a server that does not return the headers of a request. |
 | Send instructions in a DNS record | An answer about an external name that has other data than addresses, for example a `TXT` record, gives the pod the same label. An answer to a query for an alias or a control record does the same. | The aliases and the control records in an answer for an address. See [DNS](../limits.md#dns). |
 | Give credentials to a pod from the metadata server of a cloud | None by default, because its address is internal | [Cloud metadata server](../limits.md#cloud-metadata-server) has the correction. |
 | Give a false address for a name with a guard | A rule from a DNS answer only makes a policy stricter | One pod can [block an address](../limits.md#dns) for other pods with the same policies. |

@@ -160,6 +160,24 @@ Before Linux 6.5, no program sees `sendfile` to a Unix socket. If the connection
 | A new pod waits for its configuration, also in a namespace without a policy. The namespaces in `agent.bootstrapNamespaces` are the exception. | The pod has no network until the controller sends the configuration. If the controller is slow, an agent that has a configuration waits 5 seconds at most. | None is necessary if the controller operates. |
 | A node can miss the first policy of a namespace. This occurs if the controller does not send a new pod in 5 seconds, or if the node had no connection for that time. | The pod starts without a label and without guards. It gets the policies when the configuration arrives, but not the labels of its earlier network traffic. | Before you write the first policy of a namespace, make sure that all nodes are connected. Then start the pods again. |
 
+### Credentials
+
+These limits apply to a guard with a [`credential`](concepts/policies.md#credential-of-a-destination):
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A guard sets one header. | An API that needs two secret headers is not supported. | Use a proxy of your own that adds the second header. |
+| The proxy finds a credential of the application from the name of a header or a query parameter. | A server can also accept a key in the path, the body, a message of a WebSocket, or a header with an unusual name. An attacker can then use a different account. | Read in the documentation of the server how it accepts a key. |
+| The proxy removes or refuses each name with a word for an identity, for example `signature` or `key`. | A request that needs such a header or query parameter for a different purpose fails. | Use a different destination for these requests. |
+| A server can return the headers of a request. | The application can read the credential in the answer. | Do not use a credential for a server with a function to show requests. |
+| The credential goes to the endpoints of a Service. | A person who can change the Service or its endpoints can get the credential. | Use `tls.mode: Originate`, because the server then needs a certificate for the name. Limit write access with RBAC. |
+| The guard selects addresses, and different servers can share an address. | A pod cannot connect to the other servers at the address, also without a label. | Use smaller blocks in `cidrBlocks`. |
+| A load balancer of a Service can have a host name. | A request to this name is refused for a Service without `tls.mode`. | Use the name of the Service. |
+| A node gets a credential when its first pod with the guard starts. | If the controller does not operate, the requests of this pod get the status 503. | Start the controller. |
+| A client opens a connection with the TLS mode `Passthrough` or `Intercept`, and sends no data for 500 ms. | An event `VIOLATION` can occur, because the protocol is not known. | None is necessary. |
+
+A person with the permission to write policies in a namespace can use each Secret whose annotation permits the host. The person does not see the value.
+
 ### Policies and Services of one namespace
 
 The controller has these limits for each namespace. Without them, a user who can write policies or Services in one namespace could stop the configuration of all nodes. You cannot change the limits.
