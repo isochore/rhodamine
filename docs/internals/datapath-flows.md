@@ -10,7 +10,7 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | :--- | :--- | :--- |
 | `cgroup_skb/egress` | Applies the guards to each packet that leaves a pod. | It is the last step that still knows the socket and thus the pod. It sees each protocol, and also raw sockets and old connections. |
 | `cgroup_skb/ingress` | Joins the source label before the socket gets the packet. | It runs before the data is in the queue of the socket. |
-| `cgroup/connect4`, `connect6` | Applies the guards, and redirects a connection to the wire proxy. | It can return `EPERM` to the application, and it can change the destination before the first packet. |
+| `cgroup/connect4`, `connect6` | Applies the guards, and redirects a connection to the wire proxy. Ends the exception for [replies to the node](#replies-to-the-node). | It can return `EPERM` to the application, and it can change the destination before the first packet. |
 | `cgroup/sendmsg4`, `sendmsg6` | The same for a UDP socket without `connect`. | Such a socket has a destination for each message. |
 | `cgroup/recvmsg4`, `recvmsg6` | Shows the original address of the DNS server as the source of an answer. | A resolver rejects an answer from a different address. |
 | `cgroup/getpeername4`, `getpeername6` | Shows the original destination of a redirected connection. | Some libraries compare this address with the one that they used. |
@@ -138,6 +138,8 @@ The programs thus do not apply the guards to a TCP packet if all of these condit
 3. The cgroup of this socket is not below `kubepods`.
 
 The address of the node is not a sufficient condition, because a client of a node port also has it. A pod in the host network is not a process of the node because of the third condition. The map `clients` keeps the result for each connection.
+
+An application can disconnect an accepted socket and connect it to a different server, and the socket keeps its cookie. The connect hook thus deletes the entry of the socket. It does this for each process, because a pod can send its socket to a different pod. A listener never uses an entry of `clients`.
 
 For a connection that the wire proxy accepted, the program `node_client` does the same search.
 

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
@@ -117,6 +118,9 @@ func execute(c Call, r *Result) (err error) {
 		}
 		return err
 	case "connect":
+		if !c.Addr.IsValid() {
+			return disconnect(c.FD)
+		}
 		return unix.Connect(c.FD, sockaddr(c.Family, c.Addr))
 	case "send":
 		if c.Addr.IsValid() {
@@ -203,6 +207,15 @@ func execute(c Call, r *Result) (err error) {
 		return runNodeClient(c, r)
 	default:
 		return fmt.Errorf("unknown operation %q", c.Op)
+	}
+	return nil
+}
+
+// disconnect ends the connection of a socket, so that the socket can connect again.
+func disconnect(fd int) error {
+	to := unix.RawSockaddr{Family: unix.AF_UNSPEC}
+	if _, _, errno := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&to)), unix.SizeofSockaddrInet4); errno != 0 {
+		return errno
 	}
 	return nil
 }
@@ -469,6 +482,11 @@ func (s *sock) cookie(t testing.TB) uint64 {
 
 func (s *sock) connect(to netip.AddrPort) error {
 	return s.p.do(Call{Op: "connect", FD: s.fd, Family: s.family, Addr: to}).err()
+}
+
+func (s *sock) disconnect(t testing.TB) {
+	t.Helper()
+	s.p.must(t, Call{Op: "connect", FD: s.fd})
 }
 
 func (s *sock) send(data string) error {

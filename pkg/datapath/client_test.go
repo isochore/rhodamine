@@ -169,6 +169,87 @@ func testOtherClients(t *testing.T, n *node) {
 	})
 }
 
+// The exception for a client on the node ends with its connection, also if the socket of the
+// pod stays open and gets a different use.
+func TestReusedSocket(t *testing.T) {
+	t.Run("with process hooks", func(t *testing.T) { testReusedSocket(t, newNode(t)) })
+	t.Run("without process hooks", func(t *testing.T) {
+		testReusedSocket(t, newNode(t, func(_ *Config, c *Capabilities) { c.Hooks, c.TaskScope = HooksNone, false }))
+	})
+}
+
+func testReusedSocket(t *testing.T, n *node) {
+	internal := lattice.Label{Secrecy: 64, Integrity: 255}
+	permitInternal := lattice.Guard{MaxSecrecy: internal.Secrecy, AllowedCompartments: ^uint64(0)}.Proto()
+	kubelet, outside := n.kubelet(t), n.external(t, "outside")
+	n.policy(t, policyID,
+		guard(everyIPv4, &pb.Rule{Enforce: permitInternal, OpaqueEnforce: permitInternal}),
+		guard(netip.PrefixFrom(kubelet.v4, 32).String(), denySecret()))
+	p, open := n.governed(t, "pod", 0), n.pod(t, "without a policy", "burstable")
+	n.register(t, open, Pod{Slot: uint32(n.next)})
+	listener := p.listen(t, unix.SOCK_STREAM, p.v4, 0)
+
+	// accept returns the socket of a connection that has the exception.
+	accept := func(t *testing.T) *sock {
+		t.Helper()
+		n.Reset(p.slot)
+		client := kubelet.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+		s := ask(t, client, listener, p.v4)
+		n.Join(p.slot, internal)
+		if err := s.send("reply"); err != nil {
+			t.Fatal(err)
+		}
+		client.mustReceive(t, "reply")
+		return s
+	}
+	acceptOwn := func(t *testing.T) *sock {
+		t.Helper()
+		n.Reset(p.slot)
+		return ask(t, p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0), listener, p.v4)
+	}
+	for _, tt := range []struct {
+		name   string
+		accept func(*testing.T) *sock
+		by     *process
+		server *process
+	}{
+		{"from a client on the node to a server outside", accept, p.process, outside},
+		{"by a pod without a policy", accept, open.process, outside},
+		{"from the pod itself to a server on the node", acceptOwn, p.process, kubelet},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := tt.accept(t)
+			s.disconnect(t)
+			other := s
+			if tt.by != p.process {
+				other = &sock{tt.by, tt.by.must(t, Call{Op: "inherit", FD: s.fd, Value: p.pid}).N, s.family}
+			}
+			server := tt.server.listen(t, unix.SOCK_STREAM, tt.server.v4, 0)
+			if err := other.connect(server.addr(t)); err != nil {
+				t.Fatal(err)
+			}
+			remote, _ := server.accept(t)
+			if err := s.send("public"); err != nil {
+				t.Fatal(err)
+			}
+			remote.mustReceive(t, "public")
+			n.Join(p.slot, secret)
+			if err := s.send("secret"); n.caps.Hooks != HooksNone && !errors.Is(err, unix.EPERM) {
+				t.Errorf("send() = %v, want EPERM", err)
+			}
+			remote.mustNotReceive(t, "after the label increased")
+		})
+	}
+	t.Run("to a listener", func(t *testing.T) {
+		s := accept(t)
+		s.disconnect(t)
+		s.bind(t, netip.AddrPortFrom(p.v4, 0))
+		s.listen(t, 1)
+		n.Join(p.slot, secret)
+		outside.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).mustNotConnect(t, s.addr(t), "after the label increased")
+	})
+}
+
 func TestNodeClientInTaskScope(t *testing.T) {
 	n, p, source, sink := taskNode(t)
 	n.policy(t, policyID,

@@ -416,6 +416,15 @@ static __always_inline int outbound(struct bpf_sock_addr *ctx, bool v6, bool con
 	int modes = 0;
 	__u32 pid;
 
+	/*
+	 * An accepted socket can disconnect and connect again, and a process of a different
+	 * pod can do it. The new connection has no client.
+	 */
+	if (connect && to.protocol == IPPROTO_TCP) {
+		__u64 cookie = bpf_get_socket_cookie(ctx);
+
+		bpf_map_delete_elem(&clients, &cookie);
+	}
 	/* The packets of an unregistered pod are dropped, so that it tries again. */
 	if (!find_governed(&s) || !s.registered)
 		return PASS;

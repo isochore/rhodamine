@@ -39,7 +39,8 @@ static __always_inline bool is_node_client(struct __sk_buff *skb, const struct t
 
 /*
  * Returns true if the pod accepted the connection of the packet from a process of
- * the node. A SYN-ACK belongs to the listener, and has no entry in clients.
+ * the node. A SYN-ACK belongs to the listener. An entry in clients is then from an
+ * earlier connection of the same socket.
  */
 static __always_inline bool replies_to_node(struct __sk_buff *skb, struct bpf_sock *sk, const struct subject *s,
 					    const struct packet *p)
@@ -47,15 +48,17 @@ static __always_inline bool replies_to_node(struct __sk_buff *skb, struct bpf_so
 	struct tcp_ends ends = {.saddr = p->local, .daddr = p->remote.addr, .dport = p->remote.port};
 	__u64 cookie = bpf_get_socket_cookie(skb), kind;
 	bool found;
-	int known;
+	int known = 0;
 
 	if (!sk || p->remote.protocol != IPPROTO_TCP || !s->pod.node_netns)
 		return false;
-	known = read_entry(&clients, &cookie, &kind, 1);
-	if (known > 0 && kind != CLIENT_UNKNOWN)
-		return kind == CLIENT_NODE;
-	if (known < 0 || (!known && sk->state != BPF_TCP_LISTEN))
-		return false;
+	if (sk->state != BPF_TCP_LISTEN) {
+		known = read_entry(&clients, &cookie, &kind, 1);
+		if (known <= 0)
+			return false;
+		if (kind != CLIENT_UNKNOWN)
+			return kind == CLIENT_NODE;
+	}
 	ends.sport = bpf_htons(sk->src_port);
 	found = is_node_client(skb, &ends, s->pod.node_netns - 1);
 	kind = found ? CLIENT_NODE : CLIENT_OTHER;

@@ -154,6 +154,7 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 | Raw sockets and unusual socket types | `TestGuardOnRawSocket`, `TestInvisibleFamilies` |
 | IPv4 addresses in IPv6 sockets | `TestGuardOnConnect`, `TestRedirect` |
 | A connection that is open before the label increases | `TestGuardOnOpenSocket`, `stricter_policy_applies_to_open_connections` |
+| A second connection or a listener on an accepted socket | `TestReusedSocket` |
 | Child cgroups | `TestCgroupLevels` |
 | A second volume with the name of a PersistentVolume | `TestPodLabels`, `TestVolumeLabel` |
 | Forged and replayed envelopes | `envelope_is_valid_one_time_and_for_one_request`, `http_removes_reserved_headers_and_carries_labels` |
