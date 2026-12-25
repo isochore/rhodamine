@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"filippo.io/edwards25519"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
@@ -141,7 +142,8 @@ func signatureCases() []signatureCase {
 	}
 	// The public key plus a point of order 8. For one message in 8, the equation is
 	// correct for a given commitment of small order.
-	mixed, _ := hex.DecodeString("0042dab978a940d322cc1ec58a5ca24b744ad67f63bada6be0610e06960b0cb0")
+	small, _ := hex.DecodeString("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05")
+	mixed := new(edwards25519.Point).Add(point(pub), point(small)).Bytes()
 	for _, c := range []string{
 		"0000000000000000000000000000000000000000000000000000000000000000",
 		"0000000000000000000000000000000000000000000000000000000000000080",
@@ -206,6 +208,14 @@ func secretScalar(key ed25519.PrivateKey) *big.Int {
 	h[0] &= 248
 	h[31] = h[31]&127 | 64
 	return scalar(h[:32])
+}
+
+func point(b []byte) *edwards25519.Point {
+	p, err := new(edwards25519.Point).SetBytes(b)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return p
 }
 
 func scalar(b []byte) *big.Int {
