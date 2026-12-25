@@ -159,10 +159,17 @@ pub fn mcp_tools<'a>(
     for message in messages {
         let [method, params] = members(message.get(), ["method", "params"]).ok()?;
         let method: Option<String> = serde_json::from_str(method.map_or("null", |m| m.1)).ok()?;
+        if method.as_ref().is_some_and(|method| method.contains('\0')) {
+            return None;
+        }
         let params = params.map(|m| m.1).filter(|value| *value != "null");
         if method.as_deref() == Some("tools/call") {
             let [name] = members(params?, ["name"]).ok()?;
-            tools.push(serde_json::from_str(name?.1).ok()?);
+            let name: String = serde_json::from_str(name?.1).ok()?;
+            if name.contains('\0') {
+                return None;
+            }
+            tools.push(name);
         } else if let Some(params) = params {
             let [] = members(params, []).ok()?;
         }
@@ -175,8 +182,9 @@ pub type Members<'a, const N: usize> = [Option<(&'a str, &'a str)>; N];
 
 /// Finds members of a JSON object by name. Some parsers ignore the case and the
 /// separators of names, and parsers disagree about the second of two equal names.
-/// This function thus ignores both and fails if two names match. It does not find
-/// `meta` as `_meta`, because one object can have both.
+/// This function thus ignores both and fails if two names match. It also fails if a name
+/// matches only before a NUL, because a server with strings of C does not read the rest.
+/// It does not find `meta` as `_meta`, because one object can have both.
 ///
 /// # Errors
 ///
@@ -198,13 +206,15 @@ pub fn members<'a, const N: usize>(
             let mut found = [None; N];
             while let Some((name, value)) = map.next_entry::<&RawValue, &RawValue>()? {
                 let text: String = serde_json::from_str(name.get()).map_err(A::Error::custom)?;
+                let start = text.split('\0').next().unwrap_or_default();
                 let same = |name: &&str| {
-                    fold(name).eq(fold(&text)) && (!name.starts_with('_') || text.starts_with('_'))
+                    fold(name).eq(fold(start)) && (!name.starts_with('_') || start.starts_with('_'))
                 };
                 let Some(index) = self.0.iter().position(same) else {
                     continue;
                 };
-                if found[index].replace((name.get(), value.get())).is_some() {
+                let other = found[index].replace((name.get(), value.get()));
+                if other.is_some() || start.len() < text.len() {
                     return Err(A::Error::custom("a member is ambiguous"));
                 }
             }

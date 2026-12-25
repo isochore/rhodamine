@@ -193,6 +193,7 @@ Some frameworks take the method from the header `x-http-method-override`, `x-htt
 * `Content-Type` has a `charset` that is not `utf-8`, or more than one `charset`.
 * `Content-Type` is present more than one time, or it has a comma or an unusual character or form.
 * `Content-Encoding` is present. The enforcer and the Envoy filter permit the value `identity`.
+* The method, the name of a tool, or the name of its member has a NUL character (`\u0000`). A server in C can read only the text before it.
 
 ### Violations
 

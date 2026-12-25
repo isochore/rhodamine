@@ -141,6 +141,9 @@ func isUTF8(headers map[string]string) bool {
 	}
 }
 
+// hasNUL reports whether a server with strings of C reads only a part of the text.
+func hasNUL(text string) bool { return strings.ContainsRune(text, 0) }
+
 // mcpTools returns the names of the tools that an MCP message or batch calls.
 // known is false if the body is not a JSON-RPC message that all servers read in
 // the same way.
@@ -156,7 +159,7 @@ func mcpTools(headers map[string]string, body []byte) (tools []string, known boo
 	for _, m := range messages {
 		var method string
 		var params jsontext.Value
-		if members(m, map[string]any{"method": &method, "params": &params}) != nil {
+		if members(m, map[string]any{"method": &method, "params": &params}) != nil || hasNUL(method) {
 			return nil, false
 		}
 		if method != "tools/call" {
@@ -166,7 +169,7 @@ func mcpTools(headers map[string]string, body []byte) (tools []string, known boo
 			continue
 		}
 		var name *string
-		if members(params, map[string]any{"name": &name}) != nil || name == nil {
+		if members(params, map[string]any{"name": &name}) != nil || name == nil || hasNUL(*name) {
 			return nil, false
 		}
 		tools = append(tools, *name)
@@ -177,7 +180,8 @@ func mcpTools(headers map[string]string, body []byte) (tools []string, known boo
 // members decodes the members of a JSON object into the targets with their
 // names. Some parsers ignore the case and the separators of names, and parsers
 // disagree about the second of two equal names, so two names that match one
-// target are an error.
+// target are an error. A name that matches only before a NUL is also an error, because a
+// server with strings of C does not read the rest.
 func members(object jsontext.Value, targets map[string]any) error {
 	var all map[string]jsontext.Value
 	if err := json.Unmarshal(object, &all); err != nil {
@@ -187,12 +191,13 @@ func members(object jsontext.Value, targets map[string]any) error {
 		return errors.New("the value is not an object")
 	}
 	for name, value := range all {
-		name = foldName(name)
+		start, _, isShort := strings.Cut(name, "\x00")
+		name = foldName(start)
 		target, ok := targets[name]
 		if !ok {
 			continue
 		}
-		if target == nil {
+		if target == nil || isShort {
 			return errors.New("a member is ambiguous")
 		}
 		if err := json.Unmarshal(value, target); err != nil {
