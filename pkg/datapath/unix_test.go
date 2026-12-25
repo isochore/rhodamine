@@ -24,6 +24,24 @@ func unixNode(t *testing.T) *node {
 	return n
 }
 
+// unixTypes returns the types that two governed pods can use.
+func (n *node) unixTypes() map[string]int {
+	if n.caps.SkipsTracing {
+		return map[string]int{"datagram": unix.SOCK_DGRAM}
+	}
+	return unixTypes
+}
+
+// connectionNode is for the tests of connections between two governed pods.
+func connectionNode(t *testing.T) *node {
+	t.Helper()
+	n := unixNode(t)
+	if n.caps.SkipsTracing {
+		t.Skip("the kernel can skip the programs for connections between pods")
+	}
+	return n
+}
+
 // serveUnix returns a socket of server and its path.
 func serveUnix(t *testing.T, server *process, typ int) (s *sock, path string) {
 	t.Helper()
@@ -61,7 +79,7 @@ func TestUnixSocket(t *testing.T) {
 	for from, flags := range scopes {
 		client := n.governed(t, from+"-client", flags)
 		for to, server := range servers {
-			for name, typ := range unixTypes {
+			for name, typ := range n.unixTypes() {
 				t.Run(from+" to "+to+" "+name, func(t *testing.T) {
 					n.Reset(client.slot)
 					n.Reset(server.slot)
@@ -85,7 +103,7 @@ func TestUnixSocket(t *testing.T) {
 
 // The kernel makes the socket of the server in the process of the client.
 func TestUnixSocketAnswer(t *testing.T) {
-	n := unixNode(t)
+	n := connectionNode(t)
 	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
 	for _, name := range []string{"stream", "seqpacket"} {
 		n.Reset(client.slot)
@@ -134,7 +152,7 @@ func TestUnixSocketWithoutLabel(t *testing.T) {
 // A call that sends can wait for space and copy its data later than its hook. The reader
 // thus gets the label that the sender has at the time of the read.
 func TestUnixSocketLateLabel(t *testing.T) {
-	n := unixNode(t)
+	n := connectionNode(t)
 	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
 	for _, tt := range []struct{ name, read string }{{"stream", "recvmsg"}, {"stream", "splice"}, {"seqpacket", "recvmsg"}} {
 		n.Reset(client.slot)
@@ -157,7 +175,7 @@ func TestUnixSocketLateLabel(t *testing.T) {
 // A page that sendfile gives to a different pod could change after the read. Before Linux
 // 6.5, the kernel does not call the hook for sendmsg, and only the reader joins the label.
 func TestUnixSocketSendfile(t *testing.T) {
-	n := unixNode(t)
+	n := connectionNode(t)
 	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
 	file := client.file(t, "secret")
 	local, remote, _ := openUnix(t, client.process, server.process, unix.SOCK_STREAM)
@@ -194,7 +212,7 @@ func TestUnixSocketTaskScope(t *testing.T) {
 	if err := n.SetVolume(p.id, device(t, volume), secret); err != nil {
 		t.Fatal(err)
 	}
-	for name, typ := range unixTypes {
+	for name, typ := range n.unixTypes() {
 		n.Reset(other.slot)
 		worker := p.spawn(t)
 		inPod, local, _ := openUnix(t, worker, p.process, typ)
@@ -231,6 +249,9 @@ func TestUnixSocketWithFile(t *testing.T) {
 			{a.process, node, nil},
 			{node, b.process, nil},
 		} {
+			if _, ok := n.unixTypes()[name]; !ok && tt.want != nil {
+				continue
+			}
 			local, remote, path := openUnix(t, tt.from, tt.to, typ)
 			send := Call{Op: "sendfd", FD: local.fd, Data: []byte("file"), Value: local.fd}
 			if typ == unix.SOCK_DGRAM { // without a connection
@@ -253,8 +274,11 @@ func TestUnixSocketWithFile(t *testing.T) {
 func TestUnixSocketWithFileInSecondMessage(t *testing.T) {
 	n := unixNode(t)
 	a, b := n.governed(t, "a", 0), n.governed(t, "b", 0)
-	for _, name := range []string{"datagram", "seqpacket"} {
-		local, remote, path := openUnix(t, a.process, b.process, unixTypes[name])
+	for name, typ := range n.unixTypes() {
+		if typ == unix.SOCK_STREAM {
+			continue
+		}
+		local, remote, path := openUnix(t, a.process, b.process, typ)
 		r := a.do(Call{Op: "sendmmsg", FD: local.fd, Path: path, Data: []byte("data"), Value: local.fd})
 		t.Logf("%s: sendmmsg() = %d, %v", name, r.N, r.err())
 		for {
@@ -288,24 +312,18 @@ func TestUnixSocketConnectAfterFile(t *testing.T) {
 func TestUnixSocketWaitingReader(t *testing.T) {
 	n := unixNode(t)
 	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
-	for name, typ := range unixTypes {
+	for name, typ := range n.unixTypes() {
 		n.Reset(client.slot)
 		n.Reset(server.slot)
 		local, remote, _ := openUnix(t, client.process, server.process, typ)
-		stall := client.do(Call{Op: "stall"})
-		if errors.Is(stall.err(), unix.ENOSYS) {
-			t.Skip("the kernel has no userfaultfd")
-		}
-		if err := stall.err(); err != nil {
-			t.Fatal(err)
-		}
+		page := client.stall(t)
 		received, sent := make(chan Result, 1), make(chan Result, 1)
 		go func() { received <- server.do(Call{Op: "recvmsg", FD: remote.fd}) }()
 		eventually(t, "the reader", func() bool { return server.waits(t, unix.SYS_RECVFROM) })
-		go func() { sent <- client.do(Call{Op: "send stalled", FD: local.fd, File: stall.N, Value: len("secret")}) }()
-		client.must(t, Call{Op: "wait for stall", File: stall.N})
+		go func() { sent <- client.do(Call{Op: "send stalled", FD: local.fd, File: page, Value: len("secret")}) }()
+		client.must(t, Call{Op: "wait for stall", File: page})
 		n.Join(client.slot, secret)
-		client.must(t, Call{Op: "resume", File: stall.N, Data: []byte("secret")})
+		client.must(t, Call{Op: "resume", File: page, Data: []byte("secret")})
 		if r := <-sent; r.err() != nil {
 			t.Fatalf("%s: send() = %v", name, r.err())
 		}
@@ -314,6 +332,81 @@ func TestUnixSocketWaitingReader(t *testing.T) {
 		}
 		if got := n.Label(server.slot); got != secret {
 			t.Errorf("%s: the label of the server = %+v, want %+v", name, got, secret)
+		}
+	}
+}
+
+// If the kernel can skip the programs that run when the data arrives, two governed pods have no connection.
+func TestUnixSocketWithoutConnections(t *testing.T) {
+	n := newNode(t, func(_ *Config, c *Capabilities) { c.SkipsTracing = true })
+	if n.caps.Hooks == HooksNone {
+		t.Skip(noHooks)
+	}
+	n.policy(t, policyID, guard(everyIPv4, denySecret()))
+	client := n.governed(t, "client", 0)
+	for i, name := range []string{"stream", "seqpacket"} {
+		server := n.pod(t, name, "besteffort")
+		entry := Pod{Slot: uint32(40 + i)}
+		n.register(t, server, entry)
+		local, remote, path := openUnix(t, client.process, server.process, unixTypes[name])
+		if err := local.send("data"); err != nil {
+			t.Fatal(err)
+		}
+		remote.mustReceive(t, "data")
+		entry.Policy = policyID
+		if err := n.SetPod(server.id, entry); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []*sock{local, remote} {
+			if err := s.send("data"); !errors.Is(err, unix.EPERM) {
+				t.Errorf("%s: send() from %s after the server got a policy = %v, want EPERM", name, s.p.name, err)
+			}
+		}
+		connect := Call{Op: "connect", FD: client.socket(t, unix.AF_UNIX, unixTypes[name], 0).fd, Family: unix.AF_UNIX, Path: path}
+		if err := client.do(connect).err(); !errors.Is(err, unix.EPERM) {
+			t.Errorf("%s: connect() = %v, want EPERM", name, err)
+		}
+		for _, id := range []uint64{client.id, server.id} {
+			n.event(t, func(e Event) bool { return e.Kind == EventUnixStream && e.Blocked && e.CgroupID == id })
+		}
+	}
+}
+
+// Only two governed pods need the programs that the kernel can skip.
+func TestUnixSocketWithSkippedPrograms(t *testing.T) {
+	n := newNode(t, func(_ *Config, c *Capabilities) { c.SkipsTracing = true })
+	if n.caps.Hooks == HooksNone {
+		t.Skip(noHooks)
+	}
+	n.policy(t, policyID, guard(everyIPv4, denySecret()))
+	ungoverned := n.pod(t, "ungoverned", "besteffort")
+	n.register(t, ungoverned, Pod{Slot: 40})
+	peers := []*process{ungoverned.process, n.external(t, "node"), n.hostPod(t)}
+	scopes := map[string]uint32{"sandbox": 0, "lease": LeaseScope}
+	if n.caps.TaskScope {
+		scopes["task"] = TaskScope
+	}
+	for scope, flags := range scopes {
+		p := n.governed(t, scope, flags)
+		second := n.start(t, processConfig{name: "container of the same pod", cgroup: mkdir(t, p.cgroup, "second")})
+		n.Join(p.slot, secret)
+		for name, typ := range unixTypes {
+			for _, peer := range append(peers, second) {
+				for _, ends := range [][2]*process{{p.process, peer}, {peer, p.process}} {
+					local, remote, _ := openUnix(t, ends[0], ends[1], typ)
+					if err := local.send("request"); err != nil {
+						t.Fatalf("%s scope, %s from %s to %s: %v", scope, name, ends[0].name, ends[1].name, err)
+					}
+					remote.mustReceive(t, "request")
+					if typ == unix.SOCK_DGRAM {
+						continue
+					}
+					if err := remote.send("answer"); err != nil {
+						t.Fatalf("%s scope, %s from %s to %s: the answer: %v", scope, name, ends[0].name, ends[1].name, err)
+					}
+					local.mustReceive(t, "answer")
+				}
+			}
 		}
 	}
 }
@@ -362,7 +455,7 @@ func TestUnixSocketUnregistered(t *testing.T) {
 
 // The label of a pod must reach data that a different pod did not read before the end of the pod.
 func TestUnixSocketOfDeletedPod(t *testing.T) {
-	n := unixNode(t)
+	n := connectionNode(t)
 	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
 	local, remote, _ := openUnix(t, client.process, server.process, unix.SOCK_STREAM)
 	if err := local.send("data"); err != nil {
@@ -381,7 +474,8 @@ func TestUnixSocketOfDeletedPod(t *testing.T) {
 
 func TestUnixSocketCleanup(t *testing.T) {
 	n := unixNode(t)
-	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0)
+	client, server := n.governed(t, "client", 0), n.pod(t, "server", "besteffort")
+	n.register(t, server, Pod{Slot: 40})
 	entries := func() int {
 		found, err := matches(n.core.Maps[coreMapUnixSocks], func(*uint64, *coreUnixEnds) bool { return true })
 		if err != nil {

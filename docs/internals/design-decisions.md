@@ -157,16 +157,32 @@ The kernel drops its packets until the agent registered its label and its rules.
 
 ### Which hooks see a process?
 
-The kernel programs use BPF LSM if it is active. If not, the same bytecode uses `fmod_ret`.
+The kernel programs use BPF LSM if it is active. If not, the same bytecode uses `fmod_ret`. No label depends on a program that the kernel [can skip](datapath-flows.md#programs-that-the-kernel-can-skip).
 
 | Alternative | What goes wrong |
 | :--- | :--- |
 | Only BPF LSM | It needs a boot parameter that many managed nodes do not have. |
+| `fmod_ret` also for the labels of a kernel that preempts programs | The kernel skips the hook for some operations, and the label is lost without a report. |
+| A program that switches the preemption off for itself (`bpf_preempt_disable`) | The kernel counts the run before the first instruction, so a thread can still stop between the two. |
+| `kprobe` programs | The kernel skips them too, if a different program runs on the same CPU. |
+| No `TaskScope` on a kernel that preempts programs | Distributions use the mode `lazy`. The LSM hooks are sufficient, except for a connection between the Unix sockets of two pods. |
+| A setting that permits these connections | The label of the data can be lost, and no component can report it. |
 | Only cgroup hooks | They do not see the first read of a file or an `AF_PACKET` socket. This is the result on a node without both functions. |
+
+### Why can two pods have no Unix stream on some kernels?
+
+The receiver must have the label of the data before it reads the data. A reader can wait in the kernel, and only tracing programs run between its wait and the copy. On a kernel that [can skip them](datapath-flows.md#programs-that-the-kernel-can-skip), `connect` thus fails between two governed pods.
+
+| Alternative | What goes wrong |
+| :--- | :--- |
+| Join the label of the sender to the other pod in `socket_sendmsg` | The hook runs before the copy. Until the end of the copy, the label of the sender can increase: the call waits for space or for a page, a different thread reads a Secret, or a packet arrives. |
+| The same, and a join to the other pod for each increase during a call | A file, a packet, and the wire proxy increase the label at different places. Each of them must know all pods with an open call. This is a list of connected pods in the kernel, which is large and can be full. |
+| A program at the end of `sendmsg` | It is a tracing program, and it runs after the reader can have the data. |
+| A hook for each message | For `SOCK_SEQPACKET`, `sendmmsg` calls `socket_sendmsg` one time for all messages with equal addresses. Before Linux 6.5, `sendfile` calls no hook. |
 
 ### How does the agent know what a kernel can do?
 
-It loads small test programs and reports the result in the `FlowNode` object. The version of the kernel is not used, because distributions add functions to older versions.
+It loads small test programs and reports the result in the `FlowNode` object. The version of the kernel is not used, because distributions add functions to older versions. A test program cannot show a rare condition such as a skipped program. The agent thus reads the types and the preemption mode of the kernel, and uses the strict result if it cannot.
 
 ### How does UDP carry a label between nodes?
 

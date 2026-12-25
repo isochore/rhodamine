@@ -443,7 +443,7 @@ _Appears in:_
 | `addresses` _string array_ | Addresses are the addresses at which the node accepts a node port, except loopback<br />and link-local IPv6 addresses. One example is the address of the CNI bridge. |  | MaxItems: 256 <br />Optional: \{\} <br /> |
 | `keys` _[NodeKey](#nodekey) array_ | Keys are the public keys of the wire proxy. |  | Optional: \{\} <br /> |
 | `stream` _string_ | Stream identifies the stream that wrote the Connected condition. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions has the Connected condition. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions are Connected and FunctionsAvailable. |  | Optional: \{\} <br /> |
 
 
 #### GranularityMode
@@ -612,7 +612,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `kernel` _string_ | Kernel is the kernel release. |  | Optional: \{\} <br /> |
 | `architecture` _string_ | Architecture is the CPU architecture. |  | Optional: \{\} <br /> |
-| `hooks` _[ProcessHooks](#processhooks)_ | Hooks is the type of the process hooks. None means that a Secret taints a pod at<br />its start, and that TaskScope is not available. |  | Enum: [None FmodRet LSM] <br />Required: \{\} <br /> |
+| `hooks` _[ProcessHooks](#processhooks)_ | Hooks is the type of the process hooks. If it is None, a Secret taints a pod at its<br />start and TaskScope is not available. |  | Enum: [None FmodRet LSM] <br />Required: \{\} <br /> |
 | `taskScope` _boolean_ | TaskScope is true if the node supports TaskScope. |  | Required: \{\} <br /> |
 | `geneve` _boolean_ | Geneve is true if the node adds the Geneve option. |  | Required: \{\} <br /> |
 

@@ -7,7 +7,7 @@
 | [Unit tests](#unit-tests) | `go test -race ./...` and `cargo test` | Go, Rust | 1 minute for each, after the first build |
 | [Tests with the real kernel](#tests-with-the-real-kernel) | `hack/linux.sh hack/test-root.sh` | Linux, root, Go, Rust, `jq`, `btrfs-progs` | Some minutes |
 | [Envoy](#envoy) | `hack/linux.sh test/envoy/run.sh` | Linux, Docker, `wasm32-wasip1`, `jq` | Some minutes for the first build |
-| [Kernel matrix](#kernel-matrix) | `hack/linux.sh test/vmtest/run.sh` | Linux, Docker, QEMU, `cpio` | 2 minutes for each start of a kernel with KVM, 8 to 16 minutes without KVM |
+| [Kernel matrix](#kernel-matrix) | `hack/linux.sh test/vmtest/run.sh` | Linux, Docker, QEMU, `cpio` | 4 starts for each kernel. With KVM in a virtual machine, a start needs 4 to 13 minutes. |
 | [Cluster](#tests-in-a-cluster) | `make kind-up kind-load e2e` | Linux, Docker, Go, Helm | 5 minutes, after the first build of the images |
 
 The virtual machine of `hack/linux.sh` has all of these tools except Helm. The `Makefile` has a target for each test, and `make help` shows them. The workflow `CI` runs them all for each pull request, but the kernel matrix only on amd64.
@@ -79,7 +79,7 @@ hack/linux.sh test/envoy/run.sh -v
 
 ## Kernel matrix
 
-The verifier and the hooks are different in each version of Linux. `test/vmtest/run.sh` starts Linux 5.15, 6.1, 6.6, and 6.12 in QEMU and runs the tests of `pkg/datapath` there. It starts each kernel two times: with and without the BPF LSM, because this selects a different type of program for the process hooks.
+The verifier and the hooks are different in each version of Linux. `test/vmtest/run.sh` starts Linux 5.15, 6.1, 6.6, and 6.12 in QEMU and runs the tests of `pkg/datapath` there. It starts each kernel four times. Two of them have no BPF LSM, because this selects a different type of program for the process hooks. Two of them have the preemption mode `full`, because the kernel can then [skip programs](../internals/datapath-flows.md#programs-that-the-kernel-can-skip).
 
 ```sh
 hack/linux.sh test/vmtest/run.sh                      # all kernels
@@ -91,12 +91,16 @@ The last lines are the summary:
 
 ```text
 == Linux 6.12 arm64 lsm=capability: PASS, 1 passed, 0 failed, 0 skipped
+== Linux 6.12 arm64 lsm=capability preempt=full: PASS, 1 passed, 0 failed, 0 skipped
 == Linux 6.12 arm64 lsm=capability,bpf: PASS, 1 passed, 0 failed, 0 skipped
+== Linux 6.12 arm64 lsm=capability,bpf preempt=full: PASS, 1 passed, 0 failed, 0 skipped
 ```
 
 The script uses KVM for the architecture of your machine, and emulates the other one. Without an architecture, Linux 5.15 runs on amd64, because Rhodamine needs Linux 5.18 on arm64. On an ARM machine, it is thus slow, and all other kernels use KVM. The images come from `quay.io/lvh-images/kernel-images` with fixed digests, and stay in `~/.cache/rhodamine-vmtest`.
 
 Run the matrix after each change in `bpf/` or in the loader. A skipped test is correct only if the kernel doesn't have the feature. Examine the number of skipped tests if it increases.
+
+A label must not depend on a tracing program that is not a process hook. If you add such a program, add the test of its function to `TestWithoutTracingPrograms`, which runs tests without these programs.
 
 ## Tests in a cluster
 
@@ -160,7 +164,7 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 | A second connection or a listener on an accepted socket | `TestReusedSocket` |
 | Child cgroups | `TestCgroupLevels` |
 | A pod with the annotation of a mirror pod | `TestMirrorPod` |
-| A Unix socket in a shared volume | `TestUnixSocket`, `TestUnixSocketAnswer`, `TestUnixSocketLateLabel`, `TestUnixSocketWaitingReader`, `TestUnixSocketWithFile`, `TestUnixSocketUnregistered` |
+| A Unix socket in a shared volume | `TestUnixSocket`, `TestUnixSocketAnswer`, `TestUnixSocketLateLabel`, `TestUnixSocketWaitingReader`, `TestUnixSocketWithFile`, `TestUnixSocketUnregistered`, `TestUnixSocketWithoutConnections`, `TestUnixSocketWithSkippedPrograms` |
 | A second volume with the name of a PersistentVolume | `TestPodLabels`, `TestVolumeLabel` |
 | A different image in the pod of a declassifier | `TestNewContainerOfDeclassifier`, `TestImageHistory`, `TestAttestationEnds`, `declassifier_lowers_the_label` |
 | Forged and replayed envelopes | `envelope_is_valid_one_time_and_for_one_request`, `http_removes_reserved_headers_and_carries_labels` |

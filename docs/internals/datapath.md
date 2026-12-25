@@ -51,14 +51,14 @@ All maps are pinned in `/sys/fs/bpf/rhodamine`. Addresses in keys have 16 bytes,
 | `listeners` | Socket hash, 4,096 | Address of a pod | Inbound listener of the wire proxy |
 | `heartbeat` | Array, memory-mapped, 1 | | Last time that the wire proxy was active |
 | `volumes` | Hash, 16,384 | Cgroup ID, device number | Label |
-| `tasks` | Hash, 131,072 | Process ID and start time of the process | Label of the process, and the number of reasons why a new label also joins the pod |
+| `tasks` | Hash, 131,072 | Process ID and start time of the process. A process that starts has no ID yet, and the key is the address of its thread in the kernel. | Label of the process, and the number of reasons why a new label also joins the pod |
 | `task_socks` | Hash, 262,144 | Socket cookie | Labels of the sent and of the received data, reader, process with open calls, flags |
 | `flow_labels` | Hash, 262,144 | Socket cookie, direction | Label of the data between a process and the wire proxy |
 | `moves` | Array, 1 | | Number of times that compartments moved to different bits |
 | `clients` | LRU hash, 16,384 | Socket cookie | Type of the client: process of the node, or other |
 | `unix_socks` | Hash, 65,536 | Socket cookie | The pod that uses a Unix socket, and the pod at the other end |
 | `sends` | Task storage | Thread | The open call of the thread that sends data in `TaskScope` |
-| `file_senders` | Task storage | Thread | 0 if the present datagram of the thread to a Unix socket has no files |
+| `datagrams` | Task storage | Thread | Address of the message that the thread sends to a Unix socket now |
 | `geneve_keys` | Hash, 2 | Key epoch modulo 2 | Key, end of the validity |
 | `events` | Ring buffer, 1 MiB | | Events for the agent |
 | `lost_events` | Array, 1 | | Number of events without space |
@@ -75,7 +75,7 @@ This table shows who changes a map, and what occurs if it has no space:
 | `flows`, `flow_labels` | Programs, wire proxy | The new connection fails. |
 | `listeners` | Wire proxy | The wire proxy does not confirm the pod, and the agent does not register it. |
 | `volumes` | Agent | The label of the volume joins the pod directly. |
-| `tasks` | Programs | The label joins the pod in place of the process. A process without an entry cannot send data. |
+| `tasks` | Programs | The label joins the pod in place of the process. A process without an entry cannot send data or start a process. |
 | `task_socks` | Programs | The system call fails. For an accepted connection from the proxy, the pod gets the label. |
 | `unix_socks` | Programs | `connect` to a Unix socket of a different pod fails if one of the two pods is governed. |
 | `geneve_keys`, `moves`, `heartbeat` | Agent, and the wire proxy for `heartbeat` | These maps have a fixed number of entries. |

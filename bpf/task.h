@@ -13,7 +13,10 @@
 /* The initiator of a connection from the proxy with data that lost its label. */
 #define INITIATOR_LOST (~0ULL)
 
+#define CLONE_THREAD 0x10000
+#define MAY_READ 4
 #define SIGKILL 9
+#define MSG_BATCH 0x40000
 #define MSG_ZEROCOPY 0x4000000
 #define MSG_SPLICE_PAGES 0x8000000
 
@@ -29,15 +32,33 @@ static __always_inline struct task_sock *task_sock_get(__u64 cookie)
 	return bpf_map_lookup_elem(&task_socks, &cookie);
 }
 
+/* Returns the entry of the calling process. key is current_task_key. */
 static __always_inline struct task *task_get(const struct subject *s, __u64 key)
 {
-	struct task *t = bpf_map_lookup_elem(&tasks, &key), new = {.cgroup_id = s->cgroup_id};
+	struct task *t = bpf_map_lookup_elem(&tasks, &key), *inherited, new = {.cgroup_id = s->cgroup_id};
 
 	if (t)
 		return t;
 	new.label = bottom;
+	inherited = inherited_task();
+	if (inherited)
+		merge(&new.label, &inherited->label);
 	bpf_map_update_elem(&tasks, &key, &new, BPF_NOEXIST);
 	return bpf_map_lookup_elem(&tasks, &key);
+}
+
+/* Runs when the memory of a new process is complete, or when it does not start. */
+static __always_inline void end_fork(const struct task_struct *child)
+{
+	__u64 key = (__u64)child, parent;
+	struct task *t = bpf_map_lookup_elem(&tasks, &key);
+
+	if (!t)
+		return;
+	parent = __sync_lock_test_and_set(&t->parent, 0);
+	t = parent ? bpf_map_lookup_elem(&tasks, &parent) : NULL;
+	if (t)
+		__sync_fetch_and_sub(&t->exposed, 1);
 }
 
 /* Joins src into a process. A call increases exposed before it reads the label, so one of the two sees the other. */
@@ -277,33 +298,6 @@ static __always_inline struct send *find_send(__u64 flags)
 	return bpf_task_storage_get(&sends, bpf_get_current_task_btf(), 0, flags);
 }
 
-/* Runs before a process sends data. Adds the label of the process to l. */
-static __always_inline bool before_send(const struct subject *s, struct sock *sk, const struct msghdr *msg,
-					const struct remote *to, struct label *l)
-{
-	__u64 key = current_task_key();
-	struct task_sock *t;
-	struct task *task;
-
-	if (is_mptcp(sk))
-		return false;
-	t = task_sock_get(bpf_get_socket_cookie(sk));
-	task = task_get(s, key);
-	if (!t || !task || !find_send(BPF_LOCAL_STORAGE_GET_F_CREATE)) {
-		report_full(s, l, to);
-		return false;
-	}
-	/* The process can change this memory until the last packet of the socket left the pod. */
-	if (msg->msg_flags & (MSG_ZEROCOPY | MSG_SPLICE_PAGES)) {
-		__sync_fetch_and_add(&task->exposed, 1);
-		if (__sync_val_compare_and_swap(&t->memory, 0, key) == key)
-			__sync_fetch_and_sub(&task->exposed, 1);
-	}
-	full_barrier();
-	merge(l, &task->label);
-	return join(&t->sent, l) >= 0 && join_proxied(t, l) && READ_ONCE(t->initiator) != INITIATOR_LOST;
-}
-
 /* Joins the label of the calling process into the data that a socket sent. */
 static __always_inline bool join_sent_data(struct task_sock *t, const struct task *task)
 {
@@ -345,30 +339,13 @@ static __always_inline bool end_send(struct send *send)
 }
 
 /*
- * A call can wait and then copy data that is newer than its hook. While it runs, the
- * egress program thus uses the present label of the process. The socket has space for one
- * process. If a different process has a call at the same time, each new label of that
- * process also joins the pod. The hook cannot count the calls, because sendmmsg does not
- * run it for each message.
+ * A call can copy data that is newer than its hook. While it runs, the egress program thus
+ * uses the present label of the process. The socket has space for one process. If a different
+ * process has a call at the same time, each new label of that process also joins the pod.
  */
-static __always_inline void start_send(const struct sock *sk)
+static __always_inline void start_send(struct send *send, __u64 cookie, struct task_sock *t, __u64 key,
+				       struct task *task)
 {
-	struct send *send = find_send(0);
-	struct task_sock *t;
-	struct task *task;
-	__u64 cookie, key;
-	bool ended;
-
-	if (!send)
-		return;
-	/* The end of the last call can be missing if the agent started again. */
-	ended = end_send(send);
-	cookie = BPF_CORE_READ(sk, __sk_common.skc_cookie.counter);
-	key = current_task_key();
-	task = bpf_map_lookup_elem(&tasks, &key);
-	t = bpf_map_lookup_elem(&task_socks, &cookie);
-	if (!t || !task)
-		return;
 	bpf_spin_lock(&t->lock);
 	send->counted = !t->calls || t->writer == key;
 	if (send->counted) {
@@ -377,13 +354,44 @@ static __always_inline void start_send(const struct sock *sk)
 	}
 	bpf_spin_unlock(&t->lock);
 	send->cookie = cookie;
-	if (!send->counted) {
+	if (!send->counted)
 		__sync_fetch_and_add(&task->exposed, 1);
-		ended = join_sent_data(t, task) && ended;
+}
+
+/* Runs before a process sends data. Adds the label of the process to l. */
+static __always_inline bool before_send(const struct subject *s, struct sock *sk, const struct msghdr *msg,
+					const struct remote *to, struct label *l)
+{
+	__u64 key = current_task_key();
+	struct task_sock *t;
+	struct send *send;
+	struct task *task;
+	__u64 cookie;
+
+	if (is_mptcp(sk))
+		return false;
+	cookie = bpf_get_socket_cookie(sk);
+	t = task_sock_get(cookie);
+	task = task_get(s, key);
+	send = find_send(BPF_LOCAL_STORAGE_GET_F_CREATE);
+	if (!t || !task || !send) {
+		report_full(s, l, to);
+		return false;
 	}
-	/* fentry cannot deny the call. */
-	if (!ended)
-		bpf_send_signal(SIGKILL);
+	/* The end of the last call can be missing. */
+	if (!end_send(send))
+		return false;
+	start_send(send, cookie, t, key, task);
+	send->batch = !!(msg->msg_flags & MSG_BATCH);
+	/* The process can change this memory until the last packet of the socket left the pod. */
+	if (msg->msg_flags & (MSG_ZEROCOPY | MSG_SPLICE_PAGES)) {
+		__sync_fetch_and_add(&task->exposed, 1);
+		if (__sync_val_compare_and_swap(&t->memory, 0, key) == key)
+			__sync_fetch_and_sub(&task->exposed, 1);
+	}
+	full_barrier();
+	merge(l, &task->label);
+	return join(&t->sent, l) >= 0 && join_proxied(t, l) && READ_ONCE(t->initiator) != INITIATOR_LOST;
 }
 
 /*

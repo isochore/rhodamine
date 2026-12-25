@@ -673,6 +673,29 @@ func TestScopeChange(t *testing.T) {
 	expect("LeaseScope", "set/lease", both|datapath.LeaseScope)
 }
 
+// The preemption mode can change before the agent starts again.
+func TestLeaveTaskScopeWithoutHooks(t *testing.T) {
+	n := newNode(t)
+	if !n.caps.TaskScope || n.caps.SkipsHooks {
+		t.Skip("the kernel does not support TaskScope")
+	}
+	n.set(policySet("set/task", pb.Granularity_GRANULARITY_TASK))
+	n.attach()
+	p := n.governed("a", "set/task", "10.0.0.2")
+	for _, skips := range []bool{false, true} {
+		n.caps.SkipsHooks = skips
+		n.step(time.Second)
+		n.confirm(p)
+		n.step(time.Second)
+		if e := n.registered("in TaskScope", p, true); (e.Flags == datapath.TaskScope) == skips {
+			t.Errorf("the kernel can skip a hook = %t: the entry of the pod is %+v", skips, e)
+		}
+		if got := n.capabilities(); got.TaskScope == skips || got.SkipsHooks != skips {
+			t.Errorf("the kernel can skip a hook = %t: the capabilities are %v", skips, got)
+		}
+	}
+}
+
 // The address of a removed pod must never give its label to the next pod.
 func TestAddressReuse(t *testing.T) {
 	const ip = "10.0.0.2"
@@ -796,6 +819,7 @@ func TestVolumeLabel(t *testing.T) {
 	}{
 		{name: "new_pod", want: lattice.Bottom},
 		{name: "btrfs_subvolume", mount: btrfsSubvolume, want: lattice.Bottom},
+		{name: "hook_that_the_kernel_can_skip", change: func(n *node, _ *testPod, _ func()) { n.caps.SkipsHooks = true }, want: label},
 		{name: "directory_of_the_node", mount: func(t *testing.T, dir string) string {
 			bindMount(t, t.TempDir(), dir)
 			return dir

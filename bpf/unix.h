@@ -41,29 +41,33 @@ static __always_inline bool find_pod(__u64 cgroup_id, struct subject *s)
  */
 static __always_inline bool has_files(const struct msghdr *msg)
 {
-	__u64 size = msg->msg_controllen;
+	__u64 size = BPF_CORE_READ(msg, msg_controllen);
 	struct cmsghdr first = {};
 
 	if (!size)
 		return false;
-	bpf_probe_read_kernel(&first, sizeof(first), msg->msg_control);
+	bpf_probe_read_kernel(&first, sizeof(first), BPF_CORE_READ(msg, msg_control));
 	return first.cmsg_level != SOL_SOCKET || first.cmsg_type != SCM_CREDENTIALS || first.cmsg_len + 7 < size;
 }
 
-/* unix_may_send knows the receiver of a datagram but not the message. */
-static __always_inline void note_files(bool files)
+/*
+ * unix_may_send knows the receiver of a datagram but not the message. sendmmsg uses one
+ * structure for all its messages, and calls socket_sendmsg one time for equal addresses.
+ */
+static __always_inline bool note_message(const struct msghdr *msg)
 {
-	__u32 *note = bpf_task_storage_get(&file_senders, bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
+	__u64 *note = bpf_task_storage_get(&datagrams, bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
 
 	if (note)
-		*note = files;
+		*note = (__u64)msg;
+	return note;
 }
 
 static __always_inline bool can_send_files(void)
 {
-	__u32 *note = bpf_task_storage_get(&file_senders, bpf_get_current_task_btf(), 0, 0);
+	__u64 *note = bpf_task_storage_get(&datagrams, bpf_get_current_task_btf(), 0, 0);
 
-	return !note || *note;
+	return !note || (*note && has_files((const struct msghdr *)*note));
 }
 
 /* Returns true for a pod that the agent does not know yet. A pod in the network of the node stays unknown. */

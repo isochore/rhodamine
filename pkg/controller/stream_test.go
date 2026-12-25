@@ -372,6 +372,9 @@ func TestKeys(t *testing.T) {
 	if err := condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionConnected, metav1.ConditionTrue, "StreamOpen"); err != nil {
 		t.Error(err)
 	}
+	if err := condition(flowNode, flowNode.Status.Conditions, v1alpha1.ConditionFunctionsAvailable, metav1.ConditionFalse, "NoTaskScope"); err != nil {
+		t.Error(err)
+	}
 
 	// Two nodes cannot have the same key, also if both have the private key.
 	second.publish(t, signedKey(private, "keys-2", pb.Usage_USAGE_LIVE, 1))

@@ -144,6 +144,14 @@ func execute(c Call, r *Result) (err error) {
 		return err
 	case "change memory": // its last bytes
 		copy(memory[len(memory)-len(c.Data):], c.Data)
+	case "socketpair": // sends one byte through a new pair of Unix sockets
+		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+		if err != nil {
+			return err
+		}
+		_, sent := unix.Write(pair[0], []byte("x"))
+		_, received := unix.Read(pair[1], make([]byte, 1))
+		return errors.Join(sent, received, unix.Close(pair[0]), unix.Close(pair[1]))
 	case "drain": // returns Data if it arrives
 		data := make([]byte, 1<<20)
 		for rest := 0; ; {
@@ -190,7 +198,8 @@ func execute(c Call, r *Result) (err error) {
 		}
 		return unix.Sendmsg(c.FD, c.Data, unix.UnixRights(c.Value), to, 0)
 	case "sendmmsg": // two messages, and the second one has the file descriptor Value
-		return sendTwo(c, r)
+		r.N, err = sendWithFile(c)
+		return err
 	case "recvfd":
 		return receiveFD(c, r)
 	case "thread":
@@ -201,7 +210,9 @@ func execute(c Call, r *Result) (err error) {
 				return fmt.Errorf("%s: %w", call.Op, err)
 			}
 		}
-	case "stall", "send stalled", "wait for stall", "resume":
+	case "crowd": // repeats Calls for one second in threads that share a CPU
+		return crowd(c)
+	case "stall", "send stalled", "send stalled second", "wait for stall", "resume":
 		return stall(c, r)
 	case "recvmsg", "read", "splice":
 		return receive(c, r)
@@ -422,31 +433,68 @@ func receive(c Call, r *Result) (err error) {
 	return nil
 }
 
-func sendTwo(c Call, r *Result) error {
+func sendWithFile(c Call) (int, error) {
 	to := unix.RawSockaddrUnix{Family: unix.AF_UNIX}
 	for i := range len(c.Path) {
 		to.Path[i] = int8(c.Path[i])
 	}
-	data := unix.Iovec{Base: &c.Data[0]}
-	data.SetLen(len(c.Data))
-	control := unix.UnixRights(c.Value)
+	return sendTwo(c.FD, unsafe.Pointer(&to), unix.SizeofSockaddrUnix, [2][]byte{c.Data, c.Data}, unix.UnixRights(c.Value))
+}
+
+// sendTwo sends two messages to one address. The second one has the control data.
+func sendTwo(fd int, to unsafe.Pointer, size uint32, data [2][]byte, control []byte) (int, error) {
 	var messages [2]struct {
 		unix.Msghdr
 		size uint32
 	}
 	for i := range messages {
 		m := &messages[i].Msghdr
-		m.Name, m.Namelen, m.Iov = (*byte)(unsafe.Pointer(&to)), unix.SizeofSockaddrUnix, &data
+		m.Name, m.Namelen, m.Iov = (*byte)(to), size, &unix.Iovec{Base: &data[i][0]}
+		m.Iov.SetLen(len(data[i]))
 		m.SetIovlen(1)
 	}
-	messages[1].Control = &control[0]
-	messages[1].SetControllen(len(control))
-	n, _, errno := unix.Syscall6(unix.SYS_SENDMMSG, uintptr(c.FD), uintptr(unsafe.Pointer(&messages)), 2, 0, 0, 0)
-	if errno != 0 {
-		return errno
+	if len(control) > 0 {
+		messages[1].Control = &control[0]
+		messages[1].SetControllen(len(control))
 	}
-	r.N = int(n)
-	return nil
+	n, _, errno := unix.Syscall6(unix.SYS_SENDMMSG, uintptr(fd), uintptr(unsafe.Pointer(&messages)), 2, 0, 0, 0)
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(n), nil
+}
+
+func crowd(c Call) error {
+	const threads = 16
+	var all, one unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &all); err != nil {
+		return err
+	}
+	for cpu := 0; one.Count() == 0; cpu++ {
+		if all.IsSet(cpu) {
+			one.Set(cpu)
+		}
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2 * threads))
+	end := time.Now().Add(time.Second)
+	failed := make(chan error)
+	for range threads {
+		go func() {
+			runtime.LockOSThread() // The thread ends with this goroutine.
+			err := unix.SchedSetaffinity(0, &one)
+			for err == nil && time.Now().Before(end) {
+				for _, call := range c.Calls {
+					err = errors.Join(err, execute(call, new(Result)))
+				}
+			}
+			failed <- err
+		}()
+	}
+	var err error
+	for range threads {
+		err = errors.Join(err, <-failed)
+	}
+	return err
 }
 
 // memory is the data of a send that a different thread changes.
@@ -476,7 +524,7 @@ func stall(c Call, r *Result) error {
 		return nil
 	}
 	if c.Op == "stall" {
-		n, _, errno := unix.Syscall(unix.SYS_USERFAULTFD, unix.O_CLOEXEC, 0, 0)
+		n, _, errno := unix.Syscall(unix.SYS_USERFAULTFD, unix.O_CLOEXEC|unix.O_NONBLOCK, 0, 0) // poll needs O_NONBLOCK
 		if errno != 0 {
 			return errno
 		}
@@ -498,6 +546,11 @@ func stall(c Call, r *Result) error {
 	switch c.Op {
 	case "send stalled":
 		n, err := unix.Write(c.FD, page[:c.Value])
+		r.N = n
+		return err
+	case "send stalled second": // after Data
+		to := unix.RawSockaddrInet4{Family: unix.AF_INET, Addr: c.Addr.Addr().As4(), Port: swapPort(c.Addr.Port())}
+		n, err := sendTwo(c.FD, unsafe.Pointer(&to), unix.SizeofSockaddrInet4, [2][]byte{c.Data, page[:c.Value]}, nil)
 		r.N = n
 		return err
 	case "wait for stall":
@@ -694,6 +747,19 @@ func (p *process) do(c Call) Result {
 	return r
 }
 
+// stall returns a page of memory. A call that reads it waits.
+func (p *process) stall(t testing.TB) int {
+	t.Helper()
+	r := p.do(Call{Op: "stall"})
+	if errors.Is(r.err(), unix.ENOSYS) {
+		t.Skip("the kernel has no userfaultfd")
+	}
+	if err := r.err(); err != nil {
+		t.Fatal(err)
+	}
+	return r.N
+}
+
 // waits returns true if a thread of the process waits in the system call.
 func (p *process) waits(t testing.TB, number int) bool {
 	t.Helper()
@@ -870,7 +936,8 @@ func (s *sock) mustNotAccept(t testing.TB, when string) {
 func (s *sock) mustNotConnect(t testing.TB, to netip.AddrPort, when string) {
 	t.Helper()
 	r := s.p.do(Call{Op: "connect", FD: s.fd, Family: s.family, Addr: to, Timeout: silence})
-	if err := r.err(); !errors.Is(err, unix.EINPROGRESS) {
+	// EALREADY: a signal of the Go runtime started the call again.
+	if err := r.err(); !errors.Is(err, unix.EINPROGRESS) && !errors.Is(err, unix.EALREADY) {
 		t.Errorf("%s: %s: connect(%s) = %v, want EINPROGRESS", when, s.p.name, to, err)
 	}
 }

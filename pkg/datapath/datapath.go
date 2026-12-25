@@ -60,22 +60,23 @@ type Datapath struct {
 	memory  []byte
 	labels  []podLabel // view of memory
 	settled bool       // no program can still read an element that this process released
-	sends   bool       // sendPrograms are attached
+	tasks   bool       // lateTaskPrograms are attached
 }
 
 // taskPrograms run only on kernels that support TaskScope.
 var taskPrograms = []string{
-	coreProgProcessExit, coreProgProcessFork, coreProgSocketDestruct, coreProgSocketGetsockopt, coreProgSocketRecvmsg,
-	coreProgSocketSpliceRead,
+	coreProgSocketGetsockopt, coreProgSocketRecvmsg,
 }
 
-// sendPrograms run for each call that sends data on the node. They are thus not
-// attached before the first pod is in TaskScope.
-var sendPrograms = []string{coreProgSendEnd, coreProgInetSendStart, coreProgInet6SendStart}
+// lateTaskPrograms run for each send, read, write, and new process on the node. They are
+// thus not attached before the first pod is in TaskScope. TaskFree deletes what
+// TaskAlloc makes, so it is the first one.
+var lateTaskPrograms = []string{
+	coreProgTaskFree, coreProgProcessExit, coreProgProcessFork, coreProgTaskAlloc, coreProgSendEnd, coreProgFilePermission,
+}
 
 // unixPrograms use the entries that the process hooks make.
 var unixPrograms = []string{
-	coreProgUnixDatagramConnect, coreProgUnixDatagramSend, coreProgUnixDestruct,
 	coreProgUnixSeqpacketRead, coreProgUnixStreamRead, coreProgUnixStreamSplice,
 }
 
@@ -144,7 +145,7 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(d.core.Programs)) {
-		if name == coreProgNodeClient || slices.Contains(sendPrograms, name) {
+		if name == coreProgNodeClient || slices.Contains(lateTaskPrograms, name) {
 			continue
 		}
 		a := attachment{name: name, program: d.core.Programs[name]}
@@ -165,7 +166,7 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		}
 	}
 	if earlier[coreProgSendEnd] != nil && d.caps.TaskScope {
-		if err := d.attachSends(t); err != nil {
+		if err := d.attachLateTasks(t); err != nil {
 			return err
 		}
 	}
@@ -200,14 +201,14 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	return nil
 }
 
-func (d *Datapath) attachSends(t *transaction) error {
-	for _, name := range sendPrograms {
+func (d *Datapath) attachLateTasks(t *transaction) error {
+	for _, name := range lateTaskPrograms {
 		p := d.core.Programs[name]
 		if err := t.apply(attachment{name: name, program: p, attach: func() (link.Link, error) { return attachHook(p) }}); err != nil {
 			return err
 		}
 	}
-	d.sends = true
+	d.tasks = true
 	return nil
 }
 
@@ -236,6 +237,7 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 		coreVarKubepodsId:        cfg.KubepodsCgroupID,
 		coreVarHostNetns:         cfg.HostNetns,
 		coreVarBlockUnregistered: cfg.BlockUnregistered,
+		coreVarSkipsTracing:      caps.SkipsTracing,
 		coreVarGeneveReads:       toUint32(earlier[geneveProgGeneveIngress] != nil),
 		coreVarGeneveSends:       toUint32(earlier[geneveProgGeneveEgress] != nil),
 	} {
@@ -247,7 +249,7 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 	spec.Maps[coreMapLabels].MaxEntries = uint32(cfg.MaxPods)
 	var unused []string
 	if !caps.TaskScope {
-		unused = slices.Concat(taskPrograms, sendPrograms)
+		unused = slices.Concat(taskPrograms, lateTaskPrograms)
 	}
 	if caps.Hooks == HooksNone {
 		unused = slices.Concat(unused, unixPrograms)

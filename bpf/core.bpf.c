@@ -11,6 +11,7 @@
 #include "unix.h"
 
 #define EPERM 1
+#define ENOMEM 12
 #define EINVAL 22
 #define ENOPROTOOPT 92
 
@@ -1013,15 +1014,22 @@ static __always_inline bool is_visible(int family, int protocol)
 	return false;
 }
 
-static __always_inline void report_socket(const struct subject *s)
+static __always_inline void report_socket(const struct subject *s, enum event_kind kind)
 {
 	struct remote none = {};
 	struct label l = bottom;
-	struct verdict v = {.denied = true};
+	struct report r = {
+		.cgroup_id = s->cgroup_id,
+		.label = &l,
+		.remote = &none,
+		.pid = current_tgid(),
+		.kind = kind,
+		.blocked = true,
+	};
 
 	if (s->registered)
 		process_label(&s->pod, &l);
-	report_verdict(s, &l, &none, &v, current_tgid());
+	emit(&r);
 }
 
 /*
@@ -1051,7 +1059,7 @@ int BPF_PROG(socket_create, int family, int type, int protocol, int kern)
 		if (is_visible(family, protocol))
 			return 0;
 	}
-	report_socket(&s);
+	report_socket(&s, EVENT_VIOLATION);
 	RETURN_ERRNO(true, EPERM);
 	return 0;
 }
@@ -1072,6 +1080,11 @@ int BPF_PROG(unix_stream_connect, struct sock *sk, struct sock *listener, struct
 	    s.cgroup_id == to.cgroup_id)
 		return 0;
 	RETURN_ERRNO(blocks_unknown(&s, sk, &to, listener), EPERM);
+	/* The reader must join the newest label of the sender, and only tracing programs see it. */
+	if (skips_tracing && s.pod.policy && to.pod.policy) {
+		report_socket(&s, EVENT_UNIX_STREAM);
+		RETURN_ERRNO(true, EPERM);
+	}
 	client.owner = server.peer = s.cgroup_id;
 	client.peer = server.owner = to.cgroup_id;
 	cookie = bpf_get_socket_cookie(sk);
@@ -1087,19 +1100,14 @@ int BPF_PROG(unix_stream_connect, struct sock *sk, struct sock *listener, struct
 	return 0;
 }
 
-/* sendmmsg calls socket_sendmsg one time for equal addresses, so the message is examined here. */
-SEC("fentry/unix_dgram_sendmsg")
-int BPF_PROG(unix_datagram_send, struct socket *sock, struct msghdr *msg)
+/* unix_may_send runs for connect too. Without this note, it uses the last message of the thread. */
+SEC("lsm/socket_connect")
+int BPF_PROG(socket_connect, struct socket *sock)
 {
-	if (sock->type == SOCK_DGRAM)
-		note_files(has_files(msg));
-	return 0;
-}
+	struct sock *sk = sock->sk;
 
-SEC("fentry/unix_dgram_connect")
-int BPF_PROG(unix_datagram_connect)
-{
-	note_files(false);
+	if (sk && sk->__sk_common.skc_family == AF_UNIX && sock->type == SOCK_DGRAM)
+		note_message(NULL);
 	return 0;
 }
 
@@ -1120,7 +1128,7 @@ int BPF_PROG(unix_may_send, struct socket *sock, struct socket *other)
 	if (!s.pod.policy || !to.pod.policy)
 		return 0;
 	if (can_send_files()) {
-		report_socket(&s);
+		report_socket(&s, EVENT_VIOLATION);
 		RETURN_ERRNO(true, EPERM);
 	}
 	RETURN_ERRNO(join_receiver(&s, &to), EPERM);
@@ -1163,16 +1171,6 @@ int BPF_PROG(unix_seqpacket_read, struct sock *sk, void *queue, unsigned int fla
 	return 0;
 }
 
-SEC("fentry/unix_sock_destructor")
-int BPF_PROG(unix_destruct, struct sock *sk)
-{
-	__u64 cookie = sk->__sk_common.skc_cookie.counter;
-
-	if (cookie)
-		bpf_map_delete_elem(&unix_socks, &cookie);
-	return 0;
-}
-
 /* The egress hook finds the client, because the programs here cannot. */
 static __always_inline bool can_be_node_client(struct sock *sk)
 {
@@ -1193,23 +1191,27 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	struct peer *peer;
 	struct sock *sk;
 	struct label l;
-	bool connected;
+	bool connected, noted = true;
 
 	sk = sock->sk;
 	if (!sk)
 		return 0;
 	if (sk->__sk_common.skc_family == AF_UNIX) {
+		if (sock->type == SOCK_DGRAM)
+			noted = note_message(msg);
 		ends = find_ends(sk);
-		if (!ends)
+		if (noted && !ends)
 			return 0;
 	}
 	if (!find_governed(&s))
 		return 0;
+	RETURN_ERRNO(!noted, ENOMEM);
 	if (ends) {
 		if (!find_pod(ends->peer, &receiver))
 			return 0;
-		if (has_files(msg)) {
-			report_socket(&s);
+		/* The connection can be older than the policy of a pod. */
+		if (skips_tracing || has_files(msg)) {
+			report_socket(&s, skips_tracing ? EVENT_UNIX_STREAM : EVENT_VIOLATION);
 			RETURN_ERRNO(true, EPERM);
 		}
 		/* The sender can change these pages later. EINVAL tells a program to copy the data. */
@@ -1221,7 +1223,7 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	}
 	/* The socket can be older than the registration of the pod. */
 	if (s.registered && !is_visible(sk->__sk_common.skc_family, sk->sk_protocol)) {
-		report_socket(&s);
+		report_socket(&s, EVENT_VIOLATION);
 		RETURN_ERRNO(true, EPERM);
 	}
 	if (!is_inet(sk))
@@ -1250,24 +1252,14 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	return 0;
 }
 
-SEC("fentry/inet_sendmsg")
-int BPF_PROG(inet_send_start, struct socket *sock)
-{
-	start_send(sock->sk);
-	return 0;
-}
-
-SEC("fentry/inet6_sendmsg")
-int BPF_PROG(inet6_send_start, struct socket *sock)
-{
-	start_send(sock->sk);
-	return 0;
-}
-
+/* If this program does not run, the call stays open until the next one: the label is too high, not too low. */
 SEC("tp_btf/sock_send_length")
 int BPF_PROG(send_end)
 {
-	end_send(find_send(0));
+	struct send *send = find_send(0);
+
+	if (send && !send->batch)
+		end_send(send);
 	return 0;
 }
 
@@ -1306,12 +1298,19 @@ int BPF_PROG(socket_getsockopt, struct socket *sock, int level, int optname)
 }
 
 /* sock_release does not see a socket that the application never accepted. */
-SEC("fentry/inet_sock_destruct")
-int BPF_PROG(socket_destruct, struct sock *sk)
+SEC("lsm/sk_free_security")
+int BPF_PROG(socket_free, struct sock *sk)
 {
 	__u64 cookie = sk->__sk_common.skc_cookie.counter;
-	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
+	struct task_sock *t;
 
+	if (!cookie)
+		return 0;
+	if (sk->__sk_common.skc_family == AF_UNIX) {
+		bpf_map_delete_elem(&unix_socks, &cookie);
+		return 0;
+	}
+	t = bpf_map_lookup_elem(&task_socks, &cookie);
 	if (!t)
 		return 0;
 	release_memory(t);
@@ -1319,21 +1318,20 @@ int BPF_PROG(socket_destruct, struct sock *sk)
 	return 0;
 }
 
-/* splice() from a socket does not call the recvmsg hook. fentry cannot deny it. */
-SEC("fentry/sock_splice_read")
-int BPF_PROG(socket_splice_read, struct file *file)
+/* splice() from a socket does not call the recvmsg hook. read() calls the two hooks. */
+SEC("lsm/file_permission")
+int BPF_PROG(file_permission, struct file *file, int mask)
 {
-	struct socket *sock = file->private_data;
+	struct socket *sock = bpf_sock_from_file(file);
 	struct subject s;
 	struct sock *sk;
 
-	if (!find_governed(&s) || !(s.pod.flags & POD_TASK_SCOPE))
+	if (!sock || !(mask & MAY_READ) || !find_governed(&s) || !(s.pod.flags & POD_TASK_SCOPE))
 		return 0;
-	sk = BPF_CORE_READ(sock, sk);
-	if (!is_inet(sk))
+	sk = sock->sk;
+	if (!sk || !is_inet(sk))
 		return 0;
-	if (!before_receive(&s, sk, BPF_CORE_READ(sk, __sk_common.skc_cookie.counter)))
-		bpf_send_signal(SIGKILL);
+	RETURN_ERRNO(!before_receive(&s, sk, bpf_get_socket_cookie(sk)), EPERM);
 	return 0;
 }
 
@@ -1356,29 +1354,70 @@ int BPF_PROG(file_open, struct file *file)
 	return 0;
 }
 
-/* The child of a process in TaskScope starts with the label of its parent. */
-SEC("tp_btf/sched_process_fork")
-int BPF_PROG(process_fork, struct task_struct *parent, struct task_struct *child)
+/*
+ * A new process in TaskScope starts with the label of its parent. The kernel copies the memory
+ * after this hook, so each new label of the parent also joins the pod until process_fork.
+ */
+SEC("lsm/task_alloc")
+int BPF_PROG(task_alloc, struct task_struct *child, unsigned long clone_flags)
 {
-	__u64 from, to;
-	struct task *task, copy = {};
+	struct task *from, new = {};
+	__u64 key = (__u64)child;
 	struct remote none = {};
 	struct subject s;
 	bool full;
 
-	if (parent->tgid == child->tgid)
+	if (!find_governed(&s) || !(s.pod.flags & POD_TASK_SCOPE))
 		return 0;
-	from = task_key(parent);
-	to = task_key(child);
-	task = bpf_map_lookup_elem(&tasks, &from);
-	if (!task)
+	new.label = bottom;
+	new.cgroup_id = s.cgroup_id;
+	if (clone_flags & CLONE_THREAD) {
+		/* The new thread cannot find the inherited entry. */
+		from = inherited_task();
+		if (!from || task_get(&s, current_task_key()))
+			return 0;
+		merge(&new.label, &from->label);
+		RETURN_ERRNO(join_pod(&s, &new.label, &none, 0, current_tgid()), ENOMEM);
 		return 0;
-	copy.label = bottom;
-	copy.cgroup_id = task->cgroup_id;
-	merge(&copy.label, &task->label);
-	full = bpf_map_update_elem(&tasks, &to, &copy, BPF_ANY);
-	if (find_governed(&s) && (full || (s.pod.flags & POD_TASK_JOIN)))
-		join_pod(&s, &copy.label, &none, 0, parent->tgid);
+	}
+	from = task_get(&s, current_task_key());
+	if (!from) {
+		report_full(&s, &bottom, &none);
+		RETURN_ERRNO(true, ENOMEM);
+	}
+	new.parent = current_task_key();
+	__sync_fetch_and_add(&from->exposed, 1);
+	full_barrier();
+	merge(&new.label, &from->label);
+	full = bpf_map_update_elem(&tasks, &key, &new, BPF_ANY);
+	if ((full || (s.pod.flags & POD_TASK_JOIN)) && join_pod(&s, &new.label, &none, 0, current_tgid())) {
+		/* If this is an fmod_ret program, the kernel does not call task_free for this process. */
+		end_fork(child);
+		bpf_map_delete_elem(&tasks, &key);
+		RETURN_ERRNO(true, ENOMEM);
+	}
+	return 0;
+}
+
+SEC("tp_btf/sched_process_fork")
+int BPF_PROG(process_fork, struct task_struct *parent, struct task_struct *child)
+{
+	end_fork(child);
+	return 0;
+}
+
+/* Runs for each thread, some time after its end. It also deletes what the tracepoints did not delete. */
+SEC("lsm/task_free")
+int BPF_PROG(task_free, struct task_struct *task)
+{
+	__u64 key = (__u64)task;
+
+	end_fork(task);
+	bpf_map_delete_elem(&tasks, &key);
+	if (task->group_leader == task) {
+		key = task_key(task);
+		bpf_map_delete_elem(&tasks, &key);
+	}
 	return 0;
 }
 

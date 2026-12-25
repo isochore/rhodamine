@@ -63,12 +63,14 @@ func TestProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Capabilities{Kernel: got.Kernel, Tcx: since(6, 6)}
+	// TestSkippedRuns examines SkipsTracing.
+	want := Capabilities{Kernel: got.Kernel, Tcx: since(6, 6), SkipsTracing: got.SkipsTracing}
 	if runtime.GOARCH == "amd64" || since(6, 4) {
-		want.Hooks, want.TaskScope = HooksFmodRet, since(6, 6)
+		want.Hooks, want.SkipsHooks = HooksFmodRet, got.SkipsTracing
 		if slices.Contains(strings.Split(strings.TrimSpace(string(active)), ","), "bpf") {
-			want.Hooks = HooksLSM
+			want.Hooks, want.SkipsHooks = HooksLSM, got.SkipsTracing && !since(6, 1)
 		}
+		want.TaskScope = since(6, 6)
 	}
 	if got != want {
 		t.Errorf("Probe() = %+v, want %+v", got, want)

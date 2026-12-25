@@ -68,9 +68,9 @@ done
    node         2/2     ghcr.io/isochore/rhodamine/agent:devel
    controller   2/2     ghcr.io/isochore/rhodamine/controller:devel
 
-   NODE                    CONNECTED   HOOKS     TASKSCOPE   GENEVE   KERNEL              VERSION
-   rhodamine-control-plane   true        FmodRet   true        false    6.8.0-163-generic   devel
-   rhodamine-worker          true        FmodRet   true        false    6.8.0-163-generic   devel
+   NODE                    CONNECTED   HOOKS     TASKSCOPE   GENEVE   KERNEL              VERSION   MESSAGE
+   rhodamine-control-plane   true        FmodRet   true        false    6.8.0-163-generic   devel     -
+   rhodamine-worker          true        FmodRet   true        false    6.8.0-163-generic   devel     -
 
    POLICY   ACCEPTED   CONFINED   MODE   GRANULARITY   PODS   MESSAGE
    ```

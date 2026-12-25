@@ -56,6 +56,7 @@ The controller uses the controller-runtime library, which adds its own metrics. 
 | `rhodamine_agent_wire_confirmation_timeouts_total` | Counter | | Changes of a pod that the wire proxy did not confirm in 3 seconds. |
 | `rhodamine_events_total` | Counter | `kind`, `blocked` | [Events](events.md#events) from the kernel and from the wire proxy. |
 | `rhodamine_events_lost_total` | Counter | | Events that the kernel could not give to the agent, because the buffer was full. |
+| `rhodamine_program_runs_skipped_total` | Counter | `program` | Calls for which the kernel did not run a program, because it [preempted a different thread](../limits.md#preemption-in-the-kernel) in the same program. |
 | `rhodamine_observer_events_lost_total` | Counter | | Events that a client of `rhodaminectl flows --follow` was too slow to read. |
 | `rhodamine_declassification_receipts_total` | Counter | | [Receipts](events.md#receipts) from the wire proxy. |
 

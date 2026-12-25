@@ -278,12 +278,14 @@ The programs also continue to run when the DaemonSet `node` does not exist. `hel
 
 ## Capabilities of a node
 
-The agent examines the kernel at its start and does not compare version numbers. The columns of `kubectl get flownodes` show the result.
+The agent examines the kernel at its start and does not compare version numbers. The columns of `kubectl get flownodes` show the result. The condition `FunctionsAvailable` is true if the kernel permits all functions, except for Geneve, which is an option of the installation.
 
 | Capability | Needs | Without it |
 | :--- | :--- | :--- |
-| Process hooks | A kernel with the BPF LSM (Linux Security Module), or with `fmod_ret` programs. Both give the same function. `fmod_ret` needs `CONFIG_FUNCTION_TRACER`, and Linux 6.4 on arm64. | A pod gets the labels of its Secrets and volumes at its registration, and not at the first read. `AF_PACKET` sockets are not blocked. Data in a Unix socket between two pods has no label. |
-| `TaskScope` | Process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
+| Process hooks | A kernel with the BPF LSM (Linux Security Module), or with `fmod_ret` programs. `fmod_ret` needs `CONFIG_FUNCTION_TRACER`, and Linux 6.4 on arm64. | A pod gets the labels of its Secrets and volumes at its registration, and not at the first read. `AF_PACKET` sockets are not blocked. Data in a Unix socket between two pods has no label. |
+| Reliable process hooks | The BPF LSM, or a kernel that cannot [preempt a program](../limits.md#preemption-in-the-kernel). The LSM of Linux 5.15 is not sufficient. | The hooks stop most operations, but the labels do not depend on them. The effect is the same as in the row above. |
+| `TaskScope` | Reliable process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
+| Unix sockets of two governed pods | A kernel that cannot preempt a program | [`connect` fails](../limits.md#unix-sockets-of-two-pods) for the types `SOCK_STREAM` and `SOCK_SEQPACKET`. |
 | Geneve | `tcx`, which is in Linux 6.6 | A pod with a label cannot send UDP to a governed pod. |
 
 All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF (the type information of the kernel). The command `rhodaminectl check` examines a cluster before the installation.

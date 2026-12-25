@@ -114,7 +114,33 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 		n.Status.BootID, n.Status.EnforcedSince, n.Status.Addresses = hello.GetBootId(), since, addrs
 		n.Status.Stream = stream
 		setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionConnected, true, "StreamOpen", "")
+		setFunctions(n, reported)
 	})
+}
+
+// setFunctions shows the first function that the kernel of a node does not permit. Geneve
+// is an option of the installation.
+func setFunctions(n *v1alpha1.FlowNode, c *pb.Capabilities) {
+	reason, message := "AllAvailable", ""
+	switch {
+	case n.Status.Capabilities.Hooks == v1alpha1.HooksNone:
+		reason, message = "NoHooks", "The kernel does not support the process hooks. A Secret taints a pod at its start."
+	case c.GetSkipsHooks():
+		reason, message = "HooksSkipped", "The kernel can skip a process hook. A Secret taints a pod at its start, and two governed pods cannot use a Unix stream."
+		if n.Status.Capabilities.Hooks == v1alpha1.HooksFmodRet {
+			message += " Add bpf to the list lsm= in the boot parameters of the node."
+		} else {
+			message += " Install a later kernel on the node."
+		}
+	case c.GetSkipsTracing():
+		reason, message = "UnixStreamsRefused", "The kernel can skip the programs that follow a Unix stream. Two governed pods thus cannot use one."
+	case !c.GetTaskScope():
+		reason, message = "NoTaskScope", "The kernel is older than Linux 6.6."
+	}
+	if message != "" && !c.GetTaskScope() {
+		message += " TaskScope is not available."
+	}
+	setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionFunctionsAvailable, message == "", reason, message)
 }
 
 // hasGeneve reports whether the programs of a node read the Geneve option. The value

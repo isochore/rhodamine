@@ -83,7 +83,7 @@ The kernel joins the label before the application receives the file, and the ope
 
 The label of a volume applies to the pod before the first open in these conditions:
 
-* The node has no process hooks. The column `Hooks` of `kubectl get flownodes` has the value `None`.
+* The node has no process hooks, or its kernel [can skip them](../limits.md#preemption-in-the-kernel). The condition `FunctionsAvailable` of the `FlowNode` then has the reason `NoHooks` or `HooksSkipped`.
 * The volume is in the same file system as the directories of the kubelet. Some storage drivers give a pod a directory of the disk of the node, for example a local path provisioner. The kernel then cannot see from which volume a file comes.
 * A different file system is mounted in the volume, for example a second NFS export.
 * The volume is a block device (`volumeMode: Block`).
@@ -132,7 +132,7 @@ The controller keeps only the metadata of Secrets in memory. It reads the data o
 * A volume has one label for all its files. Use one volume for each type of data.
 * A file system that is mounted in a volume after the registration of the pod gives no label. [Limits](../limits.md#data-that-rhodamine-does-not-see) has the storage types for which this occurs.
 * Data that a pod writes to a volume does not change the label of the volume. If a pod with a high label writes to a shared volume, a second pod that reads the file gets only the declared label. Give the claim the highest label of the pods that write to it.
-* A volume can contain a Unix socket. If two governed pods use it, each pod gets the label of the data that it receives, and not the label of the volume.
+* A volume can contain a Unix socket. If two governed pods use it, each pod gets the label of the data that it receives, and not the label of the volume. On some kernels, [`connect` fails](../limits.md#unix-sockets-of-two-pods) with `Operation not permitted` for each socket that is not a datagram socket. When you add the first policy to pods that run, `send` and `write` on their open connections fail with the same error.
 * Containers of one pod can exchange data through `emptyDir` volumes. In `SandboxScope` and `ContextLeaseScope`, this has no effect on the result, because the pod has the label. In `TaskScope`, Rhodamine does not see this exchange.
 * A process can receive an open file from a different process. In `TaskScope`, only the process that opened the file gets the label.
 

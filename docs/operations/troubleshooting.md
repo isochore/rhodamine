@@ -14,6 +14,7 @@ Each section of this document starts from one symptom. It has the command that f
 | A DNS query fails | [A DNS answer is `REFUSED`](#a-dns-answer-is-refused) |
 | `Accepted` is `False` | [A policy is not accepted](#a-policy-is-not-accepted) |
 | `Connected` is `False` | [A node is not connected](#a-node-is-not-connected) |
+| `FunctionsAvailable` is `False`, or `rhodamine_program_runs_skipped_total` increases | [The kernel skips a program](#the-kernel-skips-a-program) |
 | The kubelet starts a container again and again | [A probe fails](#a-probe-fails) |
 | A guard stops a pod that must have a low label | [A label is higher than expected](#a-label-is-higher-than-expected) |
 | Kafka or NATS messages are absent | [A consumer does not get messages](#a-consumer-does-not-get-messages) |
@@ -39,7 +40,7 @@ The first command shows the recent events. Add `--follow`, and do the operation 
 
 [Kinds](../reference/events.md#kinds) has the meaning of each event. If `RULES` of a `VIOLATION` is empty, no guard is the cause: the packet cannot carry the label, or the type of socket is not permitted.
 
-Events from the kernel have no text in `REASON`. An external host name appears without the labels before its registered domain, for example `*.example.com`.
+Events from the kernel have no text in `REASON`, except for a refused connection between the Unix sockets of two pods. An external host name appears without the labels before its registered domain, for example `*.example.com`.
 
 Some causes are only in the logs of the node. Find the node of the pod, and then the pod of Rhodamine on that node:
 
@@ -175,6 +176,7 @@ rhodaminectl flows --namespace claims-prod --pod claims-triage-agent-0
 | `socket`, `VIOLATION` with empty `RULES` and without a destination | The kernel cannot check the data of this socket type, for example `AF_PACKET` or SMC. Governed pods cannot use it. | Run tools such as `tcpdump` on the node and not in the pod. Use TCP in place of SMC. |
 | `sendmsg`, `VIOLATION` with empty `RULES` and without a destination | The process sends an open file (`SCM_RIGHTS`) to a different governed pod through a Unix socket. | Send the data and not the file. |
 | `connect` or `sendto` to a Unix socket, `UNREGISTERED` | One of the two pods is not registered. | See [A pod has no network](#a-pod-has-no-network). |
+| `connect` or `send` to a Unix socket of a different pod, `VIOLATION` with the text `the kernel can skip the programs that follow a Unix stream` in `REASON` | The kernel of the node has the preemption mode `full` or `lazy`. A new connection has the same result. | Use datagrams or TCP, or put the two processes into one pod. See [Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods). |
 | All operations, `MAP_FULL` | A map in the kernel is full. | Decrease the number of pods or open connections on the node. See [Kernel and scale](../limits.md#kernel-and-scale). |
 | All operations, without an event | The cause is not Rhodamine. Capabilities, seccomp, and AppArmor give the same error. | Examine `securityContext` of the pod. |
 
@@ -391,6 +393,23 @@ If the reason is `StreamClosed`, or if there is no `FlowNode` with the name of t
 
 The metric `rhodamine_agent_controller_connected` is 0 while there is no connection.
 
+## The kernel skips a program
+
+A kernel with the preemption mode `full` or `lazy` can stop a thread in a program. It then does not run this program for other threads on the same CPU. [Preemption in the kernel](../limits.md#preemption-in-the-kernel) describes the effect. The labels stay correct, because the agent finds such a kernel at its start and does not depend on these programs.
+
+```sh
+rhodaminectl status
+kubectl get flownode node-a --output jsonpath='{.status.conditions[?(@.type=="FunctionsAvailable")]}'
+```
+
+| Sign | Cause | Correction |
+| :--- | :--- | :--- |
+| The reason is `UnixStreamsRefused`. | The BPF LSM is active, and the mode is `full` or `lazy`. The metric can increase for tracing programs such as `sock_send_length`. | None is necessary. If two governed pods must use a connection between their Unix sockets, use a kernel with the mode [`none` or `voluntary`](../limits.md#modes-of-the-preemption). |
+| The reason is `HooksSkipped`, and the type of the hooks is `FmodRet`. | The BPF LSM is not active. | [Activate the BPF LSM](../installation.md#process-hooks). |
+| The reason is `HooksSkipped`, and the type of the hooks is `LSM`. | The kernel also skips LSM programs, for example Linux 5.15. | Install a later kernel. |
+| The reason is `NoHooks` or `NoTaskScope`. | The kernel does not have the functions for it. | See [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node). |
+| The reason is `AllAvailable` or `UnixStreamsRefused`, and the metric increases for `file_open` or a different process hook. | A person changed the mode of the kernel after the start of the agent. | Start the agent again. |
+
 ## A probe fails
 
 ```sh
@@ -430,7 +449,7 @@ Find the first event `LABEL_CHANGE` with the wrong value. `DESTINATION` is the p
 | `RULES` has a SPIFFE ID | A governed pod with this label sent data. | Examine the label of that pod first. |
 | `RULES` has the source of a broker | All data from the broker gets the label of this source, also before the pod reads a message. | Give the source the label of the data without an envelope. See [Events and storage](../guides/events-and-storage.md#label-of-a-stored-message). |
 | `RULES` and `DESTINATION` are empty | A process opened a file in a volume with a label. | Mount the volume only in the pods that need it. |
-| The label is high from the start, without an event | The pod uses an annotated Secret in an environment variable, or the node cannot see the first open of a volume. | See [Time of the label](../guides/secrets-and-volumes.md#time-of-the-label). |
+| The label is high from the start, without an event | The pod uses an annotated Secret in an environment variable, or the node cannot see each first open of a volume. | See [Time of the label](../guides/secrets-and-volumes.md#time-of-the-label). |
 | The label has the compartments of all Secrets in the namespace | The controller did not send the pod in 5 seconds, or the agent had no connection to the controller for more than 5 seconds. The pod then got the default of its namespace. | Start the controller, and then delete the pod. |
 | The label has all 64 compartments | A source or an annotation has the name of a compartment that is not in the dictionary. For an annotation, the controller writes `has a value that is not valid in`. | Correct the name, and delete the pod. |
 | An old compartment and a new compartment for the same data | You moved the compartment in the dictionary while the pod had the label. | Delete the pod. |

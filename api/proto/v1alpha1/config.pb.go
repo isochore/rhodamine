@@ -714,12 +714,16 @@ func (x *Hello) GetAddresses() []string {
 }
 
 type Capabilities struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kernel        string                 `protobuf:"bytes,1,opt,name=kernel,proto3" json:"kernel,omitempty"`
-	Hooks         Capabilities_Hooks     `protobuf:"varint,2,opt,name=hooks,proto3,enum=rhodamine.v1alpha1.Capabilities_Hooks" json:"hooks,omitempty"`
-	TaskScope     bool                   `protobuf:"varint,3,opt,name=task_scope,json=taskScope,proto3" json:"task_scope,omitempty"`
-	Geneve        bool                   `protobuf:"varint,4,opt,name=geneve,proto3" json:"geneve,omitempty"`
-	Architecture  string                 `protobuf:"bytes,5,opt,name=architecture,proto3" json:"architecture,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Kernel       string                 `protobuf:"bytes,1,opt,name=kernel,proto3" json:"kernel,omitempty"`
+	Hooks        Capabilities_Hooks     `protobuf:"varint,2,opt,name=hooks,proto3,enum=rhodamine.v1alpha1.Capabilities_Hooks" json:"hooks,omitempty"`
+	TaskScope    bool                   `protobuf:"varint,3,opt,name=task_scope,json=taskScope,proto3" json:"task_scope,omitempty"`
+	Geneve       bool                   `protobuf:"varint,4,opt,name=geneve,proto3" json:"geneve,omitempty"`
+	Architecture string                 `protobuf:"bytes,5,opt,name=architecture,proto3" json:"architecture,omitempty"`
+	// The kernel does not run each process hook, because it can preempt one.
+	SkipsHooks bool `protobuf:"varint,6,opt,name=skips_hooks,json=skipsHooks,proto3" json:"skips_hooks,omitempty"`
+	// The same for the programs that follow a Unix stream between two pods.
+	SkipsTracing  bool `protobuf:"varint,7,opt,name=skips_tracing,json=skipsTracing,proto3" json:"skips_tracing,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -787,6 +791,20 @@ func (x *Capabilities) GetArchitecture() string {
 		return x.Architecture
 	}
 	return ""
+}
+
+func (x *Capabilities) GetSkipsHooks() bool {
+	if x != nil {
+		return x.SkipsHooks
+	}
+	return false
+}
+
+func (x *Capabilities) GetSkipsTracing() bool {
+	if x != nil {
+		return x.SkipsTracing
+	}
+	return false
 }
 
 // ConfigDelta changes a set of named resources. A stream starts with a
@@ -3167,14 +3185,17 @@ const file_config_proto_rawDesc = "" +
 	"\x04Role\x12\r\n" +
 	"\tROLE_NODE\x10\x00\x12\x10\n" +
 	"\fROLE_GATEWAY\x10\x01\x12\r\n" +
-	"\tROLE_WIRE\x10\x02\"\xfb\x01\n" +
+	"\tROLE_WIRE\x10\x02\"\xc1\x02\n" +
 	"\fCapabilities\x12\x16\n" +
 	"\x06kernel\x18\x01 \x01(\tR\x06kernel\x12<\n" +
 	"\x05hooks\x18\x02 \x01(\x0e2&.rhodamine.v1alpha1.Capabilities.HooksR\x05hooks\x12\x1d\n" +
 	"\n" +
 	"task_scope\x18\x03 \x01(\bR\ttaskScope\x12\x16\n" +
 	"\x06geneve\x18\x04 \x01(\bR\x06geneve\x12\"\n" +
-	"\farchitecture\x18\x05 \x01(\tR\farchitecture\":\n" +
+	"\farchitecture\x18\x05 \x01(\tR\farchitecture\x12\x1f\n" +
+	"\vskips_hooks\x18\x06 \x01(\bR\n" +
+	"skipsHooks\x12#\n" +
+	"\rskips_tracing\x18\a \x01(\bR\fskipsTracing\":\n" +
 	"\x05Hooks\x12\x0e\n" +
 	"\n" +
 	"HOOKS_NONE\x10\x00\x12\x12\n" +

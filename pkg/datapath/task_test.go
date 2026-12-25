@@ -231,6 +231,9 @@ func TestTaskScopeLabelDuringSend(t *testing.T) {
 			return client, remote
 		},
 	} {
+		if name == "Unix socket" && n.caps.SkipsTracing {
+			continue
+		}
 		for _, writers := range []int{1, 2} {
 			t.Run(fmt.Sprintf("%s, %d writers", name, writers), func(t *testing.T) {
 				n.Reset(p.slot)
@@ -281,8 +284,37 @@ func TestTaskScopeLabelDuringSend(t *testing.T) {
 	}
 }
 
-// These programs would make each send() on the node slower.
-func TestTaskScopeAttachesSendPrograms(t *testing.T) {
+// If two messages of sendmmsg have one address, the kernel calls the hook only for the first one.
+func TestTaskScopeSecondMessage(t *testing.T) {
+	n, p, source, sink := taskNode(t)
+	worker := p.spawn(t)
+	labeled, secrets := open(t, worker, source, unix.SOCK_STREAM)
+	remote := sink.listen(t, unix.SOCK_DGRAM, sink.v4, 0)
+	fd, page := worker.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0).fd, worker.stall(t)
+	sent := make(chan Result, 1)
+	go func() {
+		sent <- worker.do(Call{
+			Op: "send stalled second", FD: fd, File: page, Addr: remote.addr(t), Data: []byte("first"), Value: len("secret"),
+		})
+	}()
+	worker.must(t, Call{Op: "wait for stall", File: page})
+	if err := secrets.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	labeled.mustReceive(t, "secret")
+	worker.must(t, Call{Op: "resume", File: page, Data: []byte("secret")})
+	if r := <-sent; r.N == 0 {
+		t.Fatalf("sendmmsg() = %v", r.err())
+	}
+	remote.mustReceive(t, "first")
+	remote.mustNotReceive(t, "after a new label of the sender")
+	if l := n.Label(p.slot); l != lattice.Bottom {
+		t.Errorf("the label of the pod = %+v, want the bottom label", l)
+	}
+}
+
+// These programs would make some system calls of each process on the node slower.
+func TestTaskScopeAttachesLatePrograms(t *testing.T) {
 	n := newNode(t)
 	if !n.caps.TaskScope {
 		t.Skip("the kernel does not support TaskScope")
@@ -298,7 +330,7 @@ func TestTaskScopeAttachesSendPrograms(t *testing.T) {
 		{"a restart", func() { n.load(t) }, true},
 	} {
 		step.do()
-		for _, name := range sendPrograms {
+		for _, name := range lateTaskPrograms {
 			if _, err := os.Stat(filepath.Join(n.cfg.PinPath, linkDir, name)); (err == nil) != step.want {
 				t.Errorf("after %s: %s: %v, want attached = %t", step.name, name, err, step.want)
 			}
@@ -891,6 +923,31 @@ func TestTaskScopeCleanup(t *testing.T) {
 	eventually(t, "the entry of the socket", hasSockets)
 	listener.close(t)
 	eventually(t, "the end of the entry", func() bool { return !hasSockets() })
+}
+
+// If the label cannot join the pod, no process starts and no state of it stays.
+func TestTaskScopeRefusedFork(t *testing.T) {
+	n, p, _, _ := taskNode(t)
+	pods := n.core.Maps[coreMapPods]
+	var entry corePod
+	if err := pods.Lookup(p.id, &entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.Slot, entry.Flags = uint32(len(n.labels)), entry.Flags|TaskJoin
+	if err := pods.Put(p.id, entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.do(Call{Op: "spawn"}).err(); !errors.Is(err, unix.ENOMEM) {
+		t.Errorf("starting a process = %v, want ENOMEM", err)
+	}
+	if _, err := matches(n.core.Maps[coreMapTasks], func(key *uint64, task *coreTask) bool {
+		if task.CgroupId == p.id && (!isTask(*key, p.process) || task.Exposed != 0) {
+			t.Errorf("the entry %#x stays: %+v", *key, *task)
+		}
+		return false
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestVolume(t *testing.T) {

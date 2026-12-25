@@ -142,6 +142,29 @@ func TestFullTasks(t *testing.T) {
 	}
 }
 
+// A process without an entry could get a label while the kernel copies its memory to the child.
+func TestFullTasksFork(t *testing.T) {
+	n, p, source, _ := taskNode(t)
+	labeled := n.start(t, processConfig{name: "container with the secret", cgroup: mkdir(t, p.cgroup, "second")})
+	client, remote := open(t, labeled, source, unix.SOCK_STREAM)
+	if err := remote.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	client.mustReceive(t, "secret")
+	fill(t, n.core.Maps[coreMapTasks], func(i uint32) uint64 { return uint64(i) })
+	if err := p.do(Call{Op: "spawn"}).err(); !errors.Is(err, unix.ENOMEM) {
+		t.Errorf("a process without an entry: starting a process = %v, want ENOMEM", err)
+	}
+	n.event(t, func(e Event) bool { return e.Kind == EventMapFull && e.Blocked && e.CgroupID == p.id })
+	if got := n.Label(p.slot); got != lattice.Bottom {
+		t.Errorf("the label of the pod before the process with the secret starts a process = %+v, want none", got)
+	}
+	labeled.spawn(t)
+	if got := n.Label(p.slot); got != secret {
+		t.Errorf("the label of the pod after this = %+v, want %+v", got, secret)
+	}
+}
+
 func TestFullEvents(t *testing.T) {
 	n := newNode(t)
 	n.policy(t, policyID, guard(everyIPv4, &pb.Rule{}))

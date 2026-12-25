@@ -149,7 +149,8 @@ type geneveRuleKey struct {
 type geneveSend struct {
 	_       structs.HostLayout
 	Cookie  uint64
-	Counted uint64
+	Counted uint32
+	Batch   uint32
 }
 
 type geneveTask struct {
@@ -157,6 +158,7 @@ type geneveTask struct {
 	Label    geneveLabel
 	CgroupId uint64
 	Exposed  uint64
+	Parent   uint64
 }
 
 type geneveTaskSock struct {
@@ -204,8 +206,8 @@ type geneveVolumeKey struct {
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	geneveMapClients             = "clients"
+	geneveMapDatagrams           = "datagrams"
 	geneveMapEvents              = "events"
-	geneveMapFileSenders         = "file_senders"
 	geneveMapFlowLabels          = "flow_labels"
 	geneveMapFlows               = "flows"
 	geneveMapFqdnRules           = "fqdn_rules"
@@ -292,8 +294,8 @@ type geneveProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type geneveMapSpecs struct {
 	Clients      *ebpf.MapSpec `ebpf:"clients"`
+	Datagrams    *ebpf.MapSpec `ebpf:"datagrams"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
-	FileSenders  *ebpf.MapSpec `ebpf:"file_senders"`
 	FlowLabels   *ebpf.MapSpec `ebpf:"flow_labels"`
 	Flows        *ebpf.MapSpec `ebpf:"flows"`
 	FqdnRules    *ebpf.MapSpec `ebpf:"fqdn_rules"`
@@ -354,8 +356,8 @@ func (o *geneveObjects) Close() error {
 // It can be passed to loadGeneveObjects or ebpf.CollectionSpec.LoadAndAssign.
 type geneveMaps struct {
 	Clients      *ebpf.Map `ebpf:"clients"`
+	Datagrams    *ebpf.Map `ebpf:"datagrams"`
 	Events       *ebpf.Map `ebpf:"events"`
-	FileSenders  *ebpf.Map `ebpf:"file_senders"`
 	FlowLabels   *ebpf.Map `ebpf:"flow_labels"`
 	Flows        *ebpf.Map `ebpf:"flows"`
 	FqdnRules    *ebpf.Map `ebpf:"fqdn_rules"`
@@ -382,8 +384,8 @@ type geneveMaps struct {
 func (m *geneveMaps) Close() error {
 	return _GeneveClose(
 		m.Clients,
+		m.Datagrams,
 		m.Events,
-		m.FileSenders,
 		m.FlowLabels,
 		m.Flows,
 		m.FqdnRules,
