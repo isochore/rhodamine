@@ -2,11 +2,13 @@ package enforcer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
@@ -141,41 +143,85 @@ func isUTF8(headers map[string]string) bool {
 
 // mcpTools returns the names of the tools that an MCP message or batch calls.
 // known is false if the body is not a JSON-RPC message that all servers read in
-// the same way. Some servers ignore the case of names, and parsers disagree
-// about the second of two equal names, so the first is accepted and the second
-// is an error.
+// the same way.
 func mcpTools(headers map[string]string, body []byte) (tools []string, known bool) {
 	if !isUTF8(headers) {
 		return nil, false
 	}
-	type message struct {
-		Method string `json:"method"`
-		Params *struct {
-			Name *string `json:"name"`
-		} `json:"params"`
-	}
-	var messages []*message
 	body = bytes.TrimLeft(body, " \t\r\n")
-	target := any(&messages)
-	if !bytes.HasPrefix(body, []byte("[")) {
-		messages = make([]*message, 1)
-		target = &messages[0]
-	}
-	if json.Unmarshal(body, target, json.MatchCaseInsensitiveNames(true)) != nil {
+	messages := []jsontext.Value{body}
+	if bytes.HasPrefix(body, []byte("[")) && json.Unmarshal(body, &messages) != nil {
 		return nil, false
 	}
 	for _, m := range messages {
-		switch {
-		case m == nil:
+		var method string
+		var params jsontext.Value
+		if members(m, map[string]any{"method": &method, "params": &params}) != nil {
 			return nil, false
-		case m.Method != "tools/call":
-		case m.Params == nil || m.Params.Name == nil:
-			return nil, false
-		default:
-			tools = append(tools, *m.Params.Name)
 		}
+		if method != "tools/call" {
+			if params != nil && params.Kind() != 'n' && members(params, nil) != nil {
+				return nil, false
+			}
+			continue
+		}
+		var name *string
+		if members(params, map[string]any{"name": &name}) != nil || name == nil {
+			return nil, false
+		}
+		tools = append(tools, *name)
 	}
 	return tools, true
+}
+
+// members decodes the members of a JSON object into the targets with their
+// names. Some parsers ignore the case and the separators of names, and parsers
+// disagree about the second of two equal names, so two names that match one
+// target are an error.
+func members(object jsontext.Value, targets map[string]any) error {
+	var all map[string]jsontext.Value
+	if err := json.Unmarshal(object, &all); err != nil {
+		return err
+	}
+	if all == nil {
+		return errors.New("the value is not an object")
+	}
+	for name, value := range all {
+		name = foldName(name)
+		target, ok := targets[name]
+		if !ok {
+			continue
+		}
+		if target == nil {
+			return errors.New("a member is ambiguous")
+		}
+		if err := json.Unmarshal(value, target); err != nil {
+			return err
+		}
+		targets[name] = nil
+	}
+	return nil
+}
+
+// foldName returns one form for all names that some parser reads as the same
+// name. For example, encoding/json/v2 of Go can ignore _ and -, and fastjson2 of
+// Java also spaces. The two characters outside ASCII are equal to s and k in
+// Unicode case folding.
+func foldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '_' || r == '-' || r == ' ':
+			return -1
+		case r == '\u017f':
+			return 's'
+		case r == '\u212a':
+			return 'k'
+		case 'A' <= r && r <= 'Z':
+			return r - 'A' + 'a'
+		default:
+			return r
+		}
+	}, name)
 }
 
 // declassifierURI returns the endpoint of a binding, or its Kubernetes API path
