@@ -38,6 +38,7 @@ import (
 	"github.com/isochore/rhodamine/api/v1alpha1"
 	"github.com/isochore/rhodamine/pkg/agent"
 	"github.com/isochore/rhodamine/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/policy"
 	"github.com/isochore/rhodamine/pkg/terminal"
 )
 
@@ -109,6 +110,41 @@ func TestLintFiles(t *testing.T) {
 // receiptParts are the inputs of a test receipt.
 type receiptParts struct {
 	payloadType, keyID, payload string
+}
+
+func TestLintClaimsOfCluster(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(namespace, name, secrecy string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace, Name: name, Annotations: map[string]string{v1alpha1.AnnotationSecrecy: secrecy},
+		}}
+	}
+	guard := v1alpha1.SinkGuard{Name: "volume"}
+	guard.Target.PersistentVolumeClaims = []v1alpha1.ClaimPattern{"data-*"}
+	guard.Bounds.MaxSecrecyTier = 128
+	policies := []client.Object{
+		&v1alpha1.FlowLatticePolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "claims", Name: "p"}, Spec: v1alpha1.FlowLatticePolicySpec{SinkGuards: []v1alpha1.SinkGuard{guard}}},
+		&v1alpha1.FlowLatticePolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "other", Name: "p"}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policies...).WithObjects(
+		claim("claims", "data-0", "64"), claim("claims", "data-1", "128"), claim("other", "data-2", "64"),
+	).Build()
+	var in policy.Input
+	if _, err := completeInput(t.Context(), kube, &in, ""); err != nil {
+		t.Fatal(err)
+	}
+	var got []policy.Code
+	for _, f := range policy.Lint(in) {
+		if strings.Contains(f.Message, "data-0") {
+			got = append(got, f.Code)
+		}
+	}
+	if want := []policy.Code{policy.ClaimBelowBounds}; !slices.Equal(got, want) || len(in.Claims) != 2 {
+		t.Errorf("the findings for data-0 are %v with the claims %v, want %v and only the claims of the namespace with a guard", got, in.Claims, want)
+	}
 }
 
 func signReceipt(t *testing.T, key ed25519.PrivateKey, p receiptParts) []byte {

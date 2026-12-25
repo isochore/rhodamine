@@ -32,6 +32,21 @@ _Appears in:_
 
 
 
+#### ClaimPattern
+
+_Underlying type:_ _string_
+
+ClaimPattern is the name of a PersistentVolumeClaim, or a prefix and "*".
+
+_Validation:_
+- MaxLength: 253
+- Pattern: `^([a-z0-9]([a-z0-9.-]*[a-z0-9])?|([a-z0-9][a-z0-9.-]*)?\*)$`
+
+_Appears in:_
+- [Destination](#destination)
+
+
+
 #### Compartment
 
 
@@ -281,7 +296,7 @@ _Appears in:_
 
 
 
-Destination selects peers. A peer matches if at least one of cidrBlocks,
+Destination selects peers or volumes. A peer matches if at least one of cidrBlocks,
 dnsPatterns, kubernetesService, and mcpServers selects its address, and all the
 other conditions are true.
 
@@ -298,6 +313,7 @@ _Appears in:_
 | `dnsPatterns` _[DNSPattern](#dnspattern) array_ | DNSPatterns select the addresses in DNS answers. A pattern is an exact name, or<br />"*." and a suffix. The wildcard matches one or more labels. |  | MaxItems: 256 <br />MaxLength: 253 <br />MinItems: 1 <br />MinLength: 1 <br />Pattern: `^(\*\.)?([a-z0-9_]([a-z0-9_-]\{0,61\}[a-z0-9_])?\.)*[a-z0-9]([a-z0-9-]\{0,61\}[a-z0-9])?$` <br />Optional: \{\} <br /> |
 | `kubernetesService` _[ServiceReference](#servicereference)_ | KubernetesService selects all addresses of a Service: the service ports on its<br />cluster, external, and node addresses, and the target ports on its endpoints. |  | Optional: \{\} <br /> |
 | `mcpServers` _[MCPServer](#mcpserver) array_ | MCPServers select Model Context Protocol servers. The host is a Service, such as<br />mcp://name.namespace.svc, or a DNS name. |  | MaxItems: 64 <br />MaxLength: 265 <br />MinItems: 1 <br />Pattern: `^mcp://([a-z0-9]([a-z0-9-]\{0,61\}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]\{0,61\}[a-z0-9])?(:[1-9][0-9]\{0,4\})?$` <br />Optional: \{\} <br /> |
+| `persistentVolumeClaims` _[ClaimPattern](#claimpattern) array_ | PersistentVolumeClaims select volumes that a pod writes to, in the namespace of the<br />policy. A pattern is an exact name, or a prefix and "*". |  | MaxItems: 64 <br />MaxLength: 253 <br />MinItems: 1 <br />Pattern: `^([a-z0-9]([a-z0-9.-]*[a-z0-9])?\|([a-z0-9][a-z0-9.-]*)?\*)$` <br />Optional: \{\} <br /> |
 | `ports` _integer array_ | Ports are TCP and UDP ports. For a Service, they are service ports. If the list<br />is absent, all ports match. |  | MaxItems: 64 <br />MinItems: 1 <br />items:Maximum: 65535 <br />items:Minimum: 1 <br />Optional: \{\} <br /> |
 | `httpMethods` _[HTTPMethod](#httpmethod) array_ | HTTPMethods are the methods that the guard applies to. If the list is absent, the<br />guard applies to all traffic. |  | MaxItems: 16 <br />MaxLength: 32 <br />MinItems: 1 <br />Pattern: `^[A-Z][A-Z-]*$` <br />Optional: \{\} <br /> |
 | `mcpTools` _[MCPToolPattern](#mcptoolpattern) array_ | MCPTools are the names of the MCP tools that the guard applies to. The characters<br />* and ? are wildcards. If the list is absent, the guard applies to all traffic. |  | MaxItems: 64 <br />MaxLength: 128 <br />MinItems: 1 <br />Pattern: `^[A-Za-z0-9_./*?-]+$` <br />Optional: \{\} <br /> |

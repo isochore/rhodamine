@@ -60,7 +60,7 @@ The enforcer sends no events. It writes a [log message](../operations/observabil
 
 | Kind | From | Meaning |
 | :--- | :--- | :--- |
-| `KIND_VIOLATION` | Kernel, wire proxy | A label does not agree with a guard, a packet cannot carry its label, or the kernel cannot follow the data of a socket. A process that uses a kernel key of a different pod or of the node also has this event. If `blocked` is false, the guard is in audit mode and the flow continued. |
+| `KIND_VIOLATION` | Kernel, wire proxy | A label does not agree with a guard, a packet cannot carry its label, or the kernel cannot follow the data of a socket. A process that uses a kernel key of a different pod or of the node also has this event. If `blocked` is false, the guard is in audit mode and the flow continued. A text in `reason` then tells that a pod can write to a volume with a guard, although its label is over the bounds. |
 | `KIND_LABEL_CHANGE` | Kernel, wire proxy | The label of the pod increased. |
 | `KIND_UNREGISTERED` | Kernel, agent | A pod used the network, or a Unix socket of a different pod, before its registration. This is also the event if the wire proxy did not confirm a new pod. |
 | `KIND_FAIL_OPEN` | Kernel | The wire proxy does not operate, and a guard with `FailOpenWithAlert` permitted a new flow. |
@@ -103,7 +103,7 @@ The OpenTelemetry log record has the same data in its attributes. The record has
 | `method` | `http.request.method` | HTTP method, or `_OTHER` for a method that is not standard |
 | `path` | `url.path` | Path of an HTTP request without the query. It is empty if the destination is outside the cluster. |
 | `rules` | `rhodamine.rules` | Names, see below |
-| `reason` | The body of the record | Cause of `KIND_ENVELOPE_REJECTED`, or text from the agent. A `KIND_VIOLATION` has a text only for a refused connection [between the Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods) and for a refused [key of the kernel](../limits.md#keys-of-the-kernel). |
+| `reason` | The body of the record | Cause of `KIND_ENVELOPE_REJECTED`, or text from the agent. A `KIND_VIOLATION` has a text in three cases. The first is a refused connection [between the Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods). The second is a refused [key of the kernel](../limits.md#keys-of-the-kernel). The third is a pod that can write to a [volume with a guard](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume), although its label is over the bounds. |
 | `pid` | `process.pid` | Process, if the kernel knows it. If not, 0. |
 
 In an event from the wire proxy, `destination`, `method`, and `path` have 1024 bytes each at most. The proxy removes the end of a longer value.

@@ -30,6 +30,8 @@ const (
 	CredentialWithoutTLS Code = "CredentialWithoutTLS" //nolint:gosec // the name of a finding
 	CredentialConflict   Code = "CredentialConflict"   //nolint:gosec // the name of a finding
 	UnresolvedCredential Code = "UnresolvedCredential"
+	ClaimBelowBounds     Code = "ClaimBelowBounds"
+	ClaimAboveBounds     Code = "ClaimAboveBounds"
 )
 
 // Finding is a fault in a policy.
@@ -69,6 +71,7 @@ func Lint(in Input) []Finding {
 			lintCompartments(in, g.Name, g.Bounds.AllowedCompartments, report)
 			lintDestination(in, p, g.Name, &g.Target, report)
 			lintGuard(in, p, g, report)
+			lintClaims(in, p, g, report)
 		}
 		out = append(out, CredentialConflicts([]*v1alpha1.FlowLatticePolicy{p}, in.Settings.ClusterDomain)...)
 	}
@@ -190,6 +193,42 @@ func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, r
 			report(g.Name, MethodNeedsTLSMode, "port %d normally has TLS, and the proxy cannot read a request in TLS; without tls.mode Originate or Intercept, the guard applies to all requests", port)
 		}
 	}
+}
+
+// lintClaims compares the bounds of a guard with the label that a reader of the volume gets.
+func lintClaims(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, report reporter) {
+	allowed, _ := Compartments(in.Dictionary, g.Bounds.AllowedCompartments)
+	secrecy, integrity := g.Bounds.MaxSecrecyTier, g.Bounds.MinIntegrityTier
+	var below, above []string
+	for name, l := range in.Claims {
+		if name.Namespace != p.Namespace || !slices.ContainsFunc(g.Target.PersistentVolumeClaims, func(c v1alpha1.ClaimPattern) bool {
+			prefix, wildcard := strings.CutSuffix(string(c), "*")
+			return prefix == name.Name || wildcard && strings.HasPrefix(name.Name, prefix)
+		}) {
+			continue
+		}
+		if secrecy > int32(l.Secrecy) || integrity < int32(l.Integrity) || allowed&^l.Compartments != 0 {
+			below = append(below, name.Name)
+		}
+		if secrecy < int32(l.Secrecy) || integrity > int32(l.Integrity) || l.Compartments&^allowed != 0 {
+			above = append(above, name.Name)
+		}
+	}
+	if len(below) > 0 {
+		report(g.Name, ClaimBelowBounds, "the bounds permit data that is more sensitive or less trusted than the label of %s, so a pod that reads the volume gets a label that is too low", first(below))
+	}
+	if len(above) > 0 {
+		report(g.Name, ClaimAboveBounds, "the bounds do not permit the label of %s, so a pod that reads the volume cannot write to it", first(above))
+	}
+}
+
+// first returns the first name and the number of the others.
+func first(claims []string) string {
+	name := "the PersistentVolumeClaim " + slices.Min(claims)
+	if len(claims) > 1 {
+		name += fmt.Sprintf(" and of %d more", len(claims)-1)
+	}
+	return name
 }
 
 func allCompartments(d *v1alpha1.CompartmentDictionary) uint64 {

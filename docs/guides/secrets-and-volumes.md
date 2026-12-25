@@ -94,6 +94,72 @@ The label of a volume applies to the pod before the first open in these conditio
 
 In each of these conditions, the pod gets a label that is too strict and not one that is too weak.
 
+## Limit the data in a volume
+
+The label of a PersistentVolumeClaim does not change. A pod with a higher label could write its data to the volume. A second pod that reads the data then gets only the low label of the claim. A sink guard with `persistentVolumeClaims` prevents this:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: reports
+  namespace: claims-prod
+  annotations:
+    rhodamine.isochore.github.io/secrecy: "64"
+    rhodamine.isochore.github.io/integrity: "0"
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: rhodamine.isochore.github.io/v1alpha1
+kind: FlowLatticePolicy
+metadata:
+  name: reports
+  namespace: claims-prod
+spec:
+  workloadSelector: {}
+  sinkGuards:
+    - name: reports-volume
+      target:
+        persistentVolumeClaims: ["reports"]
+      bounds:
+        maxSecrecyTier: 64
+        minIntegrityTier: 0
+```
+
+Give the bounds the same values as the annotations. [Policy lint](../concepts/policies.md#policy-lint) reports a difference. Select all pods that mount the claim, because the guard has no effect on a pod without a policy.
+
+| State of the pod | Operation | Result |
+| :--- | :--- | :--- |
+| The label is over the bounds. | Read a file of the volume | Permitted |
+| | Open a file for write, or change a name, a size, or an attribute | `EPERM` (`Operation not permitted`) |
+| The pod has a file of the volume open for write. | Get data over the bounds from the network, a Secret, or a different volume | The operation fails, and the pod does not get the data. |
+| | Get data in the bounds | Permitted |
+| All files of the volume that were open for write are closed. | Get data over the bounds | Permitted. The label then stops the next open for write. |
+
+An asynchronous write keeps a file open after `close`. If a pod has more than one volume with a guard, the bounds of all of them can apply until all these files are closed.
+
+A shared mapping (`mmap` with `MAP_SHARED`) of a file that is open for write has a longer effect. The bounds then apply until you delete the pod. SQLite in WAL mode, LMDB, bbolt, Kafka, and Prometheus use such mappings. A named pipe (FIFO) of the volume has the same effect after an open for write. The pipe can keep a page of the memory of the pod.
+
+An HTTP request through the wire proxy gets the status 403 with the detail `a guard does not accept the label of the data`. A different TCP connection closes or gets no data. The open of a file in a Secret fails with `EPERM`.
+
+Make the application close its files before it gets data with a higher label. A database and a log file stay open, so the pod can never get such data. Move the work with this data to a second pod, or use a claim with a higher label.
+
+If a pod only reads the volume, set `readOnly: true` in the `persistentVolumeClaim` of the pod. The guard then has no effect on the data of this pod. `readOnly` in `volumeMounts` does not have this result.
+
+If the kernel cannot see the files of a volume, the bounds apply to all data of the pod, also before it opens a file. The conditions are those of the [second list above](#time-of-the-label). They also apply to a PersistentVolumeClaim that is not bound.
+
+If you add the first guard for a volume while a pod runs, the bounds apply to all data of this pod. They stay until you delete it. A later change of the bounds does not have this effect.
+
+In these conditions, the kernel cannot stop the writes of a pod with a label over the bounds. The node then reports a `KIND_VIOLATION` with `blocked: false`, which `rhodaminectl flows` shows as `AUDIT`:
+
+* The pod can write to the volume, and a change gives it the label. Examples are a new guard, lower bounds, and a new annotation on its Secret. Delete the pod.
+* The kernel cannot see the files of the volume, and the pod has the label from its start. An annotated Secret in an environment variable has this result. Use a storage driver that gives each claim its own file system, or remove the Secret from the environment.
+
+[Guards for volumes](../limits.md#guards-for-volumes) has the limits.
+
 ## Pods that run already
 
 A pod that runs already gets a new label immediately in these conditions:
@@ -133,8 +199,8 @@ The controller keeps only the metadata of Secrets in memory. It reads the data o
 
 * A volume has one label for all its files. Use one volume for each type of data.
 * A file system that is mounted in a volume after the registration of the pod gives no label. [Limits](../limits.md#data-that-rhodamine-does-not-see) has the storage types for which this occurs.
-* Data that a pod writes to a volume does not change the label of the volume. If a pod with a high label writes to a shared volume, a second pod that reads the file gets only the declared label. Give the claim the highest label of the pods that write to it.
-* A volume can contain a Unix socket. If two governed pods use it, each pod gets the label of the data that it receives, and not the label of the volume. On some kernels, [`connect` fails](../limits.md#unix-sockets-of-two-pods) with `Operation not permitted` for each socket that is not a datagram socket. When you add the first policy to pods that run, `send` and `write` on their open connections fail with the same error.
+* Data that a pod writes to a volume does not change the label of the volume. If a pod with a high label writes to a shared volume, a second pod that reads the file gets only the declared label. [Add a guard](#limit-the-data-in-a-volume), or give the claim the highest label of the pods that write to it.
+* A volume can contain a Unix socket. If two governed pods use it, each pod gets the label of the data that it receives, and not the label of the volume. `connect` to a socket that is not a datagram socket [fails in two conditions](../limits.md#unix-sockets-of-two-pods): on some kernels, and if one of the pods can write to a volume with a guard in the mode `Enforce`. On these kernels, `send` and `write` on an open connection also fail after you add the first policy.
 * Containers of one pod can exchange data through `emptyDir` volumes. In `SandboxScope` and `ContextLeaseScope`, this has no effect on the result, because the pod has the label. In `TaskScope`, Rhodamine does not see this exchange.
 * A process can receive an open file from a different process. In `TaskScope`, only the process that opened the file gets the label.
 

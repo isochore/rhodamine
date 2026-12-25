@@ -122,6 +122,33 @@ The process hooks also run for [Unix sockets](internals/datapath-flows.md#unix-s
 | Stream, from one pod to a different pod | 928 ns | 1,045 ns (+13 %) |
 | Datagram, from one pod to a different pod | 1,050 ns | 1,304 ns (+24 %) |
 
+### Guards for volumes
+
+The programs for a [guard on a PersistentVolumeClaim](guides/secrets-and-volumes.md#limit-the-data-in-a-volume) attach when the first pod on the node gets such a guard. Without one, a node has none of these costs. `read` and `write` have no program in both cases. This test uses a file of 4 KiB on a `tmpfs`. It opens and closes the file, renames it, maps it, or reads its attributes. It uses one CPU of an `n2-standard-8` (Intel Xeon 2.80 GHz) with Linux 7.0 and LSM programs. Each value is the median of 3 medians of 5 runs, and a run is the fastest of 15 times 50,000 calls. The test was not done on arm64.
+
+| | Node without a guard | Node with a guard |
+| :--- | ---: | ---: |
+| `open` for read and `close`, process that is not in a pod | 968 ns | 997 ns (+3.0 %) |
+| `open` for read and `close`, pod without a guard | 1,031 ns | 1,058 ns (+2.6 %) |
+| `open` for read and `close`, volume with a guard | 1,030 ns | 1,086 ns (+5.4 %) |
+| `open` for write and `close`, process that is not in a pod | 988 ns | 1,018 ns (+3.0 %) |
+| `open` for write and `close`, pod without a guard | 1,051 ns | 1,083 ns (+3.0 %) |
+| `open` for write and `close`, volume with a guard | 1,053 ns | 1,333 ns (+27 %) |
+| `rename`, process that is not in a pod | 2,016 ns | 2,042 ns (+1.3 %) |
+| `rename`, pod without a guard | 2,013 ns | 2,090 ns (+3.8 %) |
+| `rename`, volume with a guard | 2,024 ns | 2,107 ns (+4.1 %) |
+| `mmap` and `munmap`, shared and for write, process that is not in a pod | 1,806 ns | 1,872 ns (+3.7 %) |
+| `mmap` and `munmap`, shared and for write, pod without a guard | 1,796 ns | 1,871 ns (+4.2 %) |
+| `mmap` and `munmap`, shared and for write, volume with a guard | 1,763 ns | 1,862 ns (+5.6 %) |
+| `mmap` and `munmap`, private, process that is not in a pod | 1,811 ns | 1,831 ns (+1.1 %) |
+| `mmap` and `munmap`, private, pod without a guard | 1,785 ns | 1,816 ns (+1.8 %) |
+| `mmap` and `munmap`, private, volume with a guard | 1,769 ns | 1,789 ns (+1.1 %) |
+| `ioctl` that reads the attributes, process that is not in a pod | 165 ns | 176 ns (+6.7 %) |
+| `ioctl` that reads the attributes, pod without a guard | 165 ns | 207 ns (+25 %) |
+| `ioctl` that reads the attributes, volume with a guard | 166 ns | 293 ns (+77 %) |
+
+The program `ingress` examines the limits for each packet with a label, also on a node without a guard. In `BenchmarkPrograms` on this machine, it needs 168 ns with a limit, without a limit, and in the version before these guards. These are the fastest of 6 runs. This benchmark repeats the program in the kernel. If the kernel starts the program one time for each packet, it needs 155 ns, and 144 ns in the version before. These are the medians of 3 medians of 7 runs with 200,000 packets each.
+
 ## Envelopes
 
 The wire proxy uses the Rust code, and the enforcer uses the Go code. The time contains the work on the fields of the envelope and the signature.
@@ -493,7 +520,7 @@ hack/linux.sh go test -exec sudo -run '^$' -bench Programs -count 7 ./pkg/datapa
 hack/linux.sh go test -run '^$' -bench SignAndVerify -count 7 ./pkg/lattice
 ```
 
-Some tests are not in the repository: the times of system calls, the Geneve option, rules from DNS answers, the copy of shared memory, and Unix sockets.
+Some tests are not in the repository: the times of system calls, the Geneve option, rules from DNS answers, the copy of shared memory, Unix sockets, and guards for volumes.
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 

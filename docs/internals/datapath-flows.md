@@ -1,6 +1,6 @@
 # Kernel datapath: programs and flows
 
-This document continues [Kernel datapath](datapath.md), which has the maps, the rules, and the decision. It describes the hooks, the connections to the wire proxy, and `TaskScope`. It also describes the labels of volumes, the Geneve option, and the life of the programs.
+This document continues [Kernel datapath](datapath.md), which has the maps, the rules, and the decision. It describes the hooks, the connections to the wire proxy, and `TaskScope`. It also describes the labels and the guards of volumes, the Geneve option, and the life of the programs.
 
 ## Hooks
 
@@ -22,7 +22,12 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `socket_sendmsg` (LSM) | Returns `EPERM` for a violation on an open socket. In `TaskScope`, records the label of the process and the start of a [call that sends data](#calls-that-send-data). | It runs in the context of the process that sends. |
 | `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. Three options of `getsockopt` give it data or headers: `TCP_ZEROCOPY_RECEIVE`, `TCP_SAVED_SYN`, and `IPV6_2292PKTOPTIONS`. |
 | `file_permission` (LSM) | The same for `splice`. | `splice` does not call the other two hooks. |
-| `file_open` (LSM) | Joins the label of a volume at the first open. | It runs before the process can read or map the file. |
+| `file_open` (LSM) | Joins the label of a volume at the first open. Applies the [guard of a volume](#guards-of-volumes) to an open for write. | It runs before the process can read, write, or map the file. |
+| `file_free_security` (LSM) | Ends the entry in `files`. | It runs after the last use of the file: also after the end of an asynchronous write, and of a write that runs during `close`. |
+| `mmap_file` (LSM) | Keeps the limits of a pod until its end, if a process makes a [shared mapping](#shared-mappings) of a file that is open for write. | The kernel can write to a page of the mapping after the end of the file. |
+| `file_receive` (LSM) | Applies the guard of a volume as for an open for write, if a process gets an open file from a different process. | It runs for `SCM_RIGHTS` and for `pidfd_getfd`. The file can come from a pod without a policy, or in `TaskScope` from a process with a lower label. |
+| `inode_create`, `inode_rename`, `inode_setattr`, and 11 more hooks for names and attributes (LSM) | Apply the guard of a volume to a change that needs no open file. | They run after the kernel copied the arguments of the call. |
+| `file_ioctl`, `file_ioctl_compat` (LSM) | Apply the guard of a volume as for an open for write. This includes a directory, and a file that is open only for read. | The kernel copies the argument of the command after the hook, so the file must count until its release. An `ioctl` of the type `T` without data for the kernel passes, because no file system has such a command. `isatty` uses one for each file that Python opens. |
 | `unix_stream_connect` (LSM) | Records the two pods of a [connection between Unix sockets](#unix-sockets-between-pods). | It is the only step that knows the listener and both ends. |
 | `socket_sendmsg`, `unix_may_send` (LSM) | Join the label of the sender into the pod at the other end of a Unix socket. | `unix_may_send` runs for each datagram, and knows the receiver. |
 | `socket_sendmsg`, `socket_connect` (LSM) | Store the address of the message for `unix_may_send`, which must know if a datagram has files. | `unix_may_send` runs for a send and for `connect`, and does not know the message. `sendmmsg` calls `socket_sendmsg` only one time for equal addresses, but it uses one structure for all messages. |
@@ -31,7 +36,7 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `key_permission` (LSM) | Refuses a key that does not belong to the pod. | It runs for each use of a key, also for a search and for `/proc/keys`. |
 | `security_key_free` (fentry) | Deletes the record of a key. | Linux 6.12 and later have no LSM hook at this place. |
 | `sock_send_length` (tracepoint) | In `TaskScope`, records the end of a [call that sends data](#calls-that-send-data). | No LSM hook sees the end of a call. |
-| `task_alloc` (LSM), `sched_process_fork` (tracepoint) | In `TaskScope`, copy the label to a child, and record the end of the copy of its memory. | `task_alloc` runs before the kernel copies the memory of the parent, and it can stop the `fork`. |
+| `task_alloc` (LSM), `sched_process_fork` (tracepoint) | In `TaskScope`, copy the label to a child, and record the end of the copy of its memory. Refuse a process that shares its open files, if a guard of a volume can refuse data for the pod. | `task_alloc` runs before the kernel copies the memory of the parent, and it can stop the `fork`. |
 | `sched_process_exit` (tracepoint), `task_free` (LSM) | Delete the label at the end of a process. | `task_free` runs some time after the end. It deletes each entry that the tracepoints did not delete. |
 | `sk_free_security` (LSM) | Deletes the record of a Unix socket, and the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
 | `tcx/egress`, `tcx/ingress` at the Geneve device | Add and read the [Geneve option](#geneve-option). | Only this device has the outer header. |
@@ -102,6 +107,8 @@ Two pods can use one Unix socket in a shared volume, and also in the network nam
 | The pod that sent the data is deleted | Its label joins the pod at the other end if that pod did not read all data. |
 
 The read step is necessary because a call that sends can wait for space in the socket. It then copies data that is newer than its hook. For a datagram, the hook runs after the copy. If the [kernel can skip](#programs-that-the-kernel-can-skip) the programs for this step, two governed pods can use only datagrams.
+
+The programs for the read step cannot refuse the data. If one of the two pods can write to a [volume with a guard](#guards-of-volumes) in the mode `Enforce`, it must refuse data over the bounds. `connect` thus also fails for two such pods, and so does each send on a connection that is older than the guard. Data can be in the queue of this connection before the guard applies. If it is over the bounds, the program joins the label to the pod of the reader and stops the process with `SIGKILL`. The process can have the data already, so the event has `blocked: false`.
 
 The pod of a socket is the pod of the process that made it, with one exception. The kernel makes the socket that a server accepts during the `connect` of the client, so its cgroup is the one of the client. The entry in `unix_socks` has the correct pod.
 
@@ -377,6 +384,76 @@ The label of such a volume joins the pod at the registration. The same applies i
 The agent finds a volume by the name of its directory. This is the name of the PersistentVolume for a claim, and the name in the pod for each other volume. If a claim and a different volume have the same name, the controller adds the label of the claim to the initial label. The agent cannot find this case alone, because a block device has no directory there. If the agent finds a name in the directories of two plugins, the label also joins the pod at the registration.
 
 [Secrets and volumes](../guides/secrets-and-volumes.md) has the annotations and the limits.
+
+## Guards of volumes
+
+A guard for a PersistentVolumeClaim must prevent that data over its bounds goes into the volume. Each method to write the content of a file needs an open file with the mode for write: `write`, a shared mapping, `io_uring`, direct I/O, `splice`, and a core dump. The kernel makes this file in `file_open`, and releases it only after the last write. A [shared mapping](#shared-mappings) is the exception. The programs thus do not examine the writes. They keep this rule:
+
+```text
+while a pod has a file of a volume open for write:
+    a subject of the pod gets only data in the bounds of the volume
+```
+
+These are the steps:
+
+| Event | Step |
+| :--- | :--- |
+| A process opens a file of a volume with a guard for write. | If its label is over the bounds of the volume: `EPERM`. Add the file to `files`, increase the number in `writers`, and join the bounds of the volume into the limits of the pod. Then examine the label again. |
+| A subject gets data. | If the label of the data is over the limits: refuse the data, without a join. Join the label. Then examine the limits again. |
+| The kernel releases a file. | Delete the entry in `files`, and decrease the number in `writers`. If the number is 0, delete the limits. |
+| A process changes a name, a size, or an attribute. | If its label is over the bounds of the volume: `EPERM`. |
+| A process uses an `ioctl` on a file or a directory, or gets an open file for write from a different process. | The same steps as for an open for write. The file then counts until its release. |
+| A process opens a [named pipe](#named-pipes) for write, or makes a shared mapping of a file that is open for write. | Set the mark `always` in `writers`. The limits then stay until the end of the pod. |
+
+An open and a delivery can occur at the same time. Each of the two writes its own value first, then has a full memory barrier, and then reads the value of the other. At least one of the two thus sees the other and fails.
+
+This can refuse a delivery after its join. The label of the pod is then over the bounds while the file is open. The limits thus apply to the label of each delivery, and not only to a delivery that increases the label of the pod. A second packet with the same data thus also does not arrive.
+
+A pod can have more than one volume with a guard. The limits then have the bounds of the volumes in which it opened a file. A change of a guard sets them to the bounds of all volumes of the pod. The two results are safe, because each open for write examines the bounds of its own volume.
+
+A restart of the agent must not add bounds, because the pod can have a label over them. The agent thus writes nothing if `volume_limits` has the same bounds already. An earlier agent can have stopped before its last write. The entry in `writers` thus has the ID of the map `limits` only if the agent wrote all bounds. The agent removes this ID before the first write and adds it after the last one. A map with a new size has a different ID, so the agent then writes all bounds again.
+
+A file can stay open after the end of its pod, if a different process has it. `files` and `writers` have the cgroup ID of the pod, which no other pod gets. The end of the file thus does not change the limits of the next pod in the same slot.
+
+The map `volume_limits` has the bounds of each volume with a guard. A volume without a guard has no entry there, and the programs do no other step for it.
+
+In `TaskScope`, the label in these steps is the label of the process, and the limits are those of the pod. A process with a higher label must not get a file that a different process opened:
+
+* `file_receive` examines the label of the process that gets an open file for write.
+* A process from `fork` has a copy of the open files, and it also has the label of its parent.
+* `task_alloc` refuses a process that shares the table of its parent (`CLONE_FILES` without `CLONE_THREAD`). A file that the parent opens later would also be in the child.
+
+### Shared mappings
+
+A system call or a buffer of `io_uring` can hold a page of a shared mapping. The kernel can write to this page after the process removed the mapping and closed the file. The use of the page does not keep the file open, and no hook sees its end. `mmap_file` thus keeps the limits from the start of the mapping. It does not examine the protection of the memory, because `mprotect` can change it later.
+
+A process with its own user namespace can mount an overlay file system that writes to a directory in the volume. The kernel then opens a second file there, and `mmap_file` gets only the file of the overlay. If the pod has an entry in `files`, a shared mapping in such an overlay thus has the same effect.
+
+A private mapping has no effect, because the kernel does not write its pages to the file.
+
+### Named pipes
+
+A pipe does not always copy the data. After `vmsplice`, and after `splice` or `sendfile` from a file in memory, it has a reference to a page of the writer. The writer can change this page after it closed the pipe, and before a reader of a different pod gets the data. No hook sees this. An open for write of a named pipe thus keeps the limits.
+
+### Labels that the kernel cannot refuse
+
+Some labels join a pod directly. This occurs after a change of the annotation of a Secret, and at the end of a pod whose data is in a Unix socket. The agent can also set lower bounds. After each of these steps, the agent compares the label of the pod with its present limits. If the label is over a limit, the pod can write its data to an open file, and the kernel cannot stop this. The agent then sends a `KIND_VIOLATION` with `blocked: false`. A pod that closed its files has no limits, so it gives no event. A pod whose sandbox stopped, or that the controller removed, also gives no event. Its label can increase to the default of the namespace, but it gets no data with this label.
+
+### Files that the programs do not know
+
+The number in `writers` is correct only if the programs see each open. In these cases, the agent sets the mark `always`, and the limits stay until the end of the pod:
+
+* The device number does not identify the volume, or the node has no process hooks that always run. [The section above](#labels-of-secrets-and-volumes) has the conditions.
+* A volume of the pod got its first guard while the pod ran. Files from before are not in `files`. The agent sets the mark before it writes the bounds.
+* A container of the pod ran before the agent wrote the bounds of its volumes.
+
+The programs set the mark in two more cases. A file comes from a different pod, and `files` has the entry of that pod. Or `files` has no space and the guard only audits, so the open must not fail.
+
+In the first case of the list, the label can be over the bounds from the start. A new start of the pod does not correct this, and the text of the event tells it.
+
+The programs for `file_free_security`, `file_receive`, `mmap_file`, `ioctl`, names, and attributes run for each process of the node. The agent thus attaches them immediately before the first pod gets a guard for a volume.
+
+`change_writer` is an eBPF program that the agent starts to change the limits. It uses the lock of the entry in `writers`, because the processes of the pod open and close files at the same time.
 
 ## Pods that are not registered
 

@@ -345,6 +345,11 @@ func (in *Destination) DeepCopyInto(out *Destination) {
 		*out = make([]MCPServer, len(*in))
 		copy(*out, *in)
 	}
+	if in.PersistentVolumeClaims != nil {
+		in, out := &in.PersistentVolumeClaims, &out.PersistentVolumeClaims
+		*out = make([]ClaimPattern, len(*in))
+		copy(*out, *in)
+	}
 	if in.Ports != nil {
 		in, out := &in.Ports, &out.Ports
 		*out = make([]int32, len(*in))

@@ -117,7 +117,7 @@ TIME           NODE              POD                               EVENT        
 
 | Column | Meaning |
 | :--- | :--- |
-| `EVENT` | [Kind of the event](events.md#kinds). A `VIOLATION` that a policy in the mode `Audit` did not stop appears as `AUDIT`. |
+| `EVENT` | [Kind of the event](events.md#kinds). A `VIOLATION` that was not blocked appears as `AUDIT`. The cause is a policy in the mode `Audit`, or a write to a volume that [the kernel cannot refuse](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume). |
 | `DESTINATION` | Address or host name. An external host name appears without the labels before its registered domain, because a pod can put data into them. |
 | `LABEL` | Secrecy `S`, compartments `C`, and integrity `I` |
 | `RULES` | Guards that stopped the flow, or sources that changed the label |
@@ -142,7 +142,7 @@ Without `--filename`, the command reads the policies from the cluster. With `--f
 | Flag | Default | Meaning |
 | :--- | :--- | :--- |
 | `-f`, `--filename` | None | File with policies and a dictionary. `-` is the standard input. You can use the flag more than one time. |
-| `--from-cluster` | `false` | With `--filename`, use the dictionary and the Services of the cluster, and let the API server validate the files |
+| `--from-cluster` | `false` | With `--filename`, use the dictionary, the Services, and the labels of the PersistentVolumeClaims of the cluster, and let the API server validate the files |
 | `-n`, `--namespace` | All namespaces | Read only the policies of this namespace from the cluster |
 | `--cluster-domain` | `cluster.local` | DNS domain of the cluster |
 | `--internal-cidrs` | The private and link-local blocks | Address blocks that do not get the default external label. Use the value of `internalCIDRs` in the chart. |

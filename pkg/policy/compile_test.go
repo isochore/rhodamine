@@ -538,6 +538,57 @@ func TestGuardedNames(t *testing.T) {
 	}
 }
 
+// The last pattern that matches a claim has all guards for it.
+func TestClaims(t *testing.T) {
+	claims := func(name v1alpha1.ItemName, secrecy int32, patterns ...v1alpha1.ClaimPattern) v1alpha1.SinkGuard {
+		g := guard(name, v1alpha1.Destination{PersistentVolumeClaims: patterns})
+		g.Bounds = v1alpha1.LatticeBounds{MaxSecrecyTier: secrecy}
+		return g
+	}
+	audit := newPolicy("b", nil, claims("audit", 5, "data-db-0"))
+	audit.Spec.EnforcementMode = v1alpha1.Audit
+	for _, scope := range []v1alpha1.GranularityMode{v1alpha1.SandboxScope, v1alpha1.ContextLeaseScope} {
+		p := newPolicy("a", nil, claims("wide", 50, "data*"), claims("exact", 60, "data", "reports"), claims("narrow", 40, "data-db-*"), guard("egress", cidrs("0.0.0.0/0")))
+		p.Spec.GranularityMode, audit.Spec.GranularityMode = scope, scope
+		set := mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{p, audit}, Settings: settings()})
+		got := map[string]string{}
+		for _, name := range []string{"data", "data-web", "data-db-0", "data-db-1", "reports", "other"} {
+			var rule *pb.Rule
+			for _, c := range set.Claims {
+				if prefix, wildcard := strings.CutSuffix(c.Pattern, "*"); prefix == name || wildcard && strings.HasPrefix(name, prefix) {
+					rule = set.Rules[c.Rule-1]
+				}
+			}
+			for _, g := range rule.GetSinkGuards() {
+				got[name] += g.Name + " "
+			}
+			for _, g := range []*pb.Guard{rule.GetOpaqueEnforce(), rule.GetOpaqueAudit()} {
+				if g != nil {
+					got[name] += fmt.Sprint(g.MaxSecrecy, " ")
+				}
+			}
+		}
+		want := map[string]string{
+			"data": "ns/a/wide ns/a/exact 50 ", "data-web": "ns/a/wide 50 ", "data-db-0": "ns/a/wide ns/a/narrow ns/b/audit 40 5 ",
+			"data-db-1": "ns/a/wide ns/a/narrow 40 ", "reports": "ns/a/exact 60 ",
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("%s: guards of the claims (-want +got):\n%s", scope, diff)
+		}
+	}
+}
+
+func TestClaimRuleNumber(t *testing.T) {
+	claims := guard("data", v1alpha1.Destination{PersistentVolumeClaims: []v1alpha1.ClaimPattern{"data"}})
+	number := func(guards ...v1alpha1.SinkGuard) uint32 {
+		p := newPolicy("a", nil, append(guards, claims)...)
+		return mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{p}, Settings: settings()}).Claims[0].Rule
+	}
+	if before, after := number(), number(guard("egress", cidrs("192.0.2.0/24"))); before != after {
+		t.Errorf("a different destination changes the number of the rule from %d to %d", before, after)
+	}
+}
+
 // Only the proxy sets a credential, and only at an address that identifies the server.
 func TestCredential(t *testing.T) {
 	names := []string{"a.data", "a.data.svc", "a.data.svc.cluster.local"}
@@ -579,7 +630,7 @@ func TestFoldNames(t *testing.T) {
 		g := generator{rand.New(rand.NewPCG(seed, 0))}
 		patterns := map[string][]int{}
 		for i := range 30 {
-			name := pick(g, "", "*.") + strings.Join(append(many(g, 3, func() string { return pick(g, "a", "b", "a-b") }), pick(g, "b", "x-b")), ".")
+			name := pick(g, "", "*", "*.") + strings.Join(append(many(g, 3, func() string { return pick(g, "a", "b", "a-b") }), pick(g, "b", "x-b")), ".")
 			patterns[name] = append(patterns[name], i)
 		}
 		want := map[string][]int{}

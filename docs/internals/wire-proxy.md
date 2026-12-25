@@ -120,6 +120,8 @@ send(data from the subject):                     receive(data for the subject):
 
 The sequence on the left is necessary. If the proxy reads the label before the data, a process can read a secret and write it to the connection between the two steps. The data then goes out with a label that is too low.
 
+A pod can have a file open for write in a [volume with a guard](datapath-flows.md#guards-of-volumes). The proxy then also compares the label of the data with the limits of the pod, before and after the join. If the label is over a limit, the proxy does not deliver the data. An HTTP request gets the status 403, a DNS query gets `REFUSED`, and an opaque connection ends.
+
 A message without a tunnel has its label in the header, and the header is gone when a later part of the body arrives. If the label of the subject rises during such a transfer, the proxy cannot correct the header. It resets the message.
 
 Example: an agent uploads a file to `reports.internal`, whose guard has `maxSecrecyTier: 64`. After 10 MiB, a different process of the agent opens a Secret with secrecy 192. The next part of the body, 64 KiB at most, does not satisfy the guard. The proxy resets the connection, and the server gets an incomplete body.

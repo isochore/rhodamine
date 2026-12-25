@@ -407,6 +407,20 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
+                        persistentVolumeClaims:
+                          description: |-
+                            PersistentVolumeClaims select volumes that a pod writes to, in the namespace of the
+                            policy. A pattern is an exact name, or a prefix and "*".
+                          items:
+                            description: ClaimPattern is the name of a PersistentVolumeClaim,
+                              or a prefix and "*".
+                            maxLength: 253
+                            pattern: ^([a-z0-9]([a-z0-9.-]*[a-z0-9])?|([a-z0-9][a-z0-9.-]*)?\*)$
+                            type: string
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
                         ports:
                           description: |-
                             Ports are TCP and UDP ports. For a Service, they are service ports. If the list
@@ -443,9 +457,16 @@ spec:
                       type: object
                       x-kubernetes-validations:
                       - message: at least one of cidrBlocks, dnsPatterns, kubernetesService,
-                          and mcpServers is necessary
+                          mcpServers, and persistentVolumeClaims is necessary
                         rule: has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService)
-                          || has(self.mcpServers)
+                          || has(self.mcpServers) || has(self.persistentVolumeClaims)
+                      - message: a target with persistentVolumeClaims must have no
+                          other field
+                        rule: '!has(self.persistentVolumeClaims) || !(has(self.cidrBlocks)
+                          || has(self.dnsPatterns) || has(self.kubernetesService)
+                          || has(self.mcpServers) || has(self.ports) || has(self.httpMethods)
+                          || has(self.mcpTools) || has(self.jsonFields) || has(self.protocol)
+                          || has(self.tls))'
                       - message: excludeCIDRs needs cidrBlocks
                         rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
                       - message: httpMethods, mcpTools, jsonFields, and mcpServers
@@ -482,6 +503,12 @@ spec:
                   - message: FailOpenWithAlert is not valid with a credential
                     rule: '!has(self.credential) || !has(self.failureMode) || self.failureMode
                       != ''FailOpenWithAlert'''
+                  - message: persistentVolumeClaims need the action Deny and the failureMode
+                      FailClosed
+                    rule: '!has(self.target.persistentVolumeClaims) || (!has(self.onViolation)
+                      || !has(self.onViolation.action) || self.onViolation.action
+                      == ''Deny'') && (!has(self.failureMode) || self.failureMode
+                      == ''FailClosed'')'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:
@@ -679,6 +706,20 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
+                        persistentVolumeClaims:
+                          description: |-
+                            PersistentVolumeClaims select volumes that a pod writes to, in the namespace of the
+                            policy. A pattern is an exact name, or a prefix and "*".
+                          items:
+                            description: ClaimPattern is the name of a PersistentVolumeClaim,
+                              or a prefix and "*".
+                            maxLength: 253
+                            pattern: ^([a-z0-9]([a-z0-9.-]*[a-z0-9])?|([a-z0-9][a-z0-9.-]*)?\*)$
+                            type: string
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
                         ports:
                           description: |-
                             Ports are TCP and UDP ports. For a Service, they are service ports. If the list
@@ -715,9 +756,16 @@ spec:
                       type: object
                       x-kubernetes-validations:
                       - message: at least one of cidrBlocks, dnsPatterns, kubernetesService,
-                          and mcpServers is necessary
+                          mcpServers, and persistentVolumeClaims is necessary
                         rule: has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService)
-                          || has(self.mcpServers)
+                          || has(self.mcpServers) || has(self.persistentVolumeClaims)
+                      - message: a target with persistentVolumeClaims must have no
+                          other field
+                        rule: '!has(self.persistentVolumeClaims) || !(has(self.cidrBlocks)
+                          || has(self.dnsPatterns) || has(self.kubernetesService)
+                          || has(self.mcpServers) || has(self.ports) || has(self.httpMethods)
+                          || has(self.mcpTools) || has(self.jsonFields) || has(self.protocol)
+                          || has(self.tls))'
                       - message: excludeCIDRs needs cidrBlocks
                         rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
                       - message: httpMethods, mcpTools, jsonFields, and mcpServers
@@ -740,10 +788,10 @@ spec:
                   - name
                   type: object
                   x-kubernetes-validations:
-                  - message: httpMethods, mcpTools, and jsonFields are valid only
-                      in a sink guard
+                  - message: httpMethods, mcpTools, jsonFields, and persistentVolumeClaims
+                      are valid only in a sink guard
                     rule: '!has(self.match.httpMethods) && !has(self.match.mcpTools)
-                      && !has(self.match.jsonFields)'
+                      && !has(self.match.jsonFields) && !has(self.match.persistentVolumeClaims)'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

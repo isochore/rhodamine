@@ -235,6 +235,11 @@ func TestBuildAfterChange(t *testing.T) {
 		{"dictionary", newDictionary(2, 5)},
 		{"dictionary_with_equal_bits", newDictionary(3, 5)},
 		{"node_with_geneve", &v1alpha1.FlowNode{ObjectMeta: object("other", "1"), Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}}}},
+		{"claim_guard", egressPolicy("ns", "claims", "app", func(p *v1alpha1.FlowLatticePolicy) {
+			p.Spec.SinkGuards[0].Target = v1alpha1.Destination{PersistentVolumeClaims: []v1alpha1.ClaimPattern{"data", "scratch"}}
+		})},
+		{"claim_with_a_different_volume", volume("3", "pv-2")},
+		{"claim_without_a_label", &corev1.PersistentVolumeClaim{ObjectMeta: object("data", "4"), Spec: corev1.PersistentVolumeClaimSpec{VolumeName: "pv-2"}}},
 		{"pod_without_policy", testPod("a", "4", func(p *corev1.Pod) { p.Labels = nil })},
 		{"pod_that_stopped", testPod("b", "2", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })},
 	} {

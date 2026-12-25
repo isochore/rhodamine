@@ -80,13 +80,15 @@ A source has the field `match`, and a guard has the field `target`. Both use the
 | `jsonFields` | Members in the JSON body of a request, with patterns for their values. Only in a guard. See [Fields of a JSON body](#fields-of-a-json-body). | 16 |
 | `protocol` | `Kafka` or `NATS`. The proxy detects HTTP, MCP, and A2A. | |
 | `tls.mode` | How the wire proxy handles TLS: `Passthrough` (default), `Originate`, or `Intercept`. See [TLS interception](../guides/tls-interception.md). | |
+| `persistentVolumeClaims` | PersistentVolumeClaims in the namespace of the policy that a pod writes to. An item is an exact name, or a prefix and `*`. Only in a guard. See [Volumes](#volumes). | 64 |
 
 The API server rejects these combinations:
 
-* none of `cidrBlocks`, `dnsPatterns`, `kubernetesService`, and `mcpServers`
+* none of `cidrBlocks`, `dnsPatterns`, `kubernetesService`, `mcpServers`, and `persistentVolumeClaims`
 * `excludeCIDRs` without `cidrBlocks`
-* `httpMethods`, `mcpTools`, or `jsonFields` in a source
+* `httpMethods`, `mcpTools`, `jsonFields`, or `persistentVolumeClaims` in a source
 * `protocol` together with `httpMethods`, `mcpTools`, `jsonFields`, `mcpServers`, or `tls.mode: Originate`
+* `persistentVolumeClaims` together with a different field of `target`, `credential`, `RedirectToDeclassifier`, or `FailOpenWithAlert`
 
 A guard with a [`credential`](#credential-of-a-destination) has more conditions.
 
@@ -323,13 +325,22 @@ A Service can have a credential without a TLS mode, but only its governed pods t
 
 The controller sends the credential only to nodes with a pod that has the guard. If you change the value of the Secret, the nodes get the new value in some seconds, and no restart is necessary. [Credentials](../limits.md#credentials) has the limits.
 
+### Volumes
+
+A guard with `persistentVolumeClaims` limits the data that a pod can write to a volume:
+
+* A pod with a label over the bounds cannot open a file of the volume for write.
+* While a pod has a file of the volume open for write, it cannot get data over the bounds.
+
+This guard applies to each pod that mounts the claim without `readOnly: true`. [Limit the data in a volume](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume) has an example and the results for an application.
+
 ### Violations
 
 `onViolation.action` selects the result of a flow that the guard does not accept:
 
 | Action | Result |
 | :--- | :--- |
-| `Deny` (default) | The kernel refuses the connection, or the proxy answers with HTTP 403. The body is a problem document with the names of the guards. |
+| `Deny` (default) | The kernel refuses the connection or the operation on a file, or the proxy answers with HTTP 403. The body is a problem document with the names of the guards. |
 | `RedirectToDeclassifier` | The proxy sends the request to a declassifier. `declassifierBindingRef` is necessary, and it is the name of a `DeclassifierBinding` in the same namespace. See [Declassification](../guides/declassification.md). |
 
 If the label violates a guard with `Deny` and a guard with `RedirectToDeclassifier`, the result is `Deny`.
@@ -351,7 +362,7 @@ Sources operate in both modes, so labels also rise in `Audit`. Start a new polic
 rhodaminectl flows --namespace claims-prod --follow
 ```
 
-An event with the type `AUDIT` is a flow that `Enforce` would stop. After the change to `Enforce`, the pods that run keep the labels that they have.
+An event with the type `AUDIT` is a flow that `Enforce` would stop. An event with a text in `REASON` is an exception: [the kernel cannot refuse a write to a volume](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume). Data in a [Unix socket from before a guard](../limits.md#unix-sockets-of-two-pods) is a second exception. After the change to `Enforce`, the pods that run keep the labels that they have.
 
 Add Rhodamine to a cluster with applications in this sequence:
 
@@ -447,7 +458,7 @@ rhodaminectl policy lint -f policy.yaml --from-cluster
 rhodaminectl policy lint --namespace claims-prod
 ```
 
-The first command needs no cluster. The second command uses the dictionary and the Services of the cluster, and lets the API server validate the files. The third command reads the policies from the cluster. The exit status is 1 if there is a finding, so you can use the command in a CI job.
+The first command needs no cluster. The second command uses the dictionary, the Services, and the labels of the PersistentVolumeClaims of the cluster, and lets the API server validate the files. The third command reads the policies from the cluster. The exit status is 1 if there is a finding, so you can use the command in a CI job.
 
 | Code | Cause | Correction |
 | :--- | :--- | :--- |
@@ -463,6 +474,8 @@ The first command needs no cluster. The second command uses the dictionary and t
 | `UnresolvedCredential` | The Secret does not exist, does not have the key or a valid value, or its annotation does not have each host of the guard. An endpoint of its Service can also need `tls.mode`. Only the status of the policy has these causes. The other causes are a `header` without a word for a credential, and a Service of the type `ExternalName`. | Correct the Secret or the `header`. For an `ExternalName` Service, use `dnsPatterns`. |
 | `CredentialConflict` | Two guards have different credentials for one host. | Use one credential for each host. |
 | `CredentialWithoutTLS` | The guard has a Service and no TLS mode, so only the governed pods of the Service get requests. | If the Service has other endpoints, set `tls.mode: Originate`. |
+| `ClaimBelowBounds` | The bounds of a guard permit data above the label of the PersistentVolumeClaim. A pod that reads this data gets a label that is too low. Only with a cluster. | Give the claim and the bounds the same values. |
+| `ClaimAboveBounds` | The bounds do not permit the label of the PersistentVolumeClaim. A pod that opens a file of the volume gets this label, and it cannot write to the volume. Only with a cluster. | Give the claim and the bounds the same values. |
 | `StricterDefaultLabel` | A source by DNS name or by port has a weaker label than the default external label, which also applies. | Use `cidrBlocks` without `ports`, or change the label. |
 
 ## Status conditions

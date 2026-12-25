@@ -391,36 +391,54 @@ func TestStorage(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t, "e2e-storage", "baseline")
 	policy(t, ns, "all", `workloadSelector: {}`)
+	policy(t, ns, "reports", `
+workloadSelector: {matchLabels: {app: reports}}
+sinkGuards:
+  - name: volume
+    target: {persistentVolumeClaims: ["reports"]}
+    bounds: {maxSecrecyTier: 64, minIntegrityTier: 0}
+`)
 	secret(t, ns, "customer", customerData)
-	claim := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "uploads", Annotations: map[string]string{
-			v1alpha1.AnnotationSecrecy: "128", v1alpha1.AnnotationIntegrity: "10",
-		}},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
-		},
-	}
-	if err := kube.Create(t.Context(), claim); err != nil {
-		t.Fatal(err)
+	customer := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "customer"}}
+	claim := func(name string, annotations map[string]string) corev1.VolumeSource {
+		if err := kube.Create(t.Context(), &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Annotations: annotations},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}}
 	}
 	var node v1alpha1.FlowNode
 	if err := kube.Get(t.Context(), client.ObjectKey{Name: nodes[0]}, &node); err != nil {
 		t.Fatal(err)
 	}
 
-	file := mustPod(t, ns, "file", onNode(nodes[0]), withVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "customer"}}))
+	file := mustPod(t, ns, "file", onNode(nodes[0]), withVolume(customer))
 	if node.Status.Capabilities.Hooks != v1alpha1.HooksNone {
 		file.expectLabel(t, 0, 255)
 	}
 	file.expect(t, "a-secret", "read", "/data/token")
 	file.expectLabel(t, customerSecrecy, 255, customerPII)
 
-	uploads := mustPod(t, ns, "uploads", onNode(nodes[1]), withVolume(corev1.VolumeSource{
-		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},
-	}))
+	uploads := mustPod(t, ns, "uploads", onNode(nodes[1]), withVolume(claim("uploads", map[string]string{
+		v1alpha1.AnnotationSecrecy: "128", v1alpha1.AnnotationIntegrity: "10",
+	})))
 	uploads.expect(t, "text", "write", "/data/file", "text", "--", "read", "/data/file")
 	uploads.expectLabel(t, 128, 10)
+
+	if node.Status.Capabilities.Hooks == v1alpha1.HooksNone {
+		return // Without the hooks, the label of the Secret applies from the start of the pod.
+	}
+	// If the volume is a directory of the node, the pod cannot read the Secret. Else it cannot write
+	// to the volume after that.
+	reports := mustPod(t, ns, "reports", onNode(nodes[0]), withVolume(customer), withVolumeAt("reports", claim("reports", nil)))
+	reports.expect(t, "text", "write", "/reports/file", "text", "--", "read", "/reports/file")
+	reports.expect(t, denied, "read", "/data/token", "--", "write", "/reports/file", "customer")
+	reports.expect(t, "text", "read", "/reports/file")
 }
 
 func TestPolicyChange(t *testing.T) {

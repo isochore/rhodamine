@@ -42,6 +42,7 @@ All maps are pinned in `/sys/fs/bpf/rhodamine`. Addresses in keys have 16 bytes,
 | :--- | :--- | :--- | :--- |
 | `pods` | Hash, 4,096 | Cgroup ID of the pod | Slot, policy set, flags |
 | `labels` | Array, memory-mapped, 4,096 | Slot | Label of the pod, direct label |
+| `limits` | Array, memory-mapped, 4,096 | Slot | [Limits](#limits-of-a-pod) for the data that the pod gets |
 | `rules` | LPM trie, 262,144 | Policy set, port, protocol, prefix | Source label, four guards, flags |
 | `fqdn_rules` | LPM trie, 131,072 | The same with a full address | Rule, end of the validity |
 | `peers` | Hash, 262,144 | Address of a governed pod or of its Service | Label that arrived, slot if the pod is on this node, flags, time of the last option |
@@ -51,6 +52,9 @@ All maps are pinned in `/sys/fs/bpf/rhodamine`. Addresses in keys have 16 bytes,
 | `listeners` | Socket hash, 4,096 | Address of a pod | Inbound listener of the wire proxy |
 | `heartbeat` | Array, memory-mapped, 1 | | Last time that the wire proxy was active |
 | `volumes` | Hash, 16,384 | Cgroup ID, device number | Label |
+| `volume_limits` | Hash, 16,384 | Cgroup ID, device number of a volume with a guard. The number 0 is for all volumes whose files the programs do not see. | Bounds of the guards |
+| `writers` | Hash, 65,536 | Cgroup ID of a pod that can write to a volume with a guard | Slot, number of entries in `files`, if the limits always apply, if a guard can refuse data. ID of the map `limits` that has all bounds. |
+| `files` | Hash, 131,072 | Address of an open file of a volume with a guard in the kernel | Cgroup ID of the pod |
 | `tasks` | Hash, 131,072 | Process ID and start time of the process. A process that starts has no ID yet, and the key is the address of its thread in the kernel. | Label of the process, and the number of reasons why a new label also joins the pod |
 | `task_socks` | Hash, 262,144 | Socket cookie | Labels of the sent and of the received data, reader, process with open calls, flags |
 | `flow_labels` | Hash, 262,144 | Socket cookie, direction | Label of the data between a process and the wire proxy |
@@ -75,12 +79,15 @@ This table shows who changes a map, and what occurs if it has no space:
 | `peers` | Agent. The programs join labels into existing entries. | The agent reports an error and tries again. |
 | `flows`, `flow_labels` | Programs, wire proxy | The new connection fails. |
 | `listeners` | Wire proxy | The wire proxy does not confirm the pod, and the agent does not register it. |
-| `volumes` | Agent | The label of the volume joins the pod directly. |
+| `volumes` | Agent | The agent does not register the pod. |
+| `volume_limits` | Agent | The agent does not register the pod. If the pod runs already, the bounds apply to all its data. |
+| `writers` | Agent | The agent does not register the pod. The map has more entries than there are slots. |
+| `files` | Programs | The open for write fails. If the guard only audits, the open succeeds, and the limits stay until the end of the pod. |
 | `tasks` | Programs | The label joins the pod in place of the process. A process without an entry cannot send data or start a process. |
 | `task_socks` | Programs | The system call fails. For an accepted connection from the proxy, the pod gets the label. |
 | `unix_socks` | Programs | `connect` to a Unix socket of a different pod fails if one of the two pods is governed. |
 | `keys` | Programs | A governed pod cannot make a key. A pod without a policy can, but no governed pod can use this key. |
-| `geneve_keys`, `moves`, `heartbeat` | Agent, and the wire proxy for `heartbeat` | These maps have a fixed number of entries. |
+| `geneve_keys`, `moves`, `heartbeat`, `limits` | Agent, the wire proxy for `heartbeat`, and the programs for `limits` | These maps have a fixed number of entries. |
 | `clients`, `throttle` | Programs | The kernel removes the oldest entry. |
 | `events` | Programs | The event is lost, and `lost_events` counts it. |
 
@@ -116,6 +123,14 @@ The value is in an array and not in the entry of `pods` for one reason: the kern
 Slot 0 belongs to no pod. Its first word tells a process that the agent replaced the map. See [Change of a memory layout](datapath-flows.md#change-of-a-memory-layout).
 
 The agent uses a slot again only after the pod ended and the wire proxy released it. Before the next pod gets the slot, the agent writes $\bot$ into it. This is the only operation that lowers a slot, and no subject has the slot at that time.
+
+### Limits of a pod
+
+The array `limits` has the same slots as `labels`. The value has two limits of 16 bytes, one for the guards with `Enforce` and one for the guards with `Audit`. A limit has the bounds for the data that the pod gets while it can write to a [volume with a guard](datapath-flows.md#guards-of-volumes). The programs and the wire proxy examine it after each join.
+
+The limits are not in the value of `labels`, because the version 0.4.0-beta.1 has this map with two labels. With a longer value, this version [could not start after a rollback](../operations/upgrade.md#roll-back).
+
+A limit with only zeros accepts each label, so an empty map has no limits. For this reason, the field for the secrecy has the difference from 255. The field for the compartments has the ones that are not permitted.
 
 ## Atomic join
 
@@ -175,8 +190,8 @@ An entry that a program must always find is thus not in a hash map that somebody
 | Method | Maps | Reason |
 | :--- | :--- | :--- |
 | LPM trie | `rules`, `fqdn_rules` | An update changes one pointer from the old node to the new one. A program finds one of them. The kernel keeps the old node until all programs that can see it end. |
-| Change in place | `pods`, the flags in `peers`, all labels | A small eBPF program, which the agent starts, writes each word of the entry one time. |
-| No replacement | `volumes`, `tasks`, `task_socks`, `unix_socks`, `keys` | An entry keeps its key. If a volume gets a different label, this label joins the pod directly. |
+| Change in place | `pods`, the flags in `peers`, all labels, `limits`, `volume_limits` | A small eBPF program, which the agent starts, writes each word of the entry one time. The programs change `limits` with the spin lock in the entry of `writers`. The agent changes an entry of `volume_limits` with the spin lock in it. |
+| No replacement | `volumes`, `writers`, `files`, `tasks`, `task_socks`, `unix_socks`, `keys` | An entry keeps its key. If a volume gets a different label, this label joins the pod directly. |
 | Safe absence | `clients`, `flow_labels`, `flows` | If two lookups find nothing, the program denies the traffic or applies the guards. |
 | Safe absence | `geneve_keys` | The receiver drops the packet. The sender uses the other key or drops the packet. |
 | Safe absence | `listeners` | The connection goes to the application, as before the start of the wire proxy. See [Inbound connections](datapath-flows.md#inbound-connections). |
