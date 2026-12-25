@@ -84,8 +84,13 @@ func TestPodLabels(t *testing.T) {
 			claimVolume("a", "bound"), claimVolume("b", "unbound"), claimVolume("c", "absent"),
 			{Name: "scratch", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{}}},
 		}}, 1 << 6, map[string]uint64{"pv-1": 1 << 5, "pv-2": 1 << 7}},
-		// The agent finds a volume only by its directory name, so equal names share a label.
-		{"name_collision", corev1.PodSpec{Volumes: []corev1.Volume{claimVolume("a", "bound"), secretVolume("pv-1", "s0")}}, 0, map[string]uint64{"pv-1": 1<<5 | 1}},
+		// The agent finds a volume only by its directory name.
+		{"name_collision", corev1.PodSpec{Volumes: []corev1.Volume{claimVolume("a", "bound"), secretVolume("pv-1", "s0")}}, 1 << 5, map[string]uint64{"pv-1": 1}},
+		{"name_collision_without_label", corev1.PodSpec{Volumes: []corev1.Volume{
+			{Name: "pv-2", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+			{Name: "scratch", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{}}},
+		}}, 1 << 7, nil},
+		{"claim_with_the_name_of_its_volume", corev1.PodSpec{Volumes: []corev1.Volume{claimVolume("pv-1", "bound")}}, 0, map[string]uint64{"pv-1": 1 << 5}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

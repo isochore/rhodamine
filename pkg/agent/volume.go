@@ -18,8 +18,8 @@ const csiPlugin = "kubernetes.io~csi"
 // volumeDevices returns the superblock device of each volume of a pod that has
 // a file system of its own. The keys are the directory names of the kubelet.
 // These volumes are not in the result, because one device does not identify them:
-// a volume that shares its file system with the node, and a volume with a mount of
-// a different file system in it.
+// a volume that shares its file system with the node, a volume with a mount of a
+// different file system in it, and two volumes with one name.
 func volumeDevices(kubeletDir, uid string) (map[string]uint64, error) {
 	if !filepath.IsLocal(uid) {
 		return nil, fmt.Errorf("pod UID %q is not a file name", uid)
@@ -33,7 +33,7 @@ func volumeDevices(kubeletDir, uid string) (map[string]uint64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading volumes: %w", err)
 	}
-	ids := make(map[string]uint64, len(directories))
+	ids := make(map[string][]uint64, len(directories))
 	for _, dir := range directories {
 		name := filepath.Base(dir)
 		if filepath.Base(filepath.Dir(dir)) == csiPlugin {
@@ -46,7 +46,7 @@ func volumeDevices(kubeletDir, uid string) (map[string]uint64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading volumes: %w", err)
 		}
-		ids[name] = id
+		ids[name] = append(ids[name], id)
 	}
 	// The kernel gives the ID of a removed mount to a new one. The table is thus read
 	// after the IDs: an ID in it can be wrong only if the volume itself went away.
@@ -55,8 +55,8 @@ func volumeDevices(kubeletDir, uid string) (map[string]uint64, error) {
 		return nil, fmt.Errorf("reading volumes: %w", err)
 	}
 	devices := make(map[string]uint64, len(ids))
-	for name, id := range ids {
-		if m, ok := mounts[id]; ok && m.dev != mounts[node].dev && !mounts.mixed(id) {
+	for name, found := range ids {
+		if m, ok := mounts[found[0]]; ok && len(found) == 1 && m.dev != mounts[node].dev && !mounts.mixed(found[0]) {
 			devices[name] = m.dev
 		}
 	}

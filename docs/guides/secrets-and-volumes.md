@@ -87,6 +87,7 @@ The label of a volume applies to the pod before the first open in these conditio
 * The volume is in the same file system as the directories of the kubelet. Some storage drivers give a pod a directory of the disk of the node, for example a local path provisioner. The kernel then cannot see from which volume a file comes.
 * A different file system is mounted in the volume, for example a second NFS export.
 * The volume is a block device (`volumeMode: Block`).
+* The name of the PersistentVolume is the name of a different volume in the pod.
 * The pod had a container before the agent knew its volumes. A process could thus read a file before the kernel had the rule for it. This occurs for a pod that is older than the agent. It also occurs for a new pod if the controller sends its configuration late, or if the container runtime does not answer.
 
 In each of these conditions, the pod gets a label that is too strict and not one that is too weak.

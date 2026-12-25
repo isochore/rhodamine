@@ -217,6 +217,8 @@ One number does not identify these volumes:
 
 The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, if the pod has a running container before the entries exist, or if the node has no process hooks. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-laminar-does-not-see).
 
+The agent finds a volume by the name of its directory. This is the name of the PersistentVolume for a claim, and the name in the pod for each other volume. If a claim and a different volume have the same name, the controller adds the label of the claim to the initial label of the pod. The agent cannot find this case alone, because a block device has no directory there. If the agent finds a name in the directories of two plugins, the label also joins the pod at the registration.
+
 [Secrets and volumes](../guides/secrets-and-volumes.md) has the annotations and the limits.
 
 ## Pods that are not registered

@@ -785,6 +785,14 @@ func TestVolumeLabel(t *testing.T) {
 			}
 			return tmpfs(t, nested)
 		}, want: label},
+		{name: "other_volume_with_the_name", mount: func(t *testing.T, dir string) string {
+			other := filepath.Join(filepath.Dir(filepath.Dir(dir)), "vendor~driver", filepath.Base(dir))
+			if err := os.MkdirAll(other, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tmpfs(t, other)
+			return tmpfs(t, dir)
+		}, want: label},
 		{name: "container", change: func(n *node, p *testPod, _ func()) {
 			n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED)
 		}, want: label},
