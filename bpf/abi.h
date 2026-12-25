@@ -172,6 +172,7 @@ enum event_kind {
 	EVENT_FAIL_OPEN,
 	EVENT_MAP_FULL, /* a map had no space, and the operation failed closed */
 	EVENT_UNIX_STREAM, /* a connection of Unix sockets that no reliable program can follow */
+	EVENT_KEY, /* the use of a key that does not belong to the pod */
 };
 
 struct event {

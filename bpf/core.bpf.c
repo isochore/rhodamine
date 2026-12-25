@@ -12,6 +12,7 @@
 
 #define EPERM 1
 #define ENOMEM 12
+#define EACCES 13
 #define EINVAL 22
 #define ENOPROTOOPT 92
 
@@ -23,6 +24,11 @@
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+
+#define KEY_NEED_WRITE 3
+#define KEY_NEED_SEARCH 4
+#define KEY_POSSESSED 1ULL
+#define KEY_FLAG_IN_QUOTA (1 << 2)
 
 #define DROP 0
 #define PASS 1
@@ -1434,6 +1440,110 @@ int BPF_PROG(process_exit, struct task_struct *task)
 		return 0;
 	key = task_key(task);
 	bpf_map_delete_elem(&tasks, &key);
+	return 0;
+}
+
+/* The user keyrings have no group. The pods without a user namespace share those of the node. */
+static __always_inline bool is_user_keyring(const struct key *key)
+{
+	return BPF_CORE_READ(key, gid.val) == (__u32)-1;
+}
+
+/* With a key of this type, a program of the node completes a request, for example with a DNS query. */
+static __always_inline bool is_request(const struct key *key)
+{
+	const char *name = BPF_CORE_READ(key, type, name);
+	char start[] = ".request", found[sizeof(start) - 1];
+
+	return !bpf_probe_read_kernel(found, sizeof(found), name) && !__builtin_memcmp(found, start, sizeof(found));
+}
+
+/* The kernel uses its own credentials to find a name or a user, for example for NFS. */
+static __always_inline bool has_kernel_credentials(void)
+{
+	struct task_struct *task = bpf_get_current_task_btf();
+
+	return task->cred != task->real_cred;
+}
+
+SEC("lsm/key_alloc")
+int BPF_PROG(key_alloc, struct key *key)
+{
+	struct key_owner owner = {};
+	struct remote none = {};
+	__u64 id = (__u64)key;
+	struct subject s;
+
+	/* The kernel can skip key_free. */
+	bpf_map_delete_elem(&keys, &id);
+	if (!find_subject(NULL, current_ancestor, &s) ||
+	    (is_user_keyring(key) && !BPF_CORE_READ(bpf_get_current_task_btf(), cred, user_ns, level)))
+		return 0;
+	if (s.pod.policy && is_request(key) && !has_kernel_credentials()) {
+		report_socket(&s, EVENT_KEY);
+		RETURN_ERRNO(true, EACCES);
+	}
+	owner.cgroups[0] = bpf_get_current_ancestor_cgroup_id(kubepods_level + 1);
+	owner.cgroups[1] = bpf_get_current_ancestor_cgroup_id(kubepods_level + 2);
+	owner.state = s.pod.policy ? KEY_GOVERNED : KEY_OPEN;
+	/* A governed pod cannot use a key without an entry. */
+	if (!bpf_map_update_elem(&keys, &id, &owner, BPF_ANY) || !s.pod.policy)
+		return 0;
+	report_full(&s, &bottom, &none);
+	RETURN_ERRNO(true, ENOMEM);
+	return 0;
+}
+
+SEC("fentry/security_key_free")
+int BPF_PROG(key_free, struct key *key)
+{
+	__u64 id = (__u64)key;
+
+	bpf_map_delete_elem(&keys, &id);
+	return 0;
+}
+
+static __always_inline bool can_use_key(const struct subject *s, __u64 ref, __u32 need)
+{
+	struct task_struct *task = bpf_get_current_task_btf();
+	__u64 id = ref & ~KEY_POSSESSED, old, new;
+	struct key *key = (struct key *)id;
+	bool governed = s->pod.policy, own, search;
+	struct key_owner *owner;
+
+	if (has_kernel_credentials() && (need == KEY_NEED_SEARCH || need == KEY_NEED_WRITE))
+		return true;
+	/* The kernel searches its keyrings with the credentials of the process, for example to check a signature. */
+	search = need == KEY_NEED_SEARCH && (ref & KEY_POSSESSED) && !is_user_keyring(key) &&
+		 key != BPF_CORE_READ(task, cred, session_keyring);
+	owner = bpf_map_lookup_elem(&keys, &id);
+	if (!owner)
+		return !governed || search;
+	if (search && !(BPF_CORE_READ(key, flags) & KEY_FLAG_IN_QUOTA))
+		return true;
+	own = s->cgroup_id == owner->cgroups[0] || s->cgroup_id == owner->cgroups[1];
+	if (own != governed)
+		return own;
+	new = own ? KEY_GOVERNED : KEY_SHARED;
+	old = __sync_val_compare_and_swap(&owner->state, KEY_OPEN, new);
+	return old == KEY_OPEN || old == new;
+}
+
+SEC("lsm/key_permission")
+int key_permission(__u64 *ctx)
+{
+	struct subject s;
+	__u64 ref;
+
+	if (!find_subject(NULL, current_ancestor, &s))
+		return 0;
+	/* The type of this argument is not complete, so the verifier does not permit a load. */
+	bpf_probe_read_kernel(&ref, sizeof(ref), ctx);
+	if (can_use_key(&s, ref, ctx[2]))
+		return 0;
+	report_socket(&s, EVENT_KEY);
+	/* The kernel gives the same error if the permissions of the key do not agree. */
+	RETURN_ERRNO(true, EACCES);
 	return 0;
 }
 

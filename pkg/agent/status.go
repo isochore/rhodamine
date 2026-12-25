@@ -167,6 +167,7 @@ var (
 		datapath.EventFailOpen:     pb.Event_KIND_FAIL_OPEN,
 		datapath.EventMapFull:      pb.Event_KIND_MAP_FULL,
 		datapath.EventUnixStream:   pb.Event_KIND_VIOLATION,
+		datapath.EventKey:          pb.Event_KIND_VIOLATION,
 	}
 )
 
@@ -176,8 +177,11 @@ func (a *Agent) kernelEvent(e datapath.Event) *pb.Event {
 		Time: timestamppb.New(e.Time), Kind: eventKinds[e.Kind], Blocked: e.Blocked,
 		Label: e.Label.Proto(), Pid: e.PID, Protocol: protocolNames[e.Protocol],
 	}
-	if e.Kind == datapath.EventUnixStream {
+	switch e.Kind {
+	case datapath.EventUnixStream:
 		out.Reason = "the kernel can skip the programs that follow a Unix stream between two pods"
+	case datapath.EventKey:
+		out.Reason = "the pod cannot use a kernel key that a different pod or the node made"
 	}
 	if e.Protocol != 0 && out.Protocol == "" {
 		out.Protocol = strconv.Itoa(int(e.Protocol))

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -265,6 +266,8 @@ func execute(c Call, r *Result) (err error) {
 		return unix.SetsockoptInt(c.FD, c.Family, c.Type, c.Value)
 	case "getsockopt":
 		return getsockopt(c, r)
+	case "add key", "request key", "keyctl":
+		return inKeyThread(func() error { return useKey(c, r) })
 	case "open":
 		r.Data, err = os.ReadFile(c.Path)
 		return err
@@ -328,6 +331,51 @@ func execFromThread(path string) error {
 	}
 	go start()
 	return <-failed
+}
+
+// keyCalls run in one thread, because a session keyring belongs to a thread.
+var keyCalls = sync.OnceValue(func() chan<- func() {
+	calls := make(chan func())
+	go func() {
+		runtime.LockOSThread()
+		for call := range calls {
+			call()
+		}
+	}()
+	return calls
+})
+
+func inKeyThread(f func() error) error {
+	done := make(chan error)
+	keyCalls() <- func() { done <- f() }
+	return <-done
+}
+
+// useKey adds a key to the keyring Value, requests a key, or runs the command Type for the key FD.
+func useKey(c Call, r *Result) (err error) {
+	switch {
+	case c.Op == "add key":
+		r.N, err = unix.AddKey("user", c.Path, c.Data, c.Value)
+	case c.Op == "request key": // from a program of the node, with Data
+		r.N, err = unix.RequestKey("user", c.Path, string(c.Data), 0)
+	case c.Type == unix.KEYCTL_JOIN_SESSION_KEYRING && c.Path == "": // The function of x/sys always gives a name.
+		n, _, errno := unix.Syscall(unix.SYS_KEYCTL, unix.KEYCTL_JOIN_SESSION_KEYRING, 0, 0)
+		if errno != 0 {
+			return errno
+		}
+		r.N = int(n)
+	case c.Type == unix.KEYCTL_JOIN_SESSION_KEYRING:
+		r.N, err = unix.KeyctlJoinSessionKeyring(c.Path)
+	case c.Type == unix.KEYCTL_SEARCH:
+		r.N, err = unix.KeyctlSearch(c.FD, "user", c.Path, 0)
+	case c.Type == unix.KEYCTL_READ || c.Type == unix.KEYCTL_DESCRIBE:
+		r.Data = make([]byte, 4096)
+		r.N, err = unix.KeyctlBuffer(c.Type, c.FD, r.Data, 0)
+		r.Data = r.Data[:max(r.N, 0)]
+	default:
+		r.N, err = unix.KeyctlInt(c.Type, c.FD, c.Value, 0, 0)
+	}
+	return err
 }
 
 type reader int
@@ -675,6 +723,7 @@ type processConfig struct {
 	name   string
 	cgroup string
 	netns  string // empty: a new network namespace
+	userns bool   // a new user namespace
 }
 
 func startProcess(t testing.TB, c processConfig) *process {
@@ -694,6 +743,11 @@ func startProcess(t testing.TB, c processConfig) *process {
 			cmd.SysProcAttr.Cloneflags = unix.CLONE_NEWNET
 		} else {
 			start = func() error { return inNetns(c.netns, cmd.Start) }
+		}
+		if c.userns {
+			cmd.SysProcAttr.Cloneflags |= unix.CLONE_NEWUSER
+			ids := []syscall.SysProcIDMap{{Size: 1}}
+			cmd.SysProcAttr.UidMappings, cmd.SysProcAttr.GidMappings = ids, ids
 		}
 		if err := start(); err != nil {
 			return err

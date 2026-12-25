@@ -87,6 +87,18 @@ struct unix_ends {
 	__u64 peer;  /* of the pod at the other end */
 };
 
+enum key_state {
+	KEY_OPEN,     /* only pods without a policy used the key, and only the pod that made it */
+	KEY_SHARED,   /* a different pod used it, so no governed pod can */
+	KEY_GOVERNED, /* only the pod that made it can use it */
+};
+
+/* The pod that made a key of the kernel. */
+struct key_owner {
+	__u64 cgroups[2]; /* one and two levels below kubepods: a pod that is not registered has no level */
+	__u64 state;	  /* enum key_state */
+};
+
 struct throttle_key {
 	__u64 cgroup_id;
 	struct addr addr;
@@ -248,6 +260,15 @@ struct {
 	__type(key, int);
 	__type(value, __u64);
 } datagrams SEC(".maps");
+
+/* The key is the address of the key of the kernel. */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1 << 16);
+	__type(key, __u64);
+	__type(value, struct key_owner);
+} keys SEC(".maps");
 
 /*
  * The number of times that compartments moved to other bits. The rules in socks

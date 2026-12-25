@@ -38,6 +38,7 @@ func TestWithoutTracingPrograms(t *testing.T) {
 		"connect after a file":        TestUnixSocketConnectAfterFile,
 		"late datagram":               TestUnixSocketWaitingReader,
 		"end of the connections":      TestUnixSocketCleanup,
+		"keys":                        TestKeysOfPods,
 	} {
 		t.Run(name, test)
 	}
