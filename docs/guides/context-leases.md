@@ -105,7 +105,7 @@ rhodaminectl policy lint -f policy.yaml -f dictionary.yaml
 
 If more than one policy selects a pod, the strictest granularity applies, in the order `SandboxScope`, `ContextLeaseScope`, `TaskScope`. The high-water mark applies unless each policy with `ContextLeaseScope` sets `strictHeapIsolation: false`.
 
-In `ContextLeaseScope`, inbound connections from all clients go through the proxy. The application sees the address of its own pod as the client address. For HTTP, the proxy adds the address of the client to `x-forwarded-for`.
+In `ContextLeaseScope`, inbound connections from all clients go through the proxy. The application sees the address of its own pod as the client address. In a sandbox, it sees `169.254.77.1` or `fd77:6972::1`. For HTTP, the proxy adds the address of the client to `x-forwarded-for`.
 
 An outbound TCP connection goes through the proxy if its destination has a source, a guard, or the default external label. Without the proxy, these connections fail, with [some exceptions](../concepts/policies.md#failure-mode). UDP to such a destination does not go through the proxy, except DNS. The guards then use the label of the pod, which has the labels of all leases.
 

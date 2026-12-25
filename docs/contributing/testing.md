@@ -34,7 +34,7 @@ These tests load the real eBPF programs. `hack/test-root.sh` compiles the wire p
 hack/linux.sh hack/test-root.sh
 ```
 
-Each test makes its own cgroups, network namespaces, and pin directory, and processes that act as pods. It doesn't disturb an agent on the same machine.
+Each test makes its own cgroups, network namespaces, and pin directory, and processes that act as pods. It doesn't disturb an agent on the same machine. If that agent has the option `--sandboxes`, stop it, because it also stops the runtimes of the sandboxes in the tests. For the same reason, run the tests of `pkg/datapath` and `pkg/agent` one after the other, for example with `-p 1`. `TestGuestRedirect` fails while the chart is installed, because its eBPF programs also act on the packets of this test.
 
 ### Agent and datapath
 
@@ -69,6 +69,8 @@ sudo -E unshare -n sh -c 'ip link set lo up &&
   cargo test --release -p wire --test proxy -- --ignored --nocapture benchmark'
 ```
 
+The environment variable `SANDBOX=1` runs the same tests with the applications behind the [border of a sandbox](../internals/datapath-flows.md#border-of-a-sandbox). `hack/test-root.sh` runs them one time with it and one time without it. The tests for processes are not possible in a sandbox.
+
 ## Envoy
 
 `test/envoy/run.sh` compiles the filter, starts Envoy in a container, and sends requests through the filter and through the enforcer. The Go tests have the build tag `envoy`, so `go test ./...` doesn't include them. The script gives its arguments to `go test`:
@@ -99,6 +101,8 @@ The last lines are the summary:
 The script uses KVM for the architecture of your machine, and emulates the other one. Without an architecture, Linux 5.15 runs on amd64, because Rhodamine needs Linux 5.18 on arm64. On an ARM machine, it is thus slow, and all other kernels use KVM. The images come from `quay.io/lvh-images/kernel-images` with fixed digests, and stay in `~/.cache/rhodamine-vmtest`.
 
 Run the matrix after each change in `bpf/` or in the loader. A skipped test is correct only if the kernel doesn't have the feature. Examine the number of skipped tests if it increases.
+
+The kernels of the matrix have no TUN devices, so the tests of a sandbox with a tap device run only on the kernel of the machine.
 
 A label must not depend on a tracing program that is not a process hook. If you add such a program, add the test of its function to `TestWithoutTracingPrograms`, which runs tests without these programs.
 
@@ -139,6 +143,19 @@ hack/linux.sh env NODE_IMAGE=kindest/node:v1.29.14 hack/kind.sh up
 | `ovn-kubernetes` | OVN-Kubernetes, with Open vSwitch and Geneve, and without `kube-proxy` | Yes |
 | `calico`, `flannel` | Calico or Flannel with VXLAN | No |
 
+`RUNTIME_CLASS=gvisor` adds [gVisor](https://gvisor.dev) to the nodes, and runs the pods of the tests in it. The tests then set `agent.sandboxes`. Use it for all targets, for example with `export`:
+
+```sh
+make kind-up kind-load e2e RUNTIME_CLASS=gvisor
+```
+
+For Kata Containers, use a machine with KVM and a cluster in which the runtime class exists. Stop the [time service of the guest](../limits.md#limits-with-agentsandboxes), because the tests compare the labels. The CI doesn't run these tests:
+
+```sh
+RUNTIME_CLASS=kata-qemu REGISTRY=registry.example/rhodamine VERSION=devel \
+  go test -count=1 -tags e2e -v ./test/e2e
+```
+
 For a network with the label option, `make e2e` adds `HELM_ARGS='--set agent.geneve=true'`. Add it also to `go test`. `MTU=1450 hack/kind.sh up antrea` replaces the MTU of the pods, for example to see the effect of a value that is too high.
 
 `test/gke/cluster.sh` makes a private cluster on GKE for the same tests. It costs money, so delete it when you finish. `PROJECT` is the ID of your Google Cloud project:
@@ -150,6 +167,14 @@ PROJECT=my-project test/gke/cluster.sh down
 ```
 
 `up` also makes an image registry, and shows the kubeconfig of the cluster. Push the images there, and set `KUBECONFIG`, `REGISTRY`, and `VERSION` for `go test`.
+
+To run the tests in GKE Sandbox, add nodes with gVisor. The tests use the nodes that the runtime class selects:
+
+```sh
+gcloud container node-pools create sandbox --cluster=rhodamine-e2e --zone=asia-northeast1-b \
+  --machine-type=e2-standard-4 --num-nodes=2 --image-type=cos_containerd --sandbox=type=gvisor --spot
+RUNTIME_CLASS=gvisor go test -count=1 -tags e2e -v ./test/e2e
+```
 
 ## Tests for a bypass
 
@@ -173,7 +198,15 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 | A different image in the pod of a declassifier | `TestNewContainerOfDeclassifier`, `TestImageHistory`, `TestAttestationEnds`, `declassifier_lowers_the_label` |
 | Forged and replayed envelopes | `envelope_is_valid_one_time_and_for_one_request`, `http_removes_reserved_headers_and_carries_labels` |
 | Data in the names of DNS queries | `dns_answers_give_rules_and_labels` |
-| Traffic while the agent restarts, and an upgrade after a rollback | `TestRestart`, `TestMigration`, `TestLoadAfterRollback` |
+| Traffic while the agent restarts, and an upgrade after a rollback | `TestRestart`, `TestMigration`, `TestLoadAfterRollback`, `TestRestartWithGuests`, `TestGuestAfterRollback` |
+| Frames of a sandbox with false headers or addresses, and its fragments | `TestGuestFrames`, `TestGuestSource`, `TestGuestFragments` |
+| Frames for a sandbox with a false source, or for its loopback address | `TestReflection`, `TestFalseNodeClient`, `TestLoopbackOfGuest` |
+| Events without an end from the processes of a pod, or more addresses than the border has space for | `TestShareOfRuntimes`, `TestOneRuntimeInEachCall`, `TestSizeOfBorder` |
+| Traffic of a sandbox before its border, or after the end of the border | `TestStoppedRuntime`, `TestContinuedRuntime`, `TestThreadsOfRuntime`, `TestEndOfProcessInSandbox`, `TestRuntimeAfterAgent`, `TestPodWithoutBorder`, `TestEndOfBorder` |
+| Frames for the wire proxy at the packet socket of a sandbox | `TestPacketSocketFilter`, `TestPacketSocketQueue`, `TestGuestSteering` |
+| Marks of the border on the frames of a different pod | `TestMarkOfSender` |
+| The network namespace of a different sandbox | `TestGuestIdentity`, `TestReusedNetns`, `TestEndOfSandbox` |
+| `AF_VSOCK` between a virtual machine and the node | `TestVsock` |
 
 If you find a new method, don't open a public issue. Follow [SECURITY.md](../../SECURITY.md).
 

@@ -309,7 +309,8 @@ The containers of a pod with the runtime class of gVisor or Kata Containers have
 
 * Each node that runs such pods has Linux 6.6 or later, and its kernel cannot skip the [process hooks](#process-hooks). The columns `TASKSCOPE` and `TCX` of `rhodaminectl check` are then `true`.
 * `agent.unregisteredPods` is `Block`, which is the default.
-* You permit more [privileges](operations/security.md#privileges-of-the-components) for the agent and the wire proxy.
+* If Cilium replaces `kube-proxy`, its Helm value `socketLB.hostNamespaceOnly` is `true`. A sandbox [needs this](https://docs.cilium.io/en/stable/network/kubernetes/kata/) also without Rhodamine. Without it, Cilium translates the address of a Service only for the sockets of the node.
+* You permit these [privileges](operations/security.md#privileges-for-sandboxes) for the pods `node`: `hostPID`, `CAP_SYS_PTRACE` for the agent, and `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE` for the wire proxy.
 
 Set this value:
 
@@ -319,6 +320,13 @@ agent:
 ```
 
 The column `SANDBOXES` of `rhodaminectl status` must then be `true` for each of these nodes. Start the pods with a sandbox again, because the guards apply only from the start of a pod.
+
+The end-to-end tests passed with these runtimes:
+
+* gVisor `release-20261225.0` and Kata Containers 4.5.0, with QEMU and with Cloud Hypervisor, on k3s
+* GKE Sandbox, on GKE 1.36.6 with Dataplane V2
+
+If you set the value to `false` later, the agent removes its programs from the sandboxes. Then delete the pods with a sandbox that a policy selects. The network of such a pod has no guards with Kata Containers, and does not operate with gVisor.
 
 ### Internal addresses
 

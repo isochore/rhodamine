@@ -499,7 +499,7 @@ The columns `Accepted`, `Resolved`, and `Confined` show the three conditions. Th
 | | False | `CredentialConflict` | Two guards of one pod have different credentials for one host. Each request to this host gets the status 503. |
 | | False | `UnresolvedBinding` | A `DeclassifierBinding` does not exist or has no effect. A violation has the result `Deny`. |
 | `PodsConfined` | True | `PodsConfined` | No selected pod can avoid the guards because of a privilege, a runtime class, or a [node without enforcement](#pods-without-enforcement). |
-| | False | `UnconfinedPods` | At least one selected pod can avoid the guards. The policy stays in effect for all pods. The message has the number of these pods, and the names of the five oldest with one cause for each: `has a privilege`, `has the runtime class <name>`, `is on a node without an agent`, or `started before the agent`. |
+| | False | `UnconfinedPods` | At least one selected pod can avoid the guards. The policy stays in effect for all pods. The message has the number of these pods, and the names of the five oldest with one cause for each: `has a privilege`, `has the runtime class <name>` with the reason, `is on a node without an agent`, or `started before the agent`. |
 
 A policy that does not compile fails closed. A new pod that it selects has no network, unless `agent.unregisteredPods` is `Allow`. A pod that runs already keeps the rules that it had before. The validation of the API server normally rejects such a policy before this occurs.
 
@@ -517,13 +517,13 @@ The kernel finds the pod of a packet from its socket. A process with the capabil
 * a `hostPath` volume
 * `privileged: true` in a container
 * a capability in `capabilities.add` of a container that the Pod Security level `baseline` does not permit, for example `NET_ADMIN`, `SYS_ADMIN`, `BPF`, or `ALL`
-* a `runtimeClassName` that is not in the chart value `controller.nodeKernelRuntimeClasses`
+* a `runtimeClassName` that is not in the chart value `controller.nodeKernelRuntimeClasses`, if the [guards for sandboxes](../limits.md#sandbox-runtimes) do not apply to the pod
 
 Init containers and ephemeral containers also count. `hostNetwork: true` does not count.
 
-The runtime class selects the program that starts the containers. Some of these programs, for example Kata Containers, give the pod its own network stack. Rhodamine cannot apply the guards to such a pod, and some of these runtimes do not operate in a governed pod. [Sandbox runtimes](../limits.md#sandbox-runtimes) has the results for each runtime. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
+The runtime class selects the program that starts the containers. Some of these programs, for example gVisor and Kata Containers, give the pod its own network stack. The guards apply to such a pod only with the chart value [`agent.sandboxes`](../installation.md#sandboxes). An added capability of its containers then does not count, because it has an effect only in the sandbox. Without the value, some of these runtimes do not operate in a governed pod. [Sandbox runtimes](../limits.md#sandbox-runtimes) has the results for each runtime. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
 
-Remove the privilege, or do not use a sandbox for the pod. The Pod Security level `baseline` rejects pods with one of the other properties, but it does not examine the runtime class. Use it for the namespace:
+Remove the privilege, or set `agent.sandboxes` for a sandbox. The Pod Security level `baseline` rejects pods with one of the other properties, but it does not examine the runtime class. Use it for the namespace:
 
 ```sh
 kubectl label namespace claims-prod pod-security.kubernetes.io/enforce=baseline

@@ -60,7 +60,7 @@ The value [`agent.sandboxes`](../installation.md#sandboxes) is `false` by defaul
 | Privilege | Reason | Effect |
 | :--- | :--- | :--- |
 | `hostPID: true` for the pod `node` | The runtime of a sandbox is a process of the node. The agent finds it, and sends it a signal after the guards for its pod exist. | The agent and the wire proxy see all processes of the node, with their arguments. Because both have the user ID 0, they can also stop each of these processes. |
-| `CAP_SYS_PTRACE` for the agent | Takes a copy of the packet socket or the tap device from the runtime, to attach a filter or to find the network of the pod | The agent can read and change the memory and the open files of each process of the node. It is equal to root on its node also without this capability. |
+| `CAP_SYS_PTRACE` for the agent | Takes a copy of the packet socket from the runtime to attach a filter, and opens the network namespace of a runtime that stopped | The agent can read and change the memory and the open files of each process of the node. It is equal to root on its node also without this capability. |
 | `CAP_NET_RAW` for the wire proxy | Accepts connections in the network of a pod whose addresses belong to the sandbox (`IP_TRANSPARENT`) | An attacker who controls the proxy can also read and forge the packets of the node, for example those of a pod that no policy selects. |
 | `CAP_NET_BIND_SERVICE` for the wire proxy | Answers a DNS query of a sandbox from the port of the DNS server | The proxy can open ports below 1024. |
 
@@ -250,7 +250,7 @@ The attacker cannot sign with the key of a different node, change the policies, 
 
 The nodes of your cluster can have different levels of trust. If they do, use the workload ID in a Cedar or Rego policy only together with a different condition. A node with a low level of trust can sign an envelope with each workload ID.
 
-Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. But Rhodamine cannot apply the guards to a pod in such a sandbox. The controller reports it as a pod that can avoid the guards. See [Sandbox runtimes](../limits.md#sandbox-runtimes) and [Governed pods with privileges](#governed-pods-with-privileges).
+Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. Rhodamine applies the guards to a pod in such a sandbox only with the value [`agent.sandboxes`](#privileges-for-sandboxes). Without it, the controller reports the pod as one that can avoid the guards. See [Sandbox runtimes](../limits.md#sandbox-runtimes) and [Governed pods with privileges](#governed-pods-with-privileges).
 
 ## Network policies
 
