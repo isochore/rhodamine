@@ -16,6 +16,12 @@
 #define AF_INET6 10
 #define MPTCP 262 /* the UAPI header has an enum, which some versions do not have */
 
+/* The UAPI header needs the headers of the C library. */
+#define ICMP_ECHOREPLY 0
+#define ICMP_ECHO 8
+#define ICMPV6_ECHO_REQUEST 128
+#define ICMPV6_ECHO_REPLY 129
+
 #define MAX_EXTENSION_HEADERS 6
 #define FRAGMENT_OFFSET4 0x1fff
 #define FRAGMENT_OFFSET6 0xfff8
@@ -25,6 +31,7 @@ struct packet {
 	struct remote remote;
 	struct addr local;
 	bool payload;
+	bool unlabeled; /* the ingress hook of the receiver may not see the packet */
 };
 
 static __always_inline void set_mapped(struct addr *a, __be32 v4)
@@ -70,6 +77,16 @@ static __always_inline bool has_ports(__u8 protocol)
 		return true;
 	}
 	return false;
+}
+
+/*
+ * The kernel puts the data of an ICMP error into the error queue of a socket, without a
+ * hook. It also uses most of the other messages itself.
+ */
+static __always_inline bool is_echo(__u8 protocol, __u8 type)
+{
+	return protocol == IPPROTO_ICMP ? type == ICMP_ECHO || type == ICMP_ECHOREPLY
+					: type == ICMPV6_ECHO_REQUEST || type == ICMPV6_ECHO_REPLY;
 }
 
 /* Returns the offset of the transport header, or -1. */
@@ -149,6 +166,7 @@ static __always_inline int parse(struct __sk_buff *skb, bool egress, struct pack
 	}
 
 	p->payload = true;
+	p->unlabeled = false;
 	if (protocol == IPPROTO_TCP) {
 		struct tcphdr tcp;
 
@@ -157,8 +175,15 @@ static __always_inline int parse(struct __sk_buff *skb, bool egress, struct pack
 		ports[0] = tcp.source;
 		ports[1] = tcp.dest;
 		p->payload = skb->len > (__u32)offset + tcp.doff * 4;
-	} else if (has_ports(protocol) && bpf_skb_load_bytes(skb, offset, ports, sizeof(ports))) {
-		return -1;
+	} else if (has_ports(protocol)) {
+		if (bpf_skb_load_bytes(skb, offset, ports, sizeof(ports)))
+			return -1;
+	} else if (protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6) {
+		__u8 type;
+
+		if (bpf_skb_load_bytes(skb, offset, &type, sizeof(type)))
+			return -1;
+		p->unlabeled = !is_echo(protocol, type);
 	}
 	p->remote.addr = egress ? dst : src;
 	p->remote.port = egress ? ports[1] : ports[0];

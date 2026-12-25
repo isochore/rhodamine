@@ -70,6 +70,27 @@ func udp(src, dst uint16, payload string) []byte {
 	return append(h, payload...)
 }
 
+// unreachable returns the ICMP error for a UDP datagram from src to dst.
+func unreachable(src, dst netip.AddrPort, payload string) []byte {
+	const etherHeader = 14
+	quoted := packet(src.Addr(), dst.Addr(), unix.IPPROTO_UDP, udp(src.Port(), dst.Port(), payload))[etherHeader:]
+	if src.Addr().Is6() {
+		return append([]byte{1, 4, 0, 0, 0, 0, 0, 0}, quoted...) // The kernel adds the checksum.
+	}
+	return withChecksum(append([]byte{3, 3, 0, 0, 0, 0, 0, 0}, quoted...))
+}
+
+// withChecksum completes an ICMP message for IPv4.
+func withChecksum(message []byte) []byte {
+	var sum uint32
+	for i, b := range message {
+		sum += uint32(b) << (8 * (1 - i%2))
+	}
+	sum = sum>>16 + sum&0xffff
+	binary.BigEndian.PutUint16(message[2:], ^uint16(sum+sum>>16))
+	return message
+}
+
 // programCall is a run of a packet program in the cgroup of a pod.
 func (n *node) programCall(t testing.TB, p *pod, program string) Call {
 	t.Helper()

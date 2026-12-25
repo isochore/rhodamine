@@ -343,7 +343,7 @@ The egress program does these checks for each packet. The first line that matche
 | 1 | The socket is not in a pod. | Send |
 | 2 | The pod is not registered. | See [Pods that are not registered](datapath-flows.md#pods-that-are-not-registered) |
 | 3 | The pod has no policy set. | Send |
-| 4 | The packet is on the loopback interface. | Check only the [stamp](datapath-flows.md#stamp-of-a-packet) |
+| 4 | The packet is on the loopback interface. | Check the [stamp](datapath-flows.md#stamp-of-a-packet). If the source is the address of a different host, do the steps 6 to 10 for this [source](datapath-flows.md#answers-of-the-kernel). |
 | 5 | The program cannot parse the packet. | Drop |
 | 6 | The label of the subject is $\bot$. | Send |
 | 7 | The destination is a governed pod, and the path does not carry the label. | Drop |

@@ -102,25 +102,24 @@ static __always_inline bool record_dns(struct __sk_buff *skb, const struct subje
 }
 
 /* Writes the stamp of a redirected socket. The packets need an entry in flows. */
-static __always_inline int stamp_client(struct __sk_buff *skb, const struct subject *s)
+static __always_inline int stamp_client(struct __sk_buff *skb, const struct subject *s, const struct packet *p)
 {
 	struct bpf_sock *sk = full_sock(skb);
 	struct sock_state *state;
-	struct packet p = {};
 
-	if (!sk || parse(skb, true, &p))
+	if (!sk)
 		return DROP;
-	if (!is_loopback(&p.remote.addr) || !is_wire_port(bpf_ntohs(p.remote.port)))
+	if (!is_loopback(&p->remote.addr) || !is_wire_port(bpf_ntohs(p->remote.port)))
 		return PASS;
 	state = bpf_sk_storage_get(&socks, sk, 0, 0);
 	if (sk->type == SOCK_STREAM && sk->protocol == IPPROTO_TCP) {
 		/* sock_ops made the entry before the SYN. A local client can have the port too. */
 		if (!state || !state->key.protocol)
 			return sk->state == BPF_TCP_SYN_SENT ? DROP : PASS;
-	} else if (sk->type == SOCK_DGRAM && sk->protocol == IPPROTO_UDP && p.remote.port == bpf_htons(WIRE_DNS_PORT)) {
+	} else if (sk->type == SOCK_DGRAM && sk->protocol == IPPROTO_UDP && p->remote.port == bpf_htons(WIRE_DNS_PORT)) {
 		struct flow_key key = {
 			.netns = skb_netns(skb),
-			.saddr = p.local,
+			.saddr = p->local,
 			.sport = sk->src_port,
 			.dport = WIRE_DNS_PORT,
 			.protocol = IPPROTO_UDP,
@@ -136,6 +135,13 @@ static __always_inline int stamp_client(struct __sk_buff *skb, const struct subj
 	return PASS;
 }
 
+static __always_inline bool is_own(const struct subject *s, const struct addr *a)
+{
+	struct peer *self = bpf_map_lookup_elem(&peers, a);
+
+	return self && self->slot == s->pod.slot;
+}
+
 /*
  * A direct packet to a governed pod arrives without its label, unless both nodes
  * use Geneve and the source address leads to the label. With TCP, only the proxy
@@ -144,13 +150,9 @@ static __always_inline int stamp_client(struct __sk_buff *skb, const struct subj
 static __always_inline bool carries_label(const struct subject *s, const struct packet *p, const struct peer *to,
 					  const struct label *l)
 {
-	struct peer *self;
 	struct pod_label *slot;
 
-	if (p->remote.protocol == IPPROTO_TCP || !gets_label(to))
-		return false;
-	self = bpf_map_lookup_elem(&peers, &p->local);
-	if (!self || self->slot != s->pod.slot)
+	if (p->remote.protocol == IPPROTO_TCP || p->unlabeled || !gets_label(to) || !is_own(s, &p->local))
 		return false;
 	slot = slot_label(s->pod.slot);
 	return slot && is_below(l, &slot->all);
@@ -161,16 +163,69 @@ static __always_inline struct sock_state *find_state(struct bpf_sock *sk)
 	return sk ? bpf_sk_storage_get(&socks, sk, 0, 0) : NULL;
 }
 
+/* Applies the guards for the remote end of a packet. */
+static __always_inline int check_packet(struct __sk_buff *skb, const struct subject *s, const struct packet *p)
+{
+	struct pod_label *slot = slot_label(s->pod.slot);
+	struct label l = bottom;
+	struct verdict v = {};
+	struct bpf_sock *sk;
+	struct peer *peer;
+
+	if (!slot)
+		return DROP;
+	merge(&l, &slot->all);
+	if (s->pod.flags & POD_TASK_SCOPE) {
+		__u64 cookie = bpf_get_socket_cookie(skb);
+		struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
+
+		if (t)
+			merge(&l, &t->sent);
+	}
+
+	peer = bpf_map_lookup_elem(&peers, &p->remote.addr);
+	if (!is_bottom(&l)) {
+		struct rule_key key = make_key(s->pod.policy, &p->remote);
+		struct sock_state *state;
+
+		sk = full_sock(skb);
+		state = find_state(sk);
+		if (peer && !carries_label(s, p, peer, &l))
+			v.denied = true;
+		else
+			check_rules(&key, state, &l, select_route(&p->remote, peer, false), &v);
+		if ((v.denied || v.audited) && replies_to_node(skb, sk, s, p))
+			return PASS;
+	}
+	/* The receiver sees a different source address if this is a reply from a Service. */
+	if (peer && peer->slot && p->remote.protocol != IPPROTO_TCP && !v.denied)
+		v.denied = join_peer(peer, &l) < 0;
+	report_verdict(s, &l, &p->remote, &v, 0);
+	return v.denied ? DROP : PASS;
+}
+
+/*
+ * A packet that the pod sends to itself can have the address of a different host as its
+ * source. The kernel then sends its answer to that host. The answer can contain the data,
+ * and it does not come from a socket of the pod. Replaces p with this answer.
+ */
+static __always_inline bool find_answer(const struct subject *s, struct packet *p)
+{
+	struct addr own = p->remote.addr;
+
+	if (is_loopback(&p->local) || is_equal(&p->local, &own) || is_own(s, &p->local))
+		return false;
+	p->remote = (struct remote){.addr = p->local, .protocol = IPPROTO_ICMP};
+	p->local = own;
+	p->unlabeled = true;
+	return true;
+}
+
 SEC("cgroup_skb/egress")
 int egress(struct __sk_buff *skb)
 {
-	struct verdict v = {};
 	struct packet p = {};
 	struct subject s;
-	struct pod_label *slot;
-	struct label l = bottom;
-	struct bpf_sock *sk;
-	struct peer *peer;
 
 	if (skb->ifindex == LOOPBACK_IFINDEX && !stamp_proxy(skb))
 		return DROP;
@@ -180,42 +235,15 @@ int egress(struct __sk_buff *skb)
 		return unregistered(skb, &s, &p, true);
 	if (!s.pod.policy)
 		return PASS;
-	if (skb->ifindex == LOOPBACK_IFINDEX)
-		return stamp_client(skb, &s);
 	if (parse(skb, true, &p))
 		return DROP;
-
-	slot = slot_label(s.pod.slot);
-	if (!slot)
-		return DROP;
-	merge(&l, &slot->all);
-	if (s.pod.flags & POD_TASK_SCOPE) {
-		__u64 cookie = bpf_get_socket_cookie(skb);
-		struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
-
-		if (t)
-			merge(&l, &t->sent);
-	}
-
-	peer = bpf_map_lookup_elem(&peers, &p.remote.addr);
-	if (!is_bottom(&l)) {
-		struct rule_key key = make_key(s.pod.policy, &p.remote);
-		struct sock_state *state;
-
-		sk = full_sock(skb);
-		state = find_state(sk);
-		if (peer && !carries_label(&s, &p, peer, &l))
-			v.denied = true;
-		else
-			check_rules(&key, state, &l, select_route(&p.remote, peer, false), &v);
-		if ((v.denied || v.audited) && replies_to_node(skb, sk, &s, &p))
+	if (skb->ifindex == LOOPBACK_IFINDEX) {
+		if (stamp_client(skb, &s, &p) == DROP)
+			return DROP;
+		if (!find_answer(&s, &p))
 			return PASS;
 	}
-	/* The receiver sees a different source address if this is a reply from a Service. */
-	if (peer && peer->slot && p.remote.protocol != IPPROTO_TCP && !v.denied)
-		v.denied = join_peer(peer, &l) < 0;
-	report_verdict(&s, &l, &p.remote, &v, 0);
-	return v.denied ? DROP : PASS;
+	return check_packet(skb, &s, &p);
 }
 
 /* An accepted connection has no state from the connect hook. */

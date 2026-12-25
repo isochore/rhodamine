@@ -45,12 +45,21 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | UDP | The rules for the port apply. |
 | SCTP | The rules for all ports apply. A rule for a Service also applies to its SCTP ports. A `ports` field selects only TCP and UDP ports. |
 | UDP-Lite, DCCP | Only the rules for all ports apply. |
-| ICMP and other protocols | Only the rules for all ports apply. |
+| ICMP and other protocols | Only the rules for all ports apply. The only ICMP messages that can carry a label to a governed pod are echo requests and replies. See [Answers of the kernel](#answers-of-the-kernel). |
 | Raw IP socket | The same as each other packet. |
 | Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. |
 | Packet that leaves with IPv4 options, except IGMP, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. |
 | IPv6 packet with six or more extension headers, or a packet that is not IP | Dropped |
-| Loopback | It stays in the subject, and no guard applies. |
+| Loopback | It stays in the subject, and no guard applies. For a packet with the source address of a different host, see [Answers of the kernel](#answers-of-the-kernel). |
+
+### Answers of the kernel
+
+The kernel answers some packets itself, for example an ICMP echo request, or a datagram to a closed UDP port. An answer can contain the data of the packet. It is not from a socket of a pod, so the egress program does not see it as traffic of a pod. This has two results:
+
+* A pod can send a packet to its own address and give the address of a different host as the source. The kernel of the pod then sends the data to that host. The egress program thus applies the guards for the source address to such a packet. A raw socket or an IPv6 socket with `IPV6_FREEBIND` can send it.
+* The kernel puts the data of an ICMP error into the error queue of the socket that the error is for (`IP_RECVERR`). It does not run the ingress program of the receiver, so the label would be lost. A pod with a label thus cannot send an ICMP error to a governed pod. It also cannot send other ICMP messages that the kernel of the receiver uses itself.
+
+An error that the kernel of a pod sends to a different pod contains only data from the receiver. These errors pass, so the path MTU and closed UDP ports operate in the usual way.
 
 ## Connection to the wire proxy
 

@@ -130,6 +130,15 @@ func execute(c Call, r *Result) (err error) {
 		return err
 	case "recvmsg", "read", "splice":
 		return receive(c, r)
+	case "recverr": // the data in the error queue
+		timeout := cmp.Or(c.Timeout, ioTimeout)
+		if _, err := unix.Poll([]unix.PollFd{{Fd: int32(c.FD)}}, int(timeout.Milliseconds())); err != nil {
+			return err
+		}
+		r.Data = make([]byte, 8192)
+		r.N, _, _, _, err = unix.Recvmsg(c.FD, r.Data, make([]byte, 512), unix.MSG_ERRQUEUE)
+		r.Data = r.Data[:max(r.N, 0)]
+		return err
 	case "close":
 		return unix.Close(c.FD)
 	case "abort":
@@ -517,6 +526,22 @@ func (s *sock) mustNotReceive(t testing.TB, when string) {
 	r := s.p.do(Call{Op: "recvmsg", FD: s.fd, Timeout: silence})
 	if err := r.err(); !errors.Is(err, unix.EAGAIN) {
 		t.Errorf("%s: %s received %q, %v, want EAGAIN", when, s.p.name, r.Data, err)
+	}
+}
+
+func (s *sock) mustHaveError(t testing.TB, want string) {
+	t.Helper()
+	r := s.p.do(Call{Op: "recverr", FD: s.fd})
+	if err := r.err(); err != nil || string(r.Data) != want {
+		t.Errorf("%s: the error queue has %q, %v, want %q", s.p.name, r.Data, err, want)
+	}
+}
+
+func (s *sock) mustHaveNoError(t testing.TB, when string) {
+	t.Helper()
+	r := s.p.do(Call{Op: "recverr", FD: s.fd, Timeout: silence})
+	if err := r.err(); !errors.Is(err, unix.EAGAIN) {
+		t.Errorf("%s: the error queue of %s has %q, %v, want EAGAIN", when, s.p.name, r.Data, err)
 	}
 }
 

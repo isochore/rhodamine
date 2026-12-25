@@ -126,6 +126,111 @@ func TestGuardOnRawSocket(t *testing.T) {
 	}
 }
 
+// The kernel puts the data of an ICMP error into the error queue of a socket, and no hook of
+// the receiver sees it. The label of the sender would be lost.
+func TestICMPError(t *testing.T) {
+	n := newNode(t)
+	if err := n.setGeneve(coreVarGeneveSends, true); err != nil {
+		t.Fatal(err)
+	}
+	n.policy(t, policyID, guard("192.0.2.0/24", denySecret()))
+	from, to := n.governed(t, "sender", 0), n.governed(t, "receiver", 0)
+	for _, tt := range []struct {
+		from, to                 netip.Addr
+		protocol, level, recvErr int
+		echo                     []byte
+	}{
+		{from.v4, to.v4, unix.IPPROTO_ICMP, unix.IPPROTO_IP, unix.IP_RECVERR, withChecksum([]byte{8, 0, 0, 0, 0, 0, 0, 0})},
+		{from.v6, to.v6, unix.IPPROTO_ICMPV6, unix.IPPROTO_IPV6, unix.IPV6_RECVERR, []byte{128, 0, 0, 0, 0, 0, 0, 0}},
+	} {
+		n.Reset(from.slot)
+		n.Reset(to.slot)
+		family, closed := familyOf(tt.to), netip.AddrPortFrom(tt.from, 9)
+		client := to.listen(t, unix.SOCK_DGRAM, tt.to, 0)
+		client.set(t, tt.level, tt.recvErr, 1)
+		raw := from.socket(t, family, unix.SOCK_RAW, tt.protocol)
+		message := string(unreachable(client.addr(t), closed, "data"))
+		if err := raw.sendTo(message, netip.AddrPortFrom(tt.to, 0)); err != nil {
+			t.Errorf("sending an ICMP error to %s without a label = %v", tt.to, err)
+		}
+		client.mustHaveError(t, "data")
+
+		n.Join(from.slot, secret)
+		if err := raw.sendTo(message, netip.AddrPortFrom(tt.to, 0)); !errors.Is(err, unix.EPERM) {
+			t.Errorf("sending an ICMP error to %s with a secret = %v, want EPERM", tt.to, err)
+		}
+		client.mustHaveNoError(t, "after an ICMP error with a secret")
+		if got := n.Label(to.slot); got != lattice.Bottom {
+			t.Errorf("the label of the receiver = %+v, want the bottom label", got)
+		}
+
+		// The errors of the kernel contain only the data of their receiver.
+		if err := client.sendTo("own", closed); err != nil {
+			t.Fatal(err)
+		}
+		client.mustHaveError(t, "own")
+		if err := raw.sendTo(string(tt.echo), netip.AddrPortFrom(tt.to, 0)); err != nil {
+			t.Errorf("sending an echo request to %s with a secret = %v", tt.to, err)
+		}
+	}
+}
+
+// A pod sends a packet to itself, and gives the address of a different host as the source.
+// The kernel answers to that host with the data of the packet, and not from a socket of the pod.
+func TestAnswerToForgedSource(t *testing.T) {
+	n := newNode(t)
+	if err := n.setGeneve(coreVarGeneveSends, true); err != nil {
+		t.Fatal(err)
+	}
+	outside := n.external(t, "outside")
+	n.policy(t, policyID, guard(netip.PrefixFrom(outside.v4, 32).String(), denySecret()), guard(netip.PrefixFrom(outside.v6, 128).String(), denySecret()))
+	p, other := n.governed(t, "pod", 0), n.governed(t, "other pod", 0)
+
+	for _, victim := range []*process{outside, other.process} {
+		for _, own := range []netip.Addr{p.v4, p.v6} {
+			n.Reset(p.slot)
+			address, level, recvErr := victim.v4, unix.IPPROTO_IP, unix.IP_RECVERR
+			if own.Is6() {
+				address, level, recvErr = victim.v6, unix.IPPROTO_IPV6, unix.IPV6_RECVERR
+			}
+			receiver := victim.listen(t, unix.SOCK_DGRAM, address, 0)
+			receiver.set(t, level, recvErr, 1)
+			source, closed := receiver.addr(t), netip.AddrPortFrom(own, 9)
+			var send func(data string) error
+			if own.Is6() {
+				// This needs no capability.
+				s := p.socket(t, unix.AF_INET6, unix.SOCK_DGRAM, 0)
+				s.set(t, unix.IPPROTO_IPV6, unix.IPV6_FREEBIND, 1)
+				s.bind(t, source)
+				send = func(data string) error { return s.sendTo(data, closed) }
+			} else {
+				s := p.socket(t, unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_RAW)
+				send = func(data string) error {
+					const etherHeader = 14
+					datagram := packet(address, own, unix.IPPROTO_UDP, udp(source.Port(), closed.Port(), data))
+					return s.sendTo(string(datagram[etherHeader:]), netip.AddrPortFrom(own, 0))
+				}
+			}
+			if err := send("public"); err != nil {
+				t.Errorf("sending from %s without a label = %v", source, err)
+			}
+			receiver.mustHaveError(t, "public")
+			n.Join(p.slot, secret)
+			if err := send("secret"); !errors.Is(err, unix.EPERM) {
+				t.Errorf("sending from %s with a secret = %v, want EPERM", source, err)
+			}
+			receiver.mustHaveNoError(t, "after the label increased")
+			if err := p.socket(t, familyOf(own), unix.SOCK_DGRAM, 0).sendTo("secret", closed); err != nil {
+				t.Errorf("sending from the pod to itself = %v", err)
+			}
+		}
+	}
+	e := n.event(t, func(e Event) bool { return e.Kind == EventViolation && e.Remote.Addr() == outside.v4 })
+	if !e.Blocked || e.CgroupID != p.id || e.Protocol != unix.IPPROTO_ICMP || e.Label != secret {
+		t.Errorf("the event of the answer = %+v", e)
+	}
+}
+
 func TestInvisibleFamilies(t *testing.T) {
 	n := newNode(t)
 	if n.caps.Hooks == HooksNone {

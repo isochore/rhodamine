@@ -83,6 +83,7 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | :--- | :--- | :--- |
 | Use a connection that was open before the label increased | The check is for each packet, and for each part of a body in the proxy | None |
 | Use a raw socket, an `AF_PACKET` or `AF_VSOCK` socket, or an IPv4 address in an IPv6 socket | The packet hook sees raw sockets. A process hook denies the socket families that it does not see. Both address forms have one key. | On a node without process hooks, `CAP_NET_RAW` gives an `AF_PACKET` socket without a guard. |
+| Let the kernel send the data, as an ICMP error or as the answer to a false source address | The guards for the source address apply to each packet of a pod to itself. A pod with a label cannot send an ICMP error to a governed pod. | A permitted host that [answers to a false address](../limits.md#data-that-laminar-does-not-see). Use a CNI that drops such packets. |
 | Create a child cgroup to lose the label | The kernel finds the pod from the ancestor cgroup | None |
 | Send data before the pod has a label | The packets of an unregistered pod are dropped | A pod that ran before the agent. The condition `PodsConfined` reports it. |
 | Put data into the name of a DNS query | The proxy gets all traffic to port 53, and an external name is a flow to the internet | A pod whose label the guard accepts can still send queries. |

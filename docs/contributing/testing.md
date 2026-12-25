@@ -152,6 +152,7 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 | Method | Test |
 | :--- | :--- |
 | Raw sockets and unusual socket types | `TestGuardOnRawSocket`, `TestInvisibleFamilies` |
+| Data in ICMP errors and in answers of the kernel | `TestICMPError`, `TestAnswerToForgedSource` |
 | IPv4 addresses in IPv6 sockets | `TestGuardOnConnect`, `TestRedirect` |
 | A connection that is open before the label increases | `TestGuardOnOpenSocket`, `stricter_policy_applies_to_open_connections` |
 | A second connection or a listener on an accepted socket | `TestReusedSocket` |
