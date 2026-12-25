@@ -61,8 +61,8 @@ pub struct Pod {
     stop: CancellationToken,
     /// Stops the open connections.
     disconnect: Mutex<CancellationToken>,
-    /// The memory that is left, in [`KIB`].
-    memory: Arc<Semaphore>,
+    /// The memory that is left, in KiB.
+    pub memory: Arc<Semaphore>,
     /// The events and receipts that the pod can add to the queue for the agent.
     pub reports: Arc<Semaphore>,
     /// The accept loops own the listeners, so that a drain closes them.

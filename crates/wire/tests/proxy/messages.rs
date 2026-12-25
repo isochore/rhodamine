@@ -668,11 +668,12 @@ async fn number_of_calls_and_events_has_a_limit() {
     }
 }
 
-/// Waits until the pod can, or cannot, reserve this number of MiB.
+/// Waits until this number of MiB is, or is not, free for the pod. A reservation of the test could refuse the memory
+/// that the proxy asks for at the same time.
 async fn until_free(host: &TestNode, pod: &str, mib: usize, free: bool) {
     let pod = host.node.store.read().unwrap().pods[pod].clone();
     let wait = async {
-        while pod.reserve(&host.node, mib << 20).is_ok() != free {
+        while (pod.memory.available_permits() >= mib << 10) != free {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
