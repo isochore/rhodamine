@@ -51,7 +51,6 @@ jobs:
       id-token: write # the signatures
     env:
       REGISTRY: ghcr.io/isoyuki/laminar
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +70,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: filter
+          path: ${{ runner.temp }}/filter
+      - name: Copy the filter
+        # The build scripts of the filter can put other files or a link into the artifact.
+        run: |
+          filter=$RUNNER_TEMP/filter/envoy_filter.wasm
+          [[ -f $filter && ! -L $filter ]]
+          cp "$filter" .
       - name: Build laminarctl
         # Without buildvcs=false, the files of this job in the checkout mark the version as modified.
         run: |
@@ -81,6 +87,8 @@ jobs:
           sha256sum laminarctl-* envoy_filter.wasm > checksums.txt
           go clean -cache # 4.5 GB, and the images need the space
       - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Push the images
         run: |
           docker buildx bake --push --sbom=true --provenance=mode=max \
@@ -101,6 +109,8 @@ jobs:
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
           done
       - name: Make a draft of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           case $VERSION in *-*) set -- --prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" "$@" --verify-tag --draft --generate-notes \
