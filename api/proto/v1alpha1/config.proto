@@ -84,8 +84,9 @@ message Capabilities {
 
 // ConfigDelta changes a set of named resources. A stream starts with a
 // snapshot: messages up to the first one with synced = true. The receiver then
-// deletes each resource that the snapshot did not contain. Messages after the
-// snapshot always have synced = true.
+// deletes each resource that the snapshot did not contain. The last message of
+// each later update also has synced = true. Until it arrives, the resources can
+// be from different epochs of the dictionary.
 message ConfigDelta {
   repeated Resource upserts = 1;
   repeated string removed = 2;

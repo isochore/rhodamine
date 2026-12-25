@@ -115,7 +115,7 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 		return deny(http.StatusForbidden, "%v", err), policyInput{}
 	}
 	d := decision{status: http.StatusOK, subject: from}
-	var guards []*namedGuard
+	var guards []*sinkGuard
 	if names, ok := extensions[sinkExtension]; ok {
 		for name := range strings.SplitSeq(names, ",") {
 			name = strings.TrimSpace(name)
@@ -128,7 +128,7 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 		}
 	}
 	// Each server can use the envelope of a request that it receives, but not here.
-	isTarget := func(g *namedGuard) bool { return g.contains(from.envelope.Destination) }
+	isTarget := func(g *sinkGuard) bool { return g.contains(from.envelope.Destination) }
 	if from.envelope != nil && !slices.ContainsFunc(guards, isTarget) {
 		s.Metrics.rejections.WithLabelValues("destination").Inc()
 		d.status, d.reason = http.StatusForbidden, "envelope rejected: destination. The envelope is for a different server, or the route names no guard with the Service of this gateway in its target"
@@ -137,11 +137,9 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 	methods := requestMethods(r.Method, headers)
 	tools, known := requestTools(r, headers, methods)
 	apply := func(needsBody bool) {
-		for _, guard := range guards {
-			for _, g := range guard.variants {
-				if len(g.McpTools) > 0 == needsBody && guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
-					s.violation(&d, g.SinkGuard)
-				}
+		for _, g := range guards {
+			if len(g.McpTools) > 0 == needsBody && guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
+				s.violation(&d, g.SinkGuard)
 			}
 		}
 	}

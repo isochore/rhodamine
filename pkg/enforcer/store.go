@@ -39,32 +39,25 @@ import (
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
 
+// sinkGuard is a guard and the policy set with its addresses.
 type sinkGuard struct {
 	*pb.SinkGuard
 	bounds lattice.Guard
-}
-
-// namedGuard has all variants of a guard, and the policy sets with its addresses.
-type namedGuard struct {
-	name     string
-	variants []sinkGuard
-	sets     []*pb.PolicySet
+	set    *pb.PolicySet
 }
 
 // contains reports whether the guard applies to a TCP connection to a destination in
 // an envelope. The rule for the port and the rule for all ports apply together, the
 // same as in the kernel.
-func (g *namedGuard) contains(destination []byte) bool {
+func (g *sinkGuard) contains(destination []byte) bool {
 	if len(destination) != 18 {
 		return false
 	}
 	addr := netip.AddrFrom16([16]byte(destination[:16]))
 	port := uint32(binary.BigEndian.Uint16(destination[16:]))
-	isGuard := func(o *pb.SinkGuard) bool { return o.Name == g.name }
-	return slices.ContainsFunc(g.sets, func(set *pb.PolicySet) bool {
-		return slices.ContainsFunc(guardsOf(set, addr, port, syscall.IPPROTO_TCP), isGuard) ||
-			slices.ContainsFunc(guardsOf(set, addr, 0, 0), isGuard)
-	})
+	isGuard := func(o *pb.SinkGuard) bool { return o.Name == g.Name }
+	return slices.ContainsFunc(guardsOf(g.set, addr, port, syscall.IPPROTO_TCP), isGuard) ||
+		slices.ContainsFunc(guardsOf(g.set, addr, 0, 0), isGuard)
 }
 
 // guardsOf returns the guards of the longest prefix that contains addr. A policy set
@@ -92,7 +85,7 @@ type Store struct {
 	mu           sync.RWMutex
 	synced       bool
 	resources    map[string]*pb.Resource
-	guards       map[string]*namedGuard
+	guards       map[string]*sinkGuard
 	bindings     map[string]*pb.DeclassifierBinding
 	compartments [64]string
 	bundle       []byte
@@ -133,7 +126,7 @@ func (s *Store) replace(resources map[string]*pb.Resource) error {
 		}
 	}
 	s.resources = resources
-	s.guards = map[string]*namedGuard{}
+	s.guards = map[string]*sinkGuard{}
 	s.bindings = map[string]*pb.DeclassifierBinding{}
 	bundle := &pb.ConfigDelta{Synced: true}
 	dictionary := &pb.Dictionary{}
@@ -175,26 +168,12 @@ func isGatewayResource(r *pb.Resource) bool {
 	return false
 }
 
-// addGuard keeps each variant of a guard. If a large change needs more than one
-// message, the new set of a policy arrives before the removal of the old one, and a
-// subject must satisfy both.
 func (s *Store) addGuard(set *pb.PolicySet, g *pb.SinkGuard) error {
 	bounds, err := lattice.GuardFromProto(g.Bounds)
 	if err != nil {
 		return fmt.Errorf("sink guard %q: %w", g.Name, err)
 	}
-	named := s.guards[g.Name]
-	if named == nil {
-		named = &namedGuard{name: g.Name}
-		s.guards[g.Name] = named
-	}
-	same := func(o sinkGuard) bool { return proto.Equal(o.SinkGuard, g) }
-	if !slices.ContainsFunc(named.variants, same) {
-		named.variants = append(named.variants, sinkGuard{g, bounds})
-	}
-	if !slices.Contains(named.sets, set) {
-		named.sets = append(named.sets, set)
-	}
+	s.guards[g.Name] = &sinkGuard{g, bounds, set}
 	return nil
 }
 

@@ -94,10 +94,8 @@ func resources() []*pb.Resource {
 			guard("no-binding", redirect("prod/deleted")),
 			guard("bad", func(g *pb.SinkGuard) { g.Bounds.MaxSecrecy = 256 }),
 		}}}}}},
-		// The controller did not remove the old set of the policy yet.
 		{Name: "policyset/2", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
-			guard("two-versions", func(g *pb.SinkGuard) { g.Bounds = lattice.Unguarded.Proto() }),
-			guard("two-versions", nil),
+			guard("deleted", nil),
 		}}}}}},
 		{Name: "ca", Kind: &pb.Resource_InterceptionCa{InterceptionCa: &pb.InterceptionCA{KeyPem: []byte("secret")}}},
 	}
@@ -260,7 +258,6 @@ func TestCheck(t *testing.T) {
 		{"unknown_guard", clean, "GET", nil, sink("all", "none"), 403},
 		{"empty_guard", clean, "GET", nil, map[string]string{sinkExtension: ""}, 403},
 		{"guard_that_is_not_valid", clean, "GET", nil, sink("bad"), 403},
-		{"two_versions_of_a_guard", tainted, "GET", nil, sink("two-versions"), 403},
 		{"unknown_mode", clean, "GET", nil, map[string]string{modeExtension: "Ingress"}, 403},
 		{"declassifier", tainted, "POST", nil, sink("sync"), 428},
 		{"declassifier_and_deny", tainted, "POST", nil, sink("sync", "all", "async"), 403},
@@ -715,7 +712,7 @@ func TestControllerClient(t *testing.T) {
 	expect("no configuration", 0, map[string]int{"all": 503})
 
 	client.Configure(byName(resources()))
-	expect("snapshot", 1, map[string]int{"all": 200, "two-versions": 200, "new": 403})
+	expect("snapshot", 1, map[string]int{"all": 200, "deleted": 200, "new": 403})
 
 	changed := byName(resources())
 	delete(changed, "policyset/2")
@@ -723,7 +720,7 @@ func TestControllerClient(t *testing.T) {
 		SinkGuards: []*pb.SinkGuard{{Name: "prod/ledger/new"}},
 	}}}}}
 	client.Configure(changed)
-	expect("change", 1, map[string]int{"all": 200, "two-versions": 403, "new": 200})
+	expect("change", 1, map[string]int{"all": 200, "deleted": 403, "new": 200})
 
 	client.Disconnected()
 	expect("no connection", 0, map[string]int{"all": 200, "new": 200})

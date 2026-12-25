@@ -121,7 +121,7 @@ sequenceDiagram
     Note over A: Removes each resource that is not in the snapshot
     A->>C: Public keys with a proof
     loop After each build
-        C->>A: Added, changed, and removed resources
+        C->>A: Added, changed, and removed resources, synced = true on the last part
     end
     A->>C: New keys, new capabilities
 ```
@@ -129,6 +129,8 @@ sequenceDiagram
 The controller compares the state that the client has with the present state, and sends the difference. It has no queue for a client. If a client is slow, the next message has the difference to the newest state. The client does not see the states in between.
 
 A large difference is divided into messages of about 1 MiB. The kinds of the resources have a fixed order: settings, dictionary, keys, bindings, policy sets, Services, peers, namespaces, and then pods. A pod thus arrives after the policy set that it names.
+
+Only the last message of the snapshot and of each update has `synced = true`. The agent and the enforcer apply an update when this message arrives. Before that, the new dictionary can be present with policy sets of the previous epoch, and their bits then have different meanings.
 
 The stream has no message that confirms a configuration. A lost message is not possible in one stream, and a new stream starts with a snapshot. The controller thus does not know if a node applied a change. Two other mechanisms have this function where it is necessary:
 

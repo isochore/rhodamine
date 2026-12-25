@@ -69,7 +69,7 @@ func (s *wireSession) deltas(view map[string]*pb.Resource, retired []string) []*
 		slices.SortFunc(upserts, func(a, b *pb.Resource) int { // Pods refer to policy sets.
 			return cmp.Or(cmp.Compare(btoi(a.GetPod() != nil), btoi(b.GetPod() != nil)), cmp.Compare(a.Name, b.Name))
 		})
-		out = configstream.Divide(upserts, nil, !s.synced)
+		out = configstream.Divide(upserts, nil)
 	}
 	if !s.synced {
 		s.synced = true
@@ -86,7 +86,7 @@ func (s *wireSession) deltas(view map[string]*pb.Resource, retired []string) []*
 		}
 	}
 	if len(removed) > 0 {
-		out = append(out, configstream.Divide(nil, removed, false)...)
+		out = append(out, configstream.Divide(nil, removed)...)
 	}
 	return out
 }

@@ -151,7 +151,7 @@ func deltas(prev, cur view) []*pb.ConfigDelta {
 	if prev != nil && len(upserts)+len(removed) == 0 {
 		return nil
 	}
-	return configstream.Divide(upserts, removed, prev == nil)
+	return configstream.Divide(upserts, removed)
 }
 
 // store has the newest state. A reader that is slow misses states between two

@@ -169,7 +169,9 @@ func TestRunConnectsAgain(t *testing.T) {
 		deltas: []*pb.ConfigDelta{
 			{Upserts: upsert("a", "b")},
 			{Upserts: upsert("c"), Removed: []string{"a"}, Synced: true},
-			{Upserts: upsert("d"), Removed: []string{"b"}, Synced: true},
+			{Upserts: upsert("d")},
+			{Removed: []string{"b"}, Synced: true},
+			{Upserts: upsert("incomplete")},
 		},
 		end: status.Error(codes.Unavailable, "restart"),
 	}
@@ -227,21 +229,11 @@ func TestDivide(t *testing.T) {
 	}
 	upserts := []*pb.Resource{large("a"), large("b"), {Name: "c"}}
 	removed := []string{"d", large("e").Name}
-	for _, tt := range []struct {
-		name     string
-		snapshot bool
-		want     []*pb.ConfigDelta
-	}{
-		{"snapshot", true, []*pb.ConfigDelta{{Upserts: upserts[:1]}, {Upserts: upserts[1:], Removed: removed[:1]}, {Removed: removed[1:], Synced: true}}},
-		{"update", false, []*pb.ConfigDelta{{Upserts: upserts[:1], Synced: true}, {Upserts: upserts[1:], Removed: removed[:1], Synced: true}, {Removed: removed[1:], Synced: true}}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if diff := cmp.Diff(tt.want, Divide(upserts, removed, tt.snapshot), protocmp.Transform()); diff != "" {
-				t.Errorf("messages (-want +got):\n%s", diff[:min(len(diff), 1000)])
-			}
-		})
+	want := []*pb.ConfigDelta{{Upserts: upserts[:1]}, {Upserts: upserts[1:], Removed: removed[:1]}, {Removed: removed[1:], Synced: true}}
+	if diff := cmp.Diff(want, Divide(upserts, removed), protocmp.Transform()); diff != "" {
+		t.Errorf("messages (-want +got):\n%s", diff[:min(len(diff), 1000)])
 	}
-	if got := Divide(nil, nil, true); len(got) != 1 || !got[0].Synced {
+	if got := Divide(nil, nil); len(got) != 1 || !got[0].Synced {
 		t.Errorf("messages of an empty snapshot = %v, want one with synced = true", got)
 	}
 }

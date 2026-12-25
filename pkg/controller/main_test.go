@@ -366,10 +366,7 @@ func newReceiver(t *testing.T, stream grpc.BidiStreamingClient[pb.NodeReport, pb
 				r.mu.Unlock()
 				return
 			}
-			if r.synced && !d.Synced {
-				r.err = errors.New("a message after the snapshot has synced = false")
-			}
-			r.synced = r.synced || d.Synced
+			r.synced = d.Synced
 			for _, u := range d.Upserts {
 				r.resources[u.Name] = u
 			}
@@ -386,7 +383,7 @@ func newReceiver(t *testing.T, stream grpc.BidiStreamingClient[pb.NodeReport, pb
 	return r
 }
 
-// check calls f with the resources after the snapshot, until it returns nil.
+// check calls f with the resources after each complete update, until it returns nil.
 func (r *receiver) check(t *testing.T, f func(map[string]*pb.Resource) error) {
 	t.Helper()
 	eventually(t, func() error {
@@ -396,7 +393,7 @@ func (r *receiver) check(t *testing.T, f func(map[string]*pb.Resource) error) {
 			return r.err
 		}
 		if !r.synced {
-			return errors.New("the snapshot is not complete")
+			return errors.New("the update is not complete")
 		}
 		return f(r.resources)
 	})

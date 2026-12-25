@@ -153,30 +153,28 @@ pub struct Outcome {
     pub audit: Vec<String>,
 }
 
-/// All variants of a guard, and the policy sets with its addresses.
-#[derive(Default)]
+/// A guard and the policy set with its addresses.
 pub(crate) struct NamedGuard {
-    variants: Vec<(SinkGuard, Guard)>,
-    sets: Vec<Rc<PolicySet>>,
+    guard: SinkGuard,
+    bounds: Guard,
+    set: Rc<PolicySet>,
 }
 
 impl NamedGuard {
     /// Reports whether the guard applies to a TCP connection to a destination in an
     /// envelope. The rule for the port and the rule for all ports apply together, the
     /// same as in the kernel.
-    fn contains(&self, name: &str, destination: &[u8]) -> bool {
+    fn contains(&self, destination: &[u8]) -> bool {
         const TCP: u32 = 6;
         let Ok([address @ .., high, low]) = <&[u8; 18]>::try_from(destination) else {
             return false;
         };
         let address = u128::from_be_bytes(*address);
         let port = u16::from_be_bytes([*high, *low]).into();
-        self.sets.iter().any(|set| {
-            [(port, TCP), (0, 0)]
-                .into_iter()
-                .flat_map(|(port, protocol)| guards_of(set, address, port, protocol))
-                .any(|guard| guard.name == name)
-        })
+        [(port, TCP), (0, 0)]
+            .into_iter()
+            .flat_map(|(port, protocol)| guards_of(&self.set, address, port, protocol))
+            .any(|guard| guard.name == self.guard.name)
     }
 }
 
@@ -239,19 +237,16 @@ impl Gateway {
         Ok((gateway, problems))
     }
 
-    /// Keeps each variant of a guard. While a policy changes, the enforcer can have
-    /// its old set and its new set, and a subject must satisfy both.
     fn add_guard(&mut self, set: &Rc<PolicySet>, guard: &SinkGuard, problems: &mut Vec<String>) {
         match Guard::try_from(guard.bounds.as_ref()) {
             Err(e) => problems.push(format!("{}: {e}", guard.name)),
             Ok(bounds) => {
-                let named = self.guards.entry(guard.name.clone()).or_default();
-                if !named.variants.iter().any(|(g, _)| g == guard) {
-                    named.variants.push((guard.clone(), bounds));
-                }
-                if !named.sets.iter().any(|s| Rc::ptr_eq(s, set)) {
-                    named.sets.push(set.clone());
-                }
+                let named = NamedGuard {
+                    guard: guard.clone(),
+                    bounds,
+                    set: set.clone(),
+                };
+                self.guards.insert(guard.name.clone(), named);
             }
         }
     }
@@ -287,7 +282,7 @@ impl Gateway {
         // `check` denies each request if a guard does not exist.
         let is_target = |name: &String| {
             let guard = self.guards.get(name);
-            guard.is_none_or(|guard| guard.contains(name, &envelope.destination))
+            guard.is_none_or(|guard| guard.contains(&envelope.destination))
         };
         if !config.sinks.iter().any(is_target) {
             return Err(SubjectError::Destination);
@@ -302,8 +297,7 @@ impl Gateway {
             .sinks
             .iter()
             .filter_map(|name| self.guards.get(name))
-            .flat_map(|guard| &guard.variants)
-            .any(|(guard, _)| !guard.mcp_tools.is_empty())
+            .any(|named| !named.guard.mcp_tools.is_empty())
     }
 
     /// Applies the guards of the plugin that need this part of the request. `headers` has
@@ -333,30 +327,29 @@ impl Gateway {
                 outcome.denial = Some(Denial::forbidden(reason));
                 return outcome;
             };
-            for (guard, bounds) in &named.variants {
-                if guard.mcp_tools.is_empty() == needs_body
-                    || label.satisfies(*bounds)
-                    || !lattice::guard_applies(guard, &methods, tools.as_deref())
-                {
-                    continue;
+            let guard = &named.guard;
+            if guard.mcp_tools.is_empty() == needs_body
+                || label.satisfies(named.bounds)
+                || !lattice::guard_applies(guard, &methods, tools.as_deref())
+            {
+                continue;
+            }
+            if guard.audit {
+                outcome.audit.push(name.clone());
+                continue;
+            }
+            // A guard that denies has priority over one that permits declassification.
+            match self.bindings.get(&guard.binding) {
+                Some(binding) if guard.action() == RedirectToDeclassifier => {
+                    outcome.denial.get_or_insert_with(|| Denial {
+                        status: 428,
+                        reason: format!("sink guard {name} needs declassification"),
+                        declassifier: Some(lattice::declassifier_uri(binding)),
+                    });
                 }
-                if guard.audit {
-                    outcome.audit.push(name.clone());
-                    continue;
-                }
-                // A guard that denies has priority over one that permits declassification.
-                match self.bindings.get(&guard.binding) {
-                    Some(binding) if guard.action() == RedirectToDeclassifier => {
-                        outcome.denial.get_or_insert_with(|| Denial {
-                            status: 428,
-                            reason: format!("sink guard {name} needs declassification"),
-                            declassifier: Some(lattice::declassifier_uri(binding)),
-                        });
-                    }
-                    _ => {
-                        let reason = format!("the label violates sink guard {name}");
-                        outcome.denial = Some(Denial::forbidden(reason));
-                    }
+                _ => {
+                    let reason = format!("the label violates sink guard {name}");
+                    outcome.denial = Some(Denial::forbidden(reason));
                 }
             }
         }

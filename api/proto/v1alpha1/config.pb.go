@@ -781,8 +781,9 @@ func (x *Capabilities) GetArchitecture() string {
 
 // ConfigDelta changes a set of named resources. A stream starts with a
 // snapshot: messages up to the first one with synced = true. The receiver then
-// deletes each resource that the snapshot did not contain. Messages after the
-// snapshot always have synced = true.
+// deletes each resource that the snapshot did not contain. The last message of
+// each later update also has synced = true. Until it arrives, the resources can
+// be from different epochs of the dictionary.
 type ConfigDelta struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Upserts       []*Resource            `protobuf:"bytes,1,rep,name=upserts,proto3" json:"upserts,omitempty"`

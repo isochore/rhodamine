@@ -46,11 +46,11 @@ check(request, route):
     tools = tools of the request, or UNKNOWN
     result = 200
     if a guard of route does not exist: return 403
-    for each group in [variants without mcpTools, variants with mcpTools]:
-        for each variant in the group:
-            if the condition of the variant does not match methods and tools: continue
+    for each group in [guards without mcpTools, guards with mcpTools]:
+        for each guard of route in the group:
+            if the condition of the guard does not match methods and tools: continue
             if label satisfies the bounds: continue
-            if the variant is in audit mode: count it; continue
+            if the guard is in audit mode: count it; continue
             if its action is RedirectToDeclassifier, and the binding exists:
                 if result is 200: result = 428 with the URI of the declassifier
             else: result = 403
@@ -81,11 +81,11 @@ Some servers make a variable from the name of a header, as CGI does. WSGI and Ra
 
 A component reads an envelope or a lease only from the name with `-`.
 
-### Variants of a guard
+### Versions of a guard
 
 A route refers to a guard by the name `<namespace>/<policy>/<guard>`. The controller sends one policy set for each policy, also if the policy selects no pod. An incorrect policy thus has no effect on the guards of the other policies.
 
-If a component receives two versions of a guard with the same name, it keeps both as variants. This occurs while the controller replaces a large policy set, because the new set arrives before the removal of the old one. The label must satisfy both, so the result does not depend on the version that arrived last.
+The enforcer applies an update of the stream only when it is [complete](control-plane.md#stream-to-a-node), and the filter gets its bundle from the enforcer. Each component thus has one version of each guard, and the bounds have the epoch of the dictionary that translates the labels. If the stream ends during an update, the last complete configuration stays active.
 
 ### Conditions of a guard
 

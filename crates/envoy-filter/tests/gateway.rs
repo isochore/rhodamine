@@ -70,8 +70,6 @@ fn gateway() -> Gateway {
     };
     let mut bad = guard("bad");
     bad.bounds.as_mut().unwrap().max_secrecy = 256;
-    let mut open = guard("two-versions");
-    open.bounds = None;
     let guards = vec![
         guard("all"),
         proto::SinkGuard {
@@ -93,8 +91,6 @@ fn gateway() -> Gateway {
         },
         redirect("async", "prod/async"),
         redirect("deleted", "prod/deleted"),
-        open,
-        guard("two-versions"),
         bad,
     ];
     let bundle = proto::ConfigDelta {
@@ -272,7 +268,6 @@ fn guards_decide() {
         (&["audit", "all"], TAINTED, "GET", Part::Headers, 403),
         (&["none"], Label::BOTTOM, "GET", Part::Headers, 403),
         (&["bad"], Label::BOTTOM, "GET", Part::Headers, 403),
-        (&["two-versions"], TAINTED, "GET", Part::Headers, 403),
         (&["async"], TAINTED, "GET", Part::Headers, 428),
         (&["async", "all"], TAINTED, "GET", Part::Headers, 403),
         (&["all", "async"], TAINTED, "GET", Part::Headers, 403),

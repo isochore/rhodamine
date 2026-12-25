@@ -41,8 +41,8 @@ const (
 const MaxDelta = 1 << 20
 
 // Divide returns the messages for upserts and then for removed, at least one. The last
-// message of a snapshot has the mark that the snapshot is complete.
-func Divide(upserts []*pb.Resource, removed []string, snapshot bool) []*pb.ConfigDelta {
+// message has the mark that the snapshot or the update is complete.
+func Divide(upserts []*pb.Resource, removed []string) []*pb.ConfigDelta {
 	const header = 8 // more than the tag and the length of an element
 	out := []*pb.ConfigDelta{{}}
 	size := 0
@@ -61,9 +61,7 @@ func Divide(upserts []*pb.Resource, removed []string, snapshot bool) []*pb.Confi
 		d := last(len(name) + header)
 		d.Removed = append(d.Removed, name)
 	}
-	for i, d := range out {
-		d.Synced = !snapshot || i == len(out)-1
-	}
+	out[len(out)-1].Synced = true
 	return out
 }
 
@@ -86,7 +84,8 @@ type Client struct {
 	// once for each stream. It can be nil.
 	Report func(ctx context.Context, send func(*pb.NodeReport) error) error
 	// Configure gets all resources by name, after a full snapshot and after each
-	// change. It can keep the map.
+	// complete update. In an incomplete update, a guard and the dictionary can have
+	// different epochs. Configure can keep the map.
 	Configure func(resources map[string]*pb.Resource)
 	// Disconnected runs after each stream and after each failure to open one.
 	Disconnected func()
@@ -210,7 +209,8 @@ func (c *Client) stream(ctx context.Context, security func() ([]grpc.DialOption,
 			for _, name := range d.Removed {
 				delete(resources, name)
 			}
-			if synced = synced || d.Synced; synced {
+			if d.Synced {
+				synced = true
 				c.Configure(maps.Clone(resources))
 			}
 		}
