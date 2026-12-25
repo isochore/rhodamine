@@ -174,6 +174,9 @@ func TestEgressRules(t *testing.T) {
 		deep = append([]byte{unix.IPPROTO_DSTOPTS, 0, 1, 4, 0, 0, 0, 0}, deep...)
 	}
 	const l3 = 14 // length of the Ethernet header
+	withOptions := func(options ...byte) []byte {
+		return edit(to("10.1.2.9", unix.IPPROTO_IGMP, append(options, make([]byte, 8)...)), l3, 0x45+byte(len(options)/4))
+	}
 
 	tests := []struct {
 		name string
@@ -206,6 +209,10 @@ func TestEgressRules(t *testing.T) {
 		{"IPv4 first fragment", edit(to("10.1.2.9", unix.IPPROTO_TCP, http), l3+6, 0x20, 0), pass},
 		{"IPv4 next fragment", edit(to("10.1.2.9", unix.IPPROTO_TCP, http), l3+6, 0, 1), drop},
 		{"IPv4 options", edit(to("10.1.2.9", unix.IPPROTO_TCP, append(make([]byte, 4), http...)), l3, 0x46), drop},
+		{"IGMP with Router Alert", withOptions(0x94, 4, 0, 0), pass},
+		{"IGMP with a source route", withOptions(0x83, 7, 4, 10, 2, 0, 1, 0), drop},
+		{"IGMP with an empty source route", withOptions(0x83, 3, 4, 0), drop},
+		{"IGMP with Router Alert and a source route", withOptions(0x94, 4, 0, 0, 0x83, 7, 4, 10, 2, 0, 1, 0), drop},
 		{"IPv4 header length below the minimum", edit(to("10.1.2.9", unix.IPPROTO_TCP, http), l3, 0x44), drop},
 		{"wrong version", edit(to("10.1.2.9", unix.IPPROTO_TCP, http), l3, 0x65), drop},
 		{"short TCP header", to("10.1.2.9", unix.IPPROTO_TCP, http[:19]), drop},

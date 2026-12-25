@@ -54,7 +54,7 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | ICMP and other protocols | Only the rules for all ports apply. The only ICMP messages that can carry a label to a governed pod are echo requests and replies. See [Answers of the kernel](#answers-of-the-kernel). |
 | Raw IP socket | The same as each other packet. |
 | Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. `copy_pages` sees the fragments of the kernel. It drops a fragment without ports only if it must copy the fragment and the pod has a label. |
-| Packet that leaves with IPv4 options, except IGMP, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. |
+| Packet that leaves with IPv4 options, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. IGMP can have the option Router Alert and no other option. |
 | IPv6 packet with six or more extension headers, or a packet that is not IP | Dropped |
 | Loopback | It stays in the subject, and no guard applies. For a packet with the source address of a different host, see [Answers of the kernel](#answers-of-the-kernel). |
 

@@ -26,6 +26,7 @@
 #define FRAGMENT_OFFSET4 0x1fff
 #define FRAGMENT_OFFSET6 0xfff8
 #define MAPPED_PREFIX bpf_htonl(0xffff)
+#define ROUTER_ALERT bpf_htonl(0x94040000) /* RFC 2113 */
 
 /* A program must know its hook as a constant, because not all hooks have the same functions. */
 enum hook {
@@ -153,13 +154,16 @@ static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct pac
 
 	if (skb->protocol == bpf_htons(ETH_P_IP)) {
 		struct iphdr ip;
+		__be32 option;
 
 		if (load_bytes(skb, 0, &ip, sizeof(ip), at) || ip.version != 4 || ip.ihl < 5)
 			return -1;
 		if (ip.frag_off & bpf_htons(FRAGMENT_OFFSET4))
 			return -1;
-		/* IP options can contain a source route. IGMP uses the router alert. */
-		if (egress && ip.ihl != 5 && ip.protocol != IPPROTO_IGMP)
+		/* IP options can contain a source route. IGMP needs only the option Router Alert. */
+		if (egress && ip.ihl != 5 &&
+		    (ip.protocol != IPPROTO_IGMP || ip.ihl != 6 ||
+		     load_bytes(skb, sizeof(ip), &option, sizeof(option), at) || option != ROUTER_ALERT))
 			return -1;
 		set_mapped(&src, ip.saddr);
 		set_mapped(&dst, ip.daddr);
