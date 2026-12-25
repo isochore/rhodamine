@@ -136,12 +136,19 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 	}
 	methods := requestMethods(r.Method, headers)
 	tools, known := requestTools(r, headers, methods)
-	for _, guard := range guards {
-		for _, g := range guard.variants {
-			if guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
-				s.violation(&d, g.SinkGuard)
+	apply := func(needsBody bool) {
+		for _, guard := range guards {
+			for _, g := range guard.variants {
+				if len(g.McpTools) > 0 == needsBody && guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
+					s.violation(&d, g.SinkGuard)
+				}
 			}
 		}
+	}
+	// The Envoy filter decides before it has the body if a guard without mcpTools denies
+	// the request, and the two components must give the same result.
+	if apply(false); d.status == http.StatusOK {
+		apply(true)
 	}
 	return d, policyInput{
 		workload: from.workload, methods: methods, route: extensions[routeExtension],

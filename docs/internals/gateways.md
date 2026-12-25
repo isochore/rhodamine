@@ -45,15 +45,16 @@ check(request, route):
     methods = methods of the request, or UNKNOWN
     tools = tools of the request, or UNKNOWN
     result = 200
-    for each guard in route.guards:
-        if the guard does not exist: return 403
-        for each variant of the guard:
+    if a guard of route does not exist: return 403
+    for each group in [variants without mcpTools, variants with mcpTools]:
+        for each variant in the group:
             if the condition of the variant does not match methods and tools: continue
             if label satisfies the bounds: continue
             if the variant is in audit mode: count it; continue
             if its action is RedirectToDeclassifier, and the binding exists:
                 if result is 200: result = 428 with the URI of the declassifier
             else: result = 403
+        if result is not 200: stop
     if result is 200, and there are Cedar or Rego policies:
         if methods is UNKNOWN, or has more than 8 items: result = 403
         if one of the policies does not permit one of the methods: result = 403
@@ -64,7 +65,8 @@ check(request, route):
 These properties are necessary for a correct change:
 
 * The default is to deny. An unknown mode, an unknown guard, an error in a policy, and an absent configuration each deny the request.
-* A guard that denies has priority over a guard that permits declassification. The sequence of the guards in the route has no effect on the result.
+* The guards without `mcpTools` decide first. If one of them denies the request, the guards with `mcpTools` have no effect. The filter can thus decide before it has the body, and the enforcer gives the same result.
+* In each of these two groups, a guard that denies has priority over a guard that permits declassification. The sequence of the guards in the route has no effect on the result.
 * One request uses one version of the configuration. The enforcer holds a read lock for the check of the envelope and the guards. The filter keeps a reference to the version that it had at the headers, also when it continues at the body.
 * An answer of the component contains no part of the request, because the request can contain the data that the guard stopped.
 
@@ -95,7 +97,9 @@ If a component receives two versions of a guard with the same name, it keeps bot
 
 The parser in each language gets the headers together with the body, so no caller can forget the encoding. Envoy gives a repeated header to the enforcer as one value with commas. The rule thus refuses a repeated header and a comma in the same way. If the configuration of Envoy excludes `content-type` or `content-encoding`, the enforcer sees the same request as without the header. Correct requests without these headers exist, so the enforcer cannot refuse them. The [guide](../guides/gateways.md#envoy) thus forbids this configuration.
 
-The filter asks for the body only if a guard of the route has `mcpTools`. It keeps the headers in memory until the body is complete. The headers can then arrive at the server before the decision, but no byte of the body does.
+The filter applies the guards without `mcpTools` before Envoy sends the headers to the server. It asks for the body only if a guard of the route has `mcpTools`, and it keeps the headers in memory until the body is complete. The server can thus receive the headers of a request that a guard with `mcpTools` denies, but no byte of its body.
+
+The filter cannot hold these headers. By default, Envoy gives no body to a filter that stops at the headers. The option `allow_on_headers_stop_iteration` changes this, but the filter cannot see if it is set, and without it each request with a body would stop. The guard loses no protection: it permits a request with the same headers that calls a different tool.
 
 ## Request without an envelope
 

@@ -38,7 +38,7 @@ Use the enforcer if you need custom policies, or if the routes of one listener n
 | 428 | A guard with `onViolation: RedirectToDeclassifier` denies the request. The header `x-laminar-declassifier-uri` has the URL of the declassifier, or the Kubernetes API path of the `DeclassifierBinding` if the binding has no endpoint. |
 | 503 | The component has no configuration yet |
 
-The body of the response has the reason. If one guard denies a request and a different guard permits declassification, the status is 403. A guard of a policy with `enforcementMode: Audit` only counts and logs the violation.
+The body of the response has the reason. The guards without `mcpTools` decide first, and the guards with `mcpTools` apply only if they permit the request. If one guard of the same group denies a request and a different one permits declassification, the status is 403. A guard of a policy with `enforcementMode: Audit` only counts and logs the violation.
 
 An application must not trust the address in `x-laminar-declassifier-uri` more than the rest of the response, because each upstream can send this header. The guards of the pod also check each request that the application sends to that address.
 
@@ -361,7 +361,7 @@ The guards also apply if the component cannot read the body as one JSON-RPC mess
 
 Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body. An MCP client opens an event stream with such a request. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
 
-The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. The upstream can receive the headers of a request that the filter then denies, but it does not receive a byte of the body.
+The filter holds the body until it reads all of it. The body must thus fit in the buffer of Envoy. The upstream can receive the headers of a request that a guard with `mcpTools` then denies, but it does not receive a byte of the body. The other guards of the filter decide before the upstream receives the headers.
 
 ## Configure the Envoy filter
 

@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, net::SocketAddr};
 
 use ed25519_dalek::SigningKey;
 use envoy_filter::{
-    gateway::{Config, Gateway, Request, SubjectError},
+    gateway::{Config, Gateway, Part, Request, SubjectError},
     nonces,
 };
 use lattice::{Label, VerifyError, proto};
@@ -85,6 +85,11 @@ fn gateway() -> Gateway {
         proto::SinkGuard {
             mcp_tools: vec!["payout".into()],
             ..guard("payout")
+        },
+        proto::SinkGuard {
+            audit: true,
+            mcp_tools: vec!["payout".into()],
+            ..guard("audit-tool")
         },
         redirect("async", "prod/async"),
         redirect("deleted", "prod/deleted"),
@@ -254,32 +259,38 @@ fn configuration_is_strict() {
 #[test]
 fn guards_decide() {
     let gateway = gateway();
-    let call = br#"{"method":"tools/call","params":{"name":"payout"}}"#;
-    for (sinks, label, method, body, want) in [
-        (&["all"][..], Label::BOTTOM, "GET", Some(&b""[..]), 200),
-        (&["all"], TAINTED, "GET", Some(b""), 403),
-        (&["changes"], TAINTED, "GET", Some(b""), 200),
-        (&["changes"], TAINTED, "POST", Some(b""), 403),
-        (&["audit"], TAINTED, "GET", Some(b""), 200),
-        (&["audit", "all"], TAINTED, "GET", Some(b""), 403),
-        (&["none"], Label::BOTTOM, "GET", Some(b""), 403),
-        (&["bad"], Label::BOTTOM, "GET", Some(b""), 403),
-        (&["two-versions"], TAINTED, "GET", Some(b""), 403),
-        (&["async"], TAINTED, "GET", Some(b""), 428),
-        (&["async", "all"], TAINTED, "GET", Some(b""), 403),
-        (&["all", "async"], TAINTED, "GET", Some(b""), 403),
-        (&["deleted"], TAINTED, "GET", Some(b""), 403),
-        (&["payout"], TAINTED, "POST", Some(b""), 200),
-        (&["payout"], TAINTED, "POST", Some(call), 403),
-        (&["payout"], TAINTED, "POST", None, 403),
-        (&["payout"], Label::BOTTOM, "POST", None, 200),
+    let call = Part::Body(Some(
+        br#"{"method":"tools/call","params":{"name":"payout"}}"#,
+    ));
+    let list = Part::Body(Some(br#"{"method":"tools/list"}"#));
+    for (sinks, label, method, part, want) in [
+        (&["all"][..], Label::BOTTOM, "GET", Part::Headers, 200),
+        (&["all"], TAINTED, "GET", Part::Headers, 403),
+        (&["changes"], TAINTED, "GET", Part::Headers, 200),
+        (&["changes"], TAINTED, "POST", Part::Headers, 403),
+        (&["audit"], TAINTED, "GET", Part::Headers, 200),
+        (&["audit", "all"], TAINTED, "GET", Part::Headers, 403),
+        (&["none"], Label::BOTTOM, "GET", Part::Headers, 403),
+        (&["bad"], Label::BOTTOM, "GET", Part::Headers, 403),
+        (&["two-versions"], TAINTED, "GET", Part::Headers, 403),
+        (&["async"], TAINTED, "GET", Part::Headers, 428),
+        (&["async", "all"], TAINTED, "GET", Part::Headers, 403),
+        (&["all", "async"], TAINTED, "GET", Part::Headers, 403),
+        (&["deleted"], TAINTED, "GET", Part::Headers, 403),
+        (&["payout"], TAINTED, "POST", Part::Headers, 200),
+        (&["payout", "changes"], TAINTED, "POST", Part::Headers, 403),
+        (&["payout", "async"], TAINTED, "POST", Part::Headers, 428),
+        (&["payout"], TAINTED, "POST", call, 403),
+        (&["payout"], TAINTED, "POST", list, 200),
+        (&["payout"], TAINTED, "POST", Part::Body(None), 403),
+        (&["payout"], Label::BOTTOM, "POST", Part::Body(None), 200),
     ] {
         let headers = [(":method".to_owned(), method.into())];
-        let outcome = gateway.check(&config("internal", sinks), label, &headers, body);
+        let outcome = gateway.check(&config("internal", sinks), label, &headers, part);
         assert_eq!(
             outcome.denial.as_ref().map_or(200, |d| d.status),
             want,
-            "{sinks:?} {method} {body:?}: {outcome:?}"
+            "{sinks:?} {method} {part:?}: {outcome:?}"
         );
         assert_eq!(
             outcome.denial.is_some_and(|d| d.declassifier.is_some()),
@@ -287,6 +298,14 @@ fn guards_decide() {
         );
         assert_eq!(!outcome.audit.is_empty(), sinks.contains(&"audit"));
     }
+    // The filter examines the two parts one after the other, and counts each violation once.
+    let sinks = config("internal", &["audit", "audit-tool"]);
+    let audit = |part| {
+        let headers = [(":method".to_owned(), "POST".into())];
+        gateway.check(&sinks, TAINTED, &headers, part).audit
+    };
+    assert_eq!(audit(Part::Headers), ["audit"]);
+    assert_eq!(audit(call), ["audit-tool"]);
     assert!(gateway.needs_body(&config("internal", &["all", "payout"])));
     assert!(!gateway.needs_body(&config("internal", &["all"])));
 }
@@ -302,7 +321,7 @@ fn the_headers_of_a_body_select_the_guards() {
         let headers =
             [(":method", "POST"), (name, value)].map(|(n, v)| (n.to_owned(), v.to_owned().into()));
         let config = config("internal", &["payout"]);
-        let outcome = gateway().check(&config, TAINTED, &headers, Some(body));
+        let outcome = gateway().check(&config, TAINTED, &headers, Part::Body(Some(body)));
         assert_eq!(outcome.denial.map(|d| d.status), want, "{name}: {value}");
     }
 }

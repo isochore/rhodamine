@@ -264,6 +264,9 @@ func TestCheck(t *testing.T) {
 		{"unknown_mode", clean, "GET", nil, map[string]string{modeExtension: "Ingress"}, 403},
 		{"declassifier", tainted, "POST", nil, sink("sync"), 428},
 		{"declassifier_and_deny", tainted, "POST", nil, sink("sync", "all", "async"), 403},
+		// The Envoy filter does not have the body when it decides about the other guard.
+		{"declassifier_and_tool", tainted, "POST", nil, sink("payout", "sync"), 428},
+		{"deny_and_tool", tainted, "POST", nil, sink("payout", "changes"), 403},
 		{"deleted_binding", tainted, "POST", nil, sink("no-binding"), 403},
 		{"other_binding", clean, "GET", func(e *pb.FlowEnvelope) { e.BindingSha256[0] ^= 1 }, sink("all"), 403},
 		{"other_node", clean, "GET", deleteName, sink("all"), 403},

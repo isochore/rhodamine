@@ -135,7 +135,16 @@ impl Denial {
     }
 }
 
-/// The result of the guards for one request.
+/// The part of a request that [`Gateway::check`] examines.
+#[derive(Clone, Copy, Debug)]
+pub enum Part<'a> {
+    /// The headers. All guards without `mcpTools` apply.
+    Headers,
+    /// The body, or `None` if the filter did not read it. All guards with `mcpTools` apply.
+    Body(Option<&'a [u8]>),
+}
+
+/// The result of the guards for one part of a request.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     /// Absent if the request can continue.
@@ -297,22 +306,25 @@ impl Gateway {
             .any(|(guard, _)| !guard.mcp_tools.is_empty())
     }
 
-    /// Applies the guards of the plugin. `headers` has all headers of the request, also
-    /// `:method`. `body` is `None` if the filter did not read the body.
+    /// Applies the guards of the plugin that need this part of the request. `headers` has
+    /// all headers of the request, also `:method`.
     #[must_use]
     pub fn check(
         &self,
         config: &Config,
         label: Label,
         headers: &[(String, Vec<u8>)],
-        body: Option<&[u8]>,
+        part: Part<'_>,
     ) -> Outcome {
         let headers = || headers.iter().map(|(n, v)| (n.as_str(), v.as_slice()));
         let method = headers().find(|(name, _)| *name == ":method");
         let methods = lattice::request_methods(method.map_or(&[], |(_, value)| value), headers());
-        let tools = match body {
-            Some([]) => Some(Vec::new()),
-            body => body.and_then(|body| lattice::mcp_tools(headers(), body)),
+        let (needs_body, tools) = match part {
+            Part::Headers => (false, None),
+            Part::Body(body) => (
+                true,
+                body.and_then(|body| lattice::mcp_tools(headers(), body)),
+            ),
         };
         let mut outcome = Outcome::default();
         for name in &config.sinks {
@@ -322,7 +334,8 @@ impl Gateway {
                 return outcome;
             };
             for (guard, bounds) in &named.variants {
-                if label.satisfies(*bounds)
+                if guard.mcp_tools.is_empty() == needs_body
+                    || label.satisfies(*bounds)
                     || !lattice::guard_applies(guard, &methods, tools.as_deref())
                 {
                     continue;

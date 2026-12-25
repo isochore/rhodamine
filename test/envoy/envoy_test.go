@@ -134,6 +134,8 @@ type gateway struct {
 	listeners map[string]string
 	client    *http.Client
 	http2     *http.Client
+	// received has the value of x-test of each request that arrived at the upstream.
+	received *sync.Map
 }
 
 func startGateway(t *testing.T) *gateway {
@@ -184,7 +186,9 @@ func startGateway(t *testing.T) *gateway {
 	go controller.Serve(controllerListener) //nolint:errcheck // Stop ends it
 	t.Cleanup(controller.Stop)
 
+	received := new(sync.Map)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Store(r.Header.Get("x-test"), true)
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			return
 		}
@@ -229,8 +233,9 @@ func startGateway(t *testing.T) *gateway {
 	return &gateway{
 		listeners: a.listeners,
 		// Each request opens a connection, so that all workers get requests.
-		client: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second},
-		http2:  &http.Client{Transport: &http.Transport{Protocols: protocols}, Timeout: 10 * time.Second},
+		client:   &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second},
+		http2:    &http.Client{Transport: &http.Transport{Protocols: protocols}, Timeout: 10 * time.Second},
+		received: received,
 	}
 }
 
@@ -240,6 +245,8 @@ type request struct {
 	headers      map[string]string
 	http2        bool
 	chunked      bool
+	// open replaces body.
+	open io.Reader
 }
 
 type response struct {
@@ -258,6 +265,9 @@ func (g *gateway) send(ctx context.Context, listener string, r request) (respons
 			// The type hides the length, and the parts arrive in different frames.
 			body = io.MultiReader(strings.NewReader(r.body[:5]), strings.NewReader(r.body[5:]))
 		}
+	}
+	if r.open != nil {
+		body = r.open
 	}
 	q, err := http.NewRequestWithContext(ctx, r.method, "http://"+g.listeners[listener]+path, body)
 	if err != nil {
@@ -384,6 +394,8 @@ func TestGateway(t *testing.T) {
 		{"event_stream", "mcp", request{method: "GET", flow: good(tainted, "GET")}, 200},
 		{"event_stream_http2", "mcp", request{method: "GET", http2: true, flow: good(tainted, "GET")}, 200},
 		{"get_with_a_tool", "mcp", request{method: "GET", body: call("payout"), flow: good(tainted, "GET")}, 403},
+		{"change_with_other_tool", "both", request{method: "POST", body: call("list"), flow: good(tainted, "POST")}, 403},
+		{"declassifier_and_tool", "redirect", request{method: "POST", body: call("payout"), flow: good(tainted, "POST")}, 428},
 		{"get_with_a_tool_http2", "mcp", request{method: "GET", body: call("payout"), chunked: true, http2: true, flow: good(tainted, "GET")}, 403},
 
 		{"optional_without_envelope", "optional", request{method: "GET"}, 200},
@@ -412,6 +424,7 @@ func TestGateway(t *testing.T) {
 		}
 	}
 	t.Run("body_that_envoy_did_not_send", func(t *testing.T) { testUnseenBody(t, g, call) })
+	t.Run("denial_before_the_body", func(t *testing.T) { testOpenBody(t, g) })
 	t.Run("replay", func(t *testing.T) { testReplay(t, g) })
 	t.Run("headers", func(t *testing.T) { testHeaders(t, g) })
 }
@@ -437,6 +450,27 @@ func testUnseenBody(t *testing.T, g *gateway, call func(string) string) {
 		}
 		if got.status != tt.want {
 			t.Errorf("%s: status = %d %q, want %d", tt.name, got.status, got.body, tt.want)
+		}
+	}
+}
+
+// testOpenBody sends a request whose body ends after 2 seconds. A guard that needs only
+// the headers must decide before that, and the upstream must not receive the headers.
+func testOpenBody(t *testing.T, g *gateway) {
+	for listener, want := range map[string]int{"both": http.StatusForbidden, "redirect": http.StatusPreconditionRequired} {
+		for _, http2 := range []bool{false, true} {
+			name := fmt.Sprintf("%s http2=%v", listener, http2)
+			body, end := io.Pipe()
+			time.AfterFunc(2*time.Second, func() { _ = end.Close() }) // always nil
+			got, err := g.send(t.Context(), "filter/"+listener, request{
+				method: "POST", open: body, http2: http2, flow: []string{sign(t, tainted, "POST", nil)}, headers: map[string]string{"x-test": name},
+			})
+			if err != nil || got.status != want {
+				t.Errorf("%s: status = %d, error = %v, want %d", name, got.status, err, want)
+			}
+			if _, ok := g.received.Load(name); ok {
+				t.Errorf("%s: the upstream received the headers", name)
+			}
 		}
 	}
 }

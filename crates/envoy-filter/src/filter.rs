@@ -13,7 +13,7 @@ use proxy_wasm::{
 };
 
 use crate::{
-    gateway::{Config, Denial, Gateway, Request},
+    gateway::{Config, Denial, Gateway, Part, Request},
     nonces,
 };
 
@@ -143,6 +143,7 @@ impl RootContext for Root {
             config: self.config.clone(),
             gateway: self.gateway.clone(),
             pending: None,
+            denied: false,
         }))
     }
 
@@ -162,10 +163,12 @@ struct Stream {
     config: Rc<Config>,
     gateway: Rc<RefCell<Option<Rc<Gateway>>>>,
     pending: Option<Pending>,
+    denied: bool,
 }
 
 impl Stream {
-    fn deny(&self, denial: &Denial) -> Action {
+    fn deny(&mut self, denial: &Denial) -> Action {
+        self.denied = true;
         count(&format!("denied.{}", denial.status));
         warn!("denied a request: {}", denial.reason);
         let headers = denial
@@ -178,10 +181,10 @@ impl Stream {
         Action::Pause
     }
 
-    fn decide(&self, request: &Pending, body: Option<&[u8]>) -> Action {
+    fn decide(&mut self, request: &Pending, part: Part<'_>) -> Action {
         let outcome = request
             .gateway
-            .check(&self.config, request.label, &request.headers, body);
+            .check(&self.config, request.label, &request.headers, part);
         for guard in outcome.audit {
             count("audit");
             warn!(
@@ -260,43 +263,41 @@ impl HttpContext for Stream {
                     });
                 }
             };
-        let needs_body = gateway.needs_body(&self.config);
+        let needs_body = !end_of_stream && gateway.needs_body(&self.config);
         let request = Pending {
             gateway,
             label,
             headers,
         };
-        if end_of_stream || !needs_body {
-            return self.decide(&request, Some(&[]));
+        let action = self.decide(&request, Part::Headers);
+        if needs_body && !self.denied {
+            // By default, Envoy does not give the body to a filter that stops at the
+            // headers. The upstream can thus receive the headers of a request that a
+            // guard with `mcpTools` denies, but never a byte of its body.
+            self.pending = Some(request);
         }
-        // By default, Envoy does not give the body to a filter that stops at the
-        // headers. The upstream can thus receive the headers of a denied request,
-        // but never a byte of its body.
-        self.pending = Some(request);
-        Action::Continue
+        action
     }
 
     fn on_http_request_body(&mut self, body_size: usize, end_of_stream: bool) -> Action {
-        if self.pending.is_none() {
-            return Action::Continue;
-        }
-        if !end_of_stream {
+        let waits = self.denied || self.pending.is_some() && !end_of_stream;
+        if waits {
             return Action::Pause;
         }
-        let Some(request) = self.pending.take() else {
+        // A request without a body calls no tool.
+        let Some(request) = self.pending.take().filter(|_| body_size > 0) else {
             return Action::Continue;
         };
-        if body_size == 0 {
-            return self.decide(&request, Some(&[]));
-        }
         let body = self.get_http_request_body(0, body_size);
-        self.decide(&request, body.as_deref().filter(|b| !b.is_empty()))
+        self.decide(&request, Part::Body(body.as_deref()))
     }
 
     fn on_http_request_trailers(&mut self, _: usize) -> Action {
         // The body ended without the end of the stream, so the filter did not read it.
-        self.pending
-            .take()
-            .map_or(Action::Continue, |request| self.decide(&request, None))
+        match self.pending.take() {
+            Some(request) => self.decide(&request, Part::Body(None)),
+            None if self.denied => Action::Pause,
+            None => Action::Continue,
+        }
     }
 }
