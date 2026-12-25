@@ -176,6 +176,7 @@ These paths carry data without a label, and no guard applies to them:
 * `kubectl exec`, `attach`, and `port-forward`, and the logs of a container
 * the termination message of a container, and some answers to probes, which the kubelet copies to the API
 * a write to a volume, and a shared store with data of more than one type
+* a file system that is mounted in a volume after the registration of the pod
 * a pod that no policy selects, after it received data
 * a process of the node that is not in a pod, for example a proxy that `systemd` starts
 * the API server of k3s, which is a process of the node and serves `pods/proxy`

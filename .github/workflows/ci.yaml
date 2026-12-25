@@ -90,6 +90,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends btrfs-progs
       - run: make test-root
 
   test-kernels:

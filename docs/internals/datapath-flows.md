@@ -206,9 +206,16 @@ The kubelet mounts each Secret as a separate `tmpfs`, and a PersistentVolumeClai
 * A path can change by a mount, by a symbolic link, or by a rename.
 * A file descriptor from a different process still has the same device.
 
+The program reads the number of the superblock (`s_dev`). The agent gets the ID of the mount of each volume with `statx`, and finds the same number for this ID in `/proc/self/mountinfo`. It does not use `st_dev` from `stat`, because some file systems return a different number there. For example, btrfs has one for each subvolume, and CephFS has one for each snapshot.
+
 `mmap` and `read` need an open file, so the check at `open` includes them. An environment variable from a Secret exists at the start of a process, so its label is part of the initial label of the pod.
 
-A volume that has the same device as the node, for example a directory of the local disk, cannot be found in this way. Its label joins the pod at the registration. The same applies if the pod has a running container before the entries exist, or if the node has no process hooks.
+One number does not identify these volumes:
+
+* A volume with the same device as the directories of the kubelet, for example a directory of the local disk.
+* A volume in which a different file system is mounted. Its files have more than one device.
+
+The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, if the pod has a running container before the entries exist, or if the node has no process hooks. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-laminar-does-not-see).
 
 [Secrets and volumes](../guides/secrets-and-volumes.md) has the annotations and the limits.
 

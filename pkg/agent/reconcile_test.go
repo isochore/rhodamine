@@ -765,13 +765,26 @@ func TestPeers(t *testing.T) {
 func TestVolumeLabel(t *testing.T) {
 	label := lattice.Label{Secrecy: 100}
 	tests := []struct {
-		name string
+		name  string
+		mount volumeMount // nil = tmpfs
 		// change runs before the first step of the agent, or before a second one.
 		change func(n *node, p *testPod, open func())
 		later  bool
 		want   lattice.Label // before the first open
 	}{
-		{name: "new_pod", change: func(*node, *testPod, func()) {}, want: lattice.Bottom},
+		{name: "new_pod", want: lattice.Bottom},
+		{name: "btrfs_subvolume", mount: btrfsSubvolume, want: lattice.Bottom},
+		{name: "directory_of_the_node", mount: func(t *testing.T, dir string) string {
+			bindMount(t, t.TempDir(), dir)
+			return dir
+		}, want: label},
+		{name: "file_system_in_the_volume", mount: func(t *testing.T, dir string) string {
+			nested := filepath.Join(tmpfs(t, dir), "nested")
+			if err := os.Mkdir(nested, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return tmpfs(t, nested)
+		}, want: label},
 		{name: "container", change: func(n *node, p *testPod, _ func()) {
 			n.runtime.addContainer(p, cri.ContainerState_CONTAINER_CREATED)
 		}, want: label},
@@ -813,7 +826,10 @@ func TestVolumeLabel(t *testing.T) {
 			n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), podWithVolume("a", "set/1", label))
 			n.attach()
 			p := makePod(t, n.opts, "a")
-			open := n.volume(p)
+			if tt.mount == nil {
+				tt.mount = tmpfs
+			}
+			open := n.volume(p, tt.mount)
 			n.step(0)
 			if _, held := n.held(p); held {
 				t.Error("the pod has an entry before the kubelet makes its sandbox")
@@ -826,7 +842,9 @@ func TestVolumeLabel(t *testing.T) {
 			if tt.later {
 				n.step(0)
 			}
-			tt.change(n, p, open)
+			if tt.change != nil {
+				tt.change(n, p, open)
+			}
 			n.step(0)
 			entry, held := n.held(p)
 			if !held || n.pods()[p.uid].registered {
@@ -874,7 +892,7 @@ func TestVolumeLabelOfFirstPolicy(t *testing.T) {
 	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), podWithVolume("a", "", label))
 	n.attach()
 	p := n.pod("a", "10.0.0.2")
-	n.volume(p)
+	n.volume(p, tmpfs)
 	n.step(0)
 	slot := n.registered("without a policy", p, true).Slot
 	if got := n.datapath.Label(slot); got != lattice.Bottom {
@@ -1165,7 +1183,7 @@ func TestOlderPod(t *testing.T) {
 	n := nodeWithoutAgent(t)
 	running, second, gone := n.pod("running", "192.0.2.2"), n.pod("second", "10.0.0.3"), n.pod("gone", "10.0.0.4")
 	created, exited := n.pod("created", "10.0.0.5"), n.pod("exited", "10.0.0.6")
-	n.volume(running)
+	n.volume(running, tmpfs)
 	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING)
 	n.runtime.addContainer(running, cri.ContainerState_CONTAINER_RUNNING)
 	n.runtime.addContainer(second, cri.ContainerState_CONTAINER_EXITED)
@@ -1342,22 +1360,63 @@ func podWithVolume(name, set string, label lattice.Label) *pb.Resource {
 	return r
 }
 
+// volumeMount mounts a file system at the directory of a volume. The result is the
+// directory for its file.
+type volumeMount func(t *testing.T, dir string) string
+
+func tmpfs(t *testing.T, dir string) string {
+	t.Helper()
+	if err := unix.Mount("tmpfs", dir, "tmpfs", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	unmountAtEnd(t, dir)
+	return dir
+}
+
+func bindMount(t *testing.T, source, dir string) {
+	t.Helper()
+	if err := unix.Mount(source, dir, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	unmountAtEnd(t, dir)
+}
+
+func unmountAtEnd(t *testing.T, dir string) {
+	t.Cleanup(func() {
+		if err := unix.Unmount(dir, 0); err != nil {
+			t.Errorf("unmounting %s: %v", dir, err)
+		}
+	})
+}
+
+// btrfsSubvolume mounts a subvolume, for which stat returns a device of its own.
+func btrfsSubvolume(t *testing.T, dir string) string {
+	t.Helper()
+	run := func(name string, args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %v: %s", name, args, err, out)
+		}
+	}
+	image, root := filepath.Join(t.TempDir(), "image"), t.TempDir()
+	run("truncate", "--size=128M", image)
+	run("mkfs.btrfs", "--quiet", image)
+	run("mount", image, root)
+	unmountAtEnd(t, root)
+	subvolume := filepath.Join(root, "subvolume")
+	run("btrfs", "subvolume", "create", subvolume)
+	bindMount(t, subvolume, dir)
+	return dir
+}
+
 // volume mounts the volume token of a pod. The result opens a file of it in the pod.
-func (n *node) volume(p *testPod) (open func()) {
+func (n *node) volume(p *testPod, mount volumeMount) (open func()) {
 	n.t.Helper()
 	dir := filepath.Join(n.opts.KubeletDir, "pods", p.uid, "volumes", "kubernetes.io~secret", "token")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		n.t.Fatal(err)
 	}
-	if err := unix.Mount("tmpfs", dir, "tmpfs", 0, ""); err != nil {
-		n.t.Fatal(err)
-	}
-	n.t.Cleanup(func() {
-		if err := unix.Unmount(dir, 0); err != nil {
-			n.t.Error(err)
-		}
-	})
-	file := filepath.Join(dir, "token")
+	file := filepath.Join(mount(n.t, dir), "token")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		n.t.Fatal(err)
 	}

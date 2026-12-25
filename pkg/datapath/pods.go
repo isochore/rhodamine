@@ -188,7 +188,8 @@ func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 var ErrOtherLabel = errors.New("the volume has a different label")
 
 // SetVolume sets the label that the first open of a file on a device adds. dev is
-// the st_dev value of the file system. DeletePod removes the entry. After
+// the device of the superblock as unix.Mkdev returns it. This is the number in
+// /proc/self/mountinfo, and not always st_dev. DeletePod removes the entry. After
 // ErrOtherLabel, the caller must join the label into the pod.
 func (d *Datapath) SetVolume(cgroupID, dev uint64, l lattice.Label) error {
 	m := d.core.Maps[coreMapVolumes]

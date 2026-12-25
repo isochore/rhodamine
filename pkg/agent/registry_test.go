@@ -73,3 +73,17 @@ func TestVolumeDevices(t *testing.T) {
 		t.Error("volumeDevices(../u1) succeeded, want an error")
 	}
 }
+
+func TestMixedMounts(t *testing.T) {
+	mounts := mountTable{
+		1: {parent: 0, dev: 1},
+		2: {parent: 1, dev: 2}, 3: {parent: 2, dev: 2}, 4: {parent: 3, dev: 3},
+		5: {parent: 1, dev: 2}, 6: {parent: 5, dev: 2},
+		7: {parent: 8, dev: 4}, 8: {parent: 7, dev: 4}, // a loop
+	}
+	for id, want := range map[uint64]bool{1: true, 2: true, 3: true, 4: false, 5: false, 6: false, 7: false} {
+		if got := mounts.mixed(id); got != want {
+			t.Errorf("mixed(%d) = %v, want %v", id, got, want)
+		}
+	}
+}

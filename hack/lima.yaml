@@ -25,7 +25,7 @@ provision:
       export DEBIAN_FRONTEND=noninteractive
       apt-get update
       apt-get install -y --no-install-recommends \
-        docker.io docker-buildx make git jq curl ca-certificates \
+        docker.io docker-buildx make git jq curl ca-certificates btrfs-progs \
         clang llvm libbpf-dev linux-tools-common linux-tools-generic \
         qemu-system-arm qemu-system-x86 build-essential pkg-config golang-go rustup
       # The SSH session of Lima starts before this script and does not get a new group.

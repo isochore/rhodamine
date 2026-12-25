@@ -5,7 +5,7 @@
 | Test | Command | Needs | Time |
 | :--- | :--- | :--- | :--- |
 | [Unit tests](#unit-tests) | `go test -race ./...` and `cargo test` | Go, Rust | 1 minute for each, after the first build |
-| [Tests with the real kernel](#tests-with-the-real-kernel) | `hack/linux.sh hack/test-root.sh` | Linux, root, Go, Rust, `jq` | Some minutes |
+| [Tests with the real kernel](#tests-with-the-real-kernel) | `hack/linux.sh hack/test-root.sh` | Linux, root, Go, Rust, `jq`, `btrfs-progs` | Some minutes |
 | [Envoy](#envoy) | `hack/linux.sh test/envoy/run.sh` | Linux, Docker, `wasm32-wasip1`, `jq` | Some minutes for the first build |
 | [Kernel matrix](#kernel-matrix) | `hack/linux.sh test/vmtest/run.sh` | Linux, Docker, QEMU, `cpio` | 2 minutes for each start of a kernel with KVM, 8 to 16 minutes without KVM |
 | [Cluster](#tests-in-a-cluster) | `make kind-up kind-load e2e` | Linux, Docker, Go, Helm | 5 minutes, after the first build of the images |

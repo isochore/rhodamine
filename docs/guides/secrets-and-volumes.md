@@ -85,6 +85,7 @@ The label of a volume applies to the pod before the first open in these conditio
 
 * The node has no process hooks. The column `Hooks` of `kubectl get flownodes` has the value `None`.
 * The volume is in the same file system as the directories of the kubelet. Some storage drivers give a pod a directory of the disk of the node, for example a local path provisioner. The kernel then cannot see from which volume a file comes.
+* A different file system is mounted in the volume, for example a second NFS export.
 * The volume is a block device (`volumeMode: Block`).
 * The pod had a container before the agent knew its volumes. A process could thus read a file before the kernel had the rule for it. This occurs for a pod that is older than the agent. It also occurs for a new pod if the controller sends its configuration late, or if the container runtime does not answer.
 
@@ -132,6 +133,7 @@ The controller keeps only the metadata of Secrets in memory. It reads the data o
 ## Limits
 
 * A volume has one label for all its files. Use one volume for each type of data.
+* A file system that is mounted in a volume after the registration of the pod gives no label. [Limits](../limits.md#data-that-laminar-does-not-see) has the storage types for which this occurs.
 * Data that a pod writes to a volume does not change the label of the volume. If a pod with a high label writes to a shared volume, a second pod that reads the file gets only the declared label. Give the claim the highest label of the pods that write to it.
 * Containers of one pod can exchange data through `emptyDir` volumes. In `SandboxScope` and `ContextLeaseScope`, this has no effect on the result, because the pod has the label. In `TaskScope`, Laminar does not see this exchange.
 * A process can receive an open file from a different process. In `TaskScope`, only the process that opened the file gets the label.

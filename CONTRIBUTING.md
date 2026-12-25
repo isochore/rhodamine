@@ -46,7 +46,7 @@ hack/linux.sh cargo clippy --all-targets -- -D warnings
 hack/linux.sh cargo test
 ```
 
-The first run of the Go tests downloads an API server for the tests. `make test-root` needs `jq`. `make test-envoy` needs Docker, `jq`, and the Rust target `wasm32-wasip1`. The virtual machine has all of these.
+The first run of the Go tests downloads an API server for the tests. `make test-root` needs `jq` and `btrfs-progs`. `make test-envoy` needs Docker, `jq`, and the Rust target `wasm32-wasip1`. The virtual machine has all of these.
 
 [Testing](docs/contributing/testing.md) describes the kernel tests and the tests in a cluster.
 
