@@ -60,6 +60,7 @@ type Datapath struct {
 	memory  []byte
 	labels  []podLabel // view of memory
 	settled bool       // no program can still read an element that this process released
+	sends   bool       // sendPrograms are attached
 }
 
 // taskPrograms run only on kernels that support TaskScope.
@@ -67,6 +68,10 @@ var taskPrograms = []string{
 	coreProgProcessExit, coreProgProcessFork, coreProgSocketDestruct, coreProgSocketGetsockopt, coreProgSocketRecvmsg,
 	coreProgSocketSpliceRead,
 }
+
+// sendPrograms run for each call that sends data on the node. They are thus not
+// attached before the first pod is in TaskScope.
+var sendPrograms = []string{coreProgSendEnd, coreProgInetSendStart, coreProgInet6SendStart}
 
 // unixPrograms use the entries that the process hooks make.
 var unixPrograms = []string{
@@ -139,7 +144,7 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(d.core.Programs)) {
-		if name == coreProgNodeClient {
+		if name == coreProgNodeClient || slices.Contains(sendPrograms, name) {
 			continue
 		}
 		a := attachment{name: name, program: d.core.Programs[name]}
@@ -156,6 +161,11 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 			a.inPlace = func(i *link.Info) bool { return i.Cgroup() != nil && i.Cgroup().CgroupId == cgroupID }
 		}
 		if err := t.apply(a); err != nil {
+			return err
+		}
+	}
+	if earlier[coreProgSendEnd] != nil && d.caps.TaskScope {
+		if err := d.attachSends(t); err != nil {
 			return err
 		}
 	}
@@ -187,6 +197,17 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err := d.core.Maps[coreMapLabels].Put(retiredSlot, corePodLabel{}); err != nil {
 		return fmt.Errorf("activating the labels: %w", err)
 	}
+	return nil
+}
+
+func (d *Datapath) attachSends(t *transaction) error {
+	for _, name := range sendPrograms {
+		p := d.core.Programs[name]
+		if err := t.apply(attachment{name: name, program: p, attach: func() (link.Link, error) { return attachHook(p) }}); err != nil {
+			return err
+		}
+	}
+	d.sends = true
 	return nil
 }
 
@@ -226,7 +247,7 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 	spec.Maps[coreMapLabels].MaxEntries = uint32(cfg.MaxPods)
 	var unused []string
 	if !caps.TaskScope {
-		unused = taskPrograms
+		unused = slices.Concat(taskPrograms, sendPrograms)
 	}
 	if caps.Hooks == HooksNone {
 		unused = slices.Concat(unused, unixPrograms)

@@ -28,6 +28,7 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `unix_dgram_sendmsg`, `unix_dgram_connect` (fentry) | Record if a datagram to a Unix socket has files. | `unix_may_send` runs for both functions and does not know the message. `socket_sendmsg` does not run for each message of `sendmmsg`. |
 | `unix_stream_read_actor`, `unix_stream_splice_actor` (fentry), `__skb_try_recv_datagram` (fexit) | Join the label of the sender into the reader of a Unix socket. | They run for each part of a stream and for each packet, after the wait for the data and before the process gets it. |
 | `unix_sock_destructor` (fentry) | Deletes the record of a Unix socket. | It runs one time, after the last use of the socket. |
+| `inet_sendmsg`, `inet6_sendmsg` (fentry), `sock_send_length` (tracepoint) | In `TaskScope`, record the start and the end of a [call that sends data](#calls-that-send-data). | `socket_sendmsg` does not run for each message of `sendmmsg`, and no LSM hook sees the end of a call. |
 | `sched_process_fork`, `sched_process_exit` (tracepoints) | Copy the label to a child, and delete it at the end. | A child has a copy of the memory of its parent. |
 | `inet_sock_destruct` (fentry) | Deletes the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
 | `tcx/egress`, `tcx/ingress` at the Geneve device | Add and read the [Geneve option](#geneve-option). | Only this device has the outer header. |
@@ -110,7 +111,7 @@ The kernel sets the flag `SKBFL_SHARED_FRAG` for such a packet. For TCP, the pro
 
 The wire proxy reads the data of a process into its own memory before it reads the label, and it sends from that memory. The loopback interface thus does not need the program.
 
-In `TaskScope`, the check uses the labels of the processes that sent data on the socket. If a different process changes the memory, this is an exchange of data between two processes of one pod. The [limits](../limits.md#labels-and-scopes) include this case.
+In `TaskScope`, the second check needs the label that the process has at that time. After such a call, each new label of the process thus [also joins the pod](#calls-that-send-data). If a different process changes the memory, this is an exchange of data between two processes of one pod. The [limits](../limits.md#labels-and-scopes) include this case.
 
 Alternative: deny these system calls. Reason against it: web servers use `sendfile` by default and do not try a different call after an error. Before Linux 6.5, no hook sees the call.
 
@@ -226,18 +227,26 @@ process p calls recvmsg on s:
 process p calls sendmsg on s:
     sent[s] = sent[s] join label of p join label of the pod
     apply the guards to this label; if a guard rejects it: EPERM
+    record that p has an open call on s
+    copy the data into s; the call can wait for space
+    sent[s] = sent[s] join label of p
+    delete the record of the open call
 
 egress packet of s:
-    apply the guards to sent[s] join label of the pod
+    if the packet has data and a process p has an open call on s:
+        apply the guards to sent[s] join label of the pod join label of p
+    else:
+        apply the guards to sent[s] join label of the pod
 ```
 
-Three cases need the parts of this algorithm that look redundant:
+These cases need the parts of the algorithm that look redundant:
 
 * A process can wait in `recvmsg`. The hook ran before the data arrived. The ingress program thus joins the label also into the recorded reader.
 * Two processes can read the same socket after a fork. No hook tells which one gets the next packet, so the label joins the pod.
 * TCP sends old data again, and it can send the data of two processes in one packet. The egress program thus uses the join of all labels that the socket sent, and not the label of the present process.
+* A call can wait for space in the socket. A second thread can then read a secret and write it into the memory that the call copies next. The egress program thus also uses the label that the process has at that time. See [Calls that send data](#calls-that-send-data).
 
-The reader is recorded with an atomic operation before the label of the socket is read. The ingress program writes the label of the socket before it reads the reader. In each sequence, at least one of the two sees the other.
+The programs record the reader before they read the label of the socket. The ingress program writes the label of the socket before it reads the reader. A full memory barrier is between the two steps, so at least one of the two sees the other. The same applies to a process that starts a call and to a program that raises the label of this process.
 
 These rules apply to processes:
 
@@ -245,10 +254,30 @@ These rules apply to processes:
 | :--- | :--- |
 | `fork` | The child starts with the label of the parent. If `tasks` has no space, the label joins the pod. |
 | `exec` | The label stays. The process keeps its open files and its environment. |
-| End of a process | The entry is deleted. The label of the pod does not get it. |
+| End of a process | Its open calls end, and the entry is deleted. The label of the pod does not get it. |
 | Files, shared memory, Unix sockets, loopback connections between processes of the pod | Laminar does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
 
 If a pod changes from `TaskScope` to a different scope, the labels of its processes and of its open flows join the pod. If a pod changes to `TaskScope`, each new label joins the process and also the pod. This continues until the wire proxy confirms the new policy set, because the proxy and the kernel do not change at the same time.
+
+### Calls that send data
+
+The present label of a process applies to the packets of a socket only while the process has an open call on this socket. Data that a process sent before it read a secret thus keeps its label. At the end of a call, the label joins `sent` before the record is deleted, so a packet that leaves at this time sees one of the two. If a process has an open call and no entry in `tasks`, the egress program drops the packet.
+
+For a flow to the wire proxy, the egress program joins the label of the process into `flow_labels` before the proxy gets the packet.
+
+`task_socks` can record the open calls of one process for each socket. In these cases, the programs count in the entry of the process, and each new label of the process also joins the pod:
+
+| Case | End |
+| :--- | :--- |
+| A second process has an open call on the same socket. | The end of the call |
+| A packet refers to the memory of the process: `sendfile`, `splice`, `vmsplice`, `MSG_ZEROCOPY`. | The kernel deletes the socket. For a flow to the wire proxy, it is the end of the process, because the proxy can read the memory after the end of the socket. |
+| The process sends data to a Unix socket of a different governed pod. The reader finds only the label of the pod. | The end of the process |
+
+The programs for the start and the end of a call run for each process of the node that sends data. The agent thus attaches them immediately before it registers the first pod in `TaskScope`. They stay attached when this pod ends.
+
+`sends` contains the open call of each thread. If the agent starts again during a call, the programs can miss the end of this call. The next call of the thread, or the end of the thread, then deletes the record. Until then, the socket has a label that can be too high, but not too low.
+
+The kernel threads of `io_uring` belong to the process that made them, and have its process ID and start time. The same rules thus apply to a request in `io_uring`.
 
 ### Accepted connections
 
@@ -407,7 +436,7 @@ The agent tests each function of the kernel at its start. It does not compare ve
 | Atomic operations that return a value | Loads a program with such an operation. If this fails, the agent cannot run. |
 | LSM programs | Attaches a program to `socket_create`, opens a socket, and reads if the program counted it. The kernel accepts an LSM program also if `bpf` is not in the list of active security modules, but never calls it. |
 | `fmod_ret` programs | The same test, if the LSM test fails. The two types use the same bytecode. |
-| `TaskScope` | One of the two, and the functions of the kernel for `splice` in the type information of the kernel. |
+| `TaskScope` | One of the two. The type information of the kernel must also have the functions for `splice`, the function `inet6_sendmsg`, and the tracepoint `sock_send_length`. |
 | `tcx` | Asks for the programs of the loopback device. |
 
 | Tier | Difference |

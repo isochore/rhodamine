@@ -43,6 +43,11 @@ func (d *Datapath) SetPod(cgroupID uint64, p Pod) error {
 	if p.Flags&TaskScope != 0 && !d.caps.TaskScope {
 		return fmt.Errorf("pod %d: the kernel does not support TaskScope", cgroupID)
 	}
+	if p.Flags&TaskScope != 0 && !d.sends {
+		if err := transact(d.pinPath, d.attachSends); err != nil {
+			return fmt.Errorf("pod %d: %w", cgroupID, err)
+		}
+	}
 	m := d.core.Maps[coreMapPods]
 	var old corePod
 	err := m.Lookup(cgroupID, &old)

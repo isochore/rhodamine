@@ -13,6 +13,10 @@
 /* The initiator of a connection from the proxy with data that lost its label. */
 #define INITIATOR_LOST (~0ULL)
 
+#define SIGKILL 9
+#define MSG_ZEROCOPY 0x4000000
+#define MSG_SPLICE_PAGES 0x8000000
+
 static __always_inline struct task_sock *task_sock_get(__u64 cookie)
 {
 	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie), new = {};
@@ -36,6 +40,16 @@ static __always_inline struct task *task_get(const struct subject *s, __u64 key)
 	return bpf_map_lookup_elem(&tasks, &key);
 }
 
+/* Joins src into a process. A call increases exposed before it reads the label, so one of the two sees the other. */
+static __always_inline int join_task(const struct subject *s, struct task *t, const struct label *src,
+				     const struct remote *from, __u32 pid)
+{
+	if (join(&t->label, src) < 0)
+		return -1;
+	full_barrier();
+	return READ_ONCE(t->exposed) ? join_pod(s, src, from, 0, pid) : 0;
+}
+
 /* Joins src into the calling process, or into its pod if the pod is not in TaskScope. */
 static __always_inline int join_current(const struct subject *s, const struct label *src, const struct remote *from)
 {
@@ -44,7 +58,25 @@ static __always_inline int join_current(const struct subject *s, const struct la
 
 	if (!t)
 		return join_pod(s, src, from, 0, current_tgid());
-	return join(&t->label, src) < 0 ? -1 : 0;
+	return join_task(s, t, src, from, current_tgid());
+}
+
+/* A call of this process sends data that the programs cannot follow. Returns false if the process has no entry. */
+static __always_inline bool expose_current(const struct subject *s)
+{
+	struct remote none = {};
+	struct task *t;
+
+	if (!(s->pod.flags & POD_TASK_SCOPE))
+		return true;
+	t = task_get(s, current_task_key());
+	if (!t) {
+		report_full(s, &bottom, &none);
+		return false;
+	}
+	__sync_fetch_and_add(&t->exposed, 1);
+	full_barrier();
+	return true;
 }
 
 /*
@@ -59,6 +91,7 @@ static __always_inline int assign_received(const struct subject *s, struct task_
 
 	if (join(&t->received, src) < 0)
 		return -1;
+	full_barrier();
 	if (READ_ONCE(t->flags) & TASK_SOCK_SHARED)
 		return join_pod(s, src, from, 0, 0);
 	reader = READ_ONCE(t->reader);
@@ -66,29 +99,22 @@ static __always_inline int assign_received(const struct subject *s, struct task_
 		return 0;
 	/* If the reader ends now, a new process can get this label: too high, never too low. */
 	task = bpf_map_lookup_elem(&tasks, &reader);
-	return task && join(&task->label, src) < 0 ? -1 : 0;
+	return task ? join_task(s, task, src, from, 0) : 0;
 }
 
 /*
- * Records the calling process as the reader. The atomic operations order the
- * record before the read of t->received, so a label cannot pass between them.
+ * Records the calling process as the reader. The caller then reads t->received, and
+ * assign_received does the two steps in the opposite order, so one of the two sees the other.
  */
 static __always_inline void set_reader(const struct subject *s, struct task_sock *t)
 {
 	__u64 key = current_task_key(), old = READ_ONCE(t->reader);
 
-	if (!task_get(s, key)) {
+	if (!task_get(s, key) ||
+	    (old != key && ((old && bpf_map_lookup_elem(&tasks, &old)) ||
+			    __sync_val_compare_and_swap(&t->reader, old, key) != old)))
 		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
-		return;
-	}
-	if (old == key)
-		return;
-	if (old && bpf_map_lookup_elem(&tasks, &old)) {
-		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
-		return;
-	}
-	if (__sync_val_compare_and_swap(&t->reader, old, key) != old)
-		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
+	full_barrier();
 }
 
 struct endpoints {
@@ -211,32 +237,173 @@ static __always_inline bool before_receive(const struct subject *s, const struct
 	return !join_current(s, &src.label, &e.remote);
 }
 
-/* Runs before a process sends data. l is the label of the process. */
-static __always_inline bool before_send(const struct subject *s, struct sock *sk, const struct remote *to,
-					const struct label *l)
+/*
+ * Joins the label of a process into the label of its data on a flow with the proxy. It
+ * comes after the join into t->sent, which start_labels reads after it set the initiator.
+ * The proxy deletes the label at the end of the connection, or it finds no label and ends
+ * it. If it deletes the label now, a new flow can get l: too high, never too low.
+ */
+static __always_inline bool join_proxied(const struct task_sock *t, const struct label *l)
 {
-	struct task_sock *t;
 	struct label *sent;
 	__u64 initiator;
+
+	full_barrier();
+	initiator = READ_ONCE(t->initiator);
+	if (!initiator)
+		return true;
+	sent = find_flow_label(initiator, FLOW_FROM_PROCESS);
+	return !sent || join(sent, l) >= 0;
+}
+
+/*
+ * No packet of a socket exists after its end. The proxy is an exception, because it can
+ * read the memory of the process later.
+ */
+static __always_inline void release_memory(const struct task_sock *t)
+{
+	__u64 key = t->memory;
+	struct task *task;
+
+	if (!key || t->initiator)
+		return;
+	task = bpf_map_lookup_elem(&tasks, &key);
+	if (task)
+		__sync_fetch_and_sub(&task->exposed, 1);
+}
+
+static __always_inline struct send *find_send(__u64 flags)
+{
+	return bpf_task_storage_get(&sends, bpf_get_current_task_btf(), 0, flags);
+}
+
+/* Runs before a process sends data. Adds the label of the process to l. */
+static __always_inline bool before_send(const struct subject *s, struct sock *sk, const struct msghdr *msg,
+					const struct remote *to, struct label *l)
+{
+	__u64 key = current_task_key();
+	struct task_sock *t;
+	struct task *task;
 
 	if (is_mptcp(sk))
 		return false;
 	t = task_sock_get(bpf_get_socket_cookie(sk));
-	if (!t) {
+	task = task_get(s, key);
+	if (!t || !task || !find_send(BPF_LOCAL_STORAGE_GET_F_CREATE)) {
 		report_full(s, l, to);
 		return false;
 	}
-	if (join(&t->sent, l) < 0)
-		return false;
-	initiator = READ_ONCE(t->initiator);
-	if (initiator == INITIATOR_LOST)
-		return false;
-	if (!initiator)
+	/* The process can change this memory until the last packet of the socket left the pod. */
+	if (msg->msg_flags & (MSG_ZEROCOPY | MSG_SPLICE_PAGES)) {
+		__sync_fetch_and_add(&task->exposed, 1);
+		if (__sync_val_compare_and_swap(&t->memory, 0, key) == key)
+			__sync_fetch_and_sub(&task->exposed, 1);
+	}
+	full_barrier();
+	merge(l, &task->label);
+	return join(&t->sent, l) >= 0 && join_proxied(t, l) && READ_ONCE(t->initiator) != INITIATOR_LOST;
+}
+
+/* Joins the label of the calling process into the data that a socket sent. */
+static __always_inline bool join_sent_data(struct task_sock *t, const struct task *task)
+{
+	struct label l = bottom;
+
+	full_barrier();
+	merge(&l, &task->label);
+	return join(&t->sent, &l) >= 0 && join_proxied(t, &l);
+}
+
+/*
+ * The packets of the last call of this thread can leave later, so the socket gets the
+ * label that the process has now. If this fails, the call stays open: the egress program
+ * continues to use the label of the process, and drops the packets if it does not exist.
+ */
+static __always_inline bool end_send(struct send *send)
+{
+	struct task_sock *t;
+	struct task *task;
+	__u64 cookie, key;
+
+	if (!send || !send->cookie)
 		return true;
-	/*
-	 * The proxy deleted the label at the end of the connection, or it finds no label and
-	 * ends it. If it deletes the label now, a new flow can get l: too high, never too low.
-	 */
-	sent = find_flow_label(initiator, FLOW_FROM_PROCESS);
-	return !sent || join(sent, l) >= 0;
+	key = current_task_key();
+	cookie = send->cookie;
+	task = bpf_map_lookup_elem(&tasks, &key);
+	t = bpf_map_lookup_elem(&task_socks, &cookie);
+	if (!task || (t && !join_sent_data(t, task)))
+		return false;
+	send->cookie = 0;
+	if (!send->counted) {
+		__sync_fetch_and_sub(&task->exposed, 1);
+	} else if (t) {
+		bpf_spin_lock(&t->lock);
+		t->calls--;
+		bpf_spin_unlock(&t->lock);
+	}
+	return true;
+}
+
+/*
+ * A call can wait and then copy data that is newer than its hook. While it runs, the
+ * egress program thus uses the present label of the process. The socket has space for one
+ * process. If a different process has a call at the same time, each new label of that
+ * process also joins the pod. The hook cannot count the calls, because sendmmsg does not
+ * run it for each message.
+ */
+static __always_inline void start_send(const struct sock *sk)
+{
+	struct send *send = find_send(0);
+	struct task_sock *t;
+	struct task *task;
+	__u64 cookie, key;
+	bool ended;
+
+	if (!send)
+		return;
+	/* The end of the last call can be missing if the agent started again. */
+	ended = end_send(send);
+	cookie = BPF_CORE_READ(sk, __sk_common.skc_cookie.counter);
+	key = current_task_key();
+	task = bpf_map_lookup_elem(&tasks, &key);
+	t = bpf_map_lookup_elem(&task_socks, &cookie);
+	if (!t || !task)
+		return;
+	bpf_spin_lock(&t->lock);
+	send->counted = !t->calls || t->writer == key;
+	if (send->counted) {
+		t->writer = key;
+		t->calls++;
+	}
+	bpf_spin_unlock(&t->lock);
+	send->cookie = cookie;
+	if (!send->counted) {
+		__sync_fetch_and_add(&task->exposed, 1);
+		ended = join_sent_data(t, task) && ended;
+	}
+	/* fentry cannot deny the call. */
+	if (!ended)
+		bpf_send_signal(SIGKILL);
+}
+
+/*
+ * Adds the label of a process that has a call on the socket. A call joins its label into
+ * t->sent before it ends, so read t->sent after this function. Returns -1 if the label is
+ * not known.
+ */
+static __always_inline int merge_writer(const struct task_sock *t, struct label *out)
+{
+	struct task *task;
+	__u64 writer;
+
+	if (READ_ONCE(t->calls)) {
+		writer = READ_ONCE(t->writer);
+		task = bpf_map_lookup_elem(&tasks, &writer);
+		if (task)
+			merge(out, &task->label);
+		else if (READ_ONCE(t->calls))
+			return -1;
+	}
+	full_barrier();
+	return 0;
 }

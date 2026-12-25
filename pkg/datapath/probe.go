@@ -166,14 +166,15 @@ func ignoreUnsupported(err error) error {
 	return err
 }
 
-// hasTaskScope reports whether each send on a socket calls the sendmsg hook.
-// Before splice_to_socket, sendfile did not.
+// hasTaskScope reports whether each send on a socket calls the sendmsg hook, and
+// whether the kernel has the functions of sendPrograms. Before splice_to_socket,
+// sendfile did not call the hook.
 func hasTaskScope() (bool, error) {
 	types, err := btf.LoadKernelSpec()
 	if err != nil {
 		return false, err
 	}
-	for _, name := range []string{"splice_to_socket", "sock_splice_read"} {
+	for _, name := range []string{"splice_to_socket", "sock_splice_read", "inet6_sendmsg", "btf_trace_sock_send_length"} {
 		if _, err := types.AnyTypesByName(name); errors.Is(err, btf.ErrNotFound) {
 			return false, nil
 		} else if err != nil {

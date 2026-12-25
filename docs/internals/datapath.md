@@ -12,7 +12,7 @@ A change of the datapath must keep these invariants:
 
 1. A label in the kernel only rises. No program and no component writes a lower label over a higher one.
 2. The label of data is complete in the label of its receiver before the receiver can read the data.
-3. A program reads the label of a sender after the data is in the packet or in the system call. After the last check, the sender cannot change the data. See [Memory that a packet shares with its sender](datapath-flows.md#memory-that-a-packet-shares-with-its-sender).
+3. A program reads the label of a sender after the data is in the packet or in the system call. After the last check, the sender cannot change the data. See [Memory that a packet shares with its sender](datapath-flows.md#memory-that-a-packet-shares-with-its-sender) and [Calls that send data](datapath-flows.md#calls-that-send-data).
 4. If a program does not know a label or a rule, it denies the operation.
 5. A packet gets the rules of exactly one policy set.
 
@@ -51,12 +51,13 @@ All maps are pinned in `/sys/fs/bpf/laminar`. Addresses in keys have 16 bytes, a
 | `listeners` | Socket hash, 4,096 | Address of a pod | Inbound listener of the wire proxy |
 | `heartbeat` | Array, memory-mapped, 1 | | Last time that the wire proxy was active |
 | `volumes` | Hash, 16,384 | Cgroup ID, device number | Label |
-| `tasks` | Hash, 131,072 | Process ID and start time of the process | Label of the process |
-| `task_socks` | Hash, 262,144 | Socket cookie | Labels of the sent and of the received data, reader, flags |
+| `tasks` | Hash, 131,072 | Process ID and start time of the process | Label of the process, and the number of reasons why a new label also joins the pod |
+| `task_socks` | Hash, 262,144 | Socket cookie | Labels of the sent and of the received data, reader, process with open calls, flags |
 | `flow_labels` | Hash, 262,144 | Socket cookie, direction | Label of the data between a process and the wire proxy |
 | `moves` | Array, 1 | | Number of times that compartments moved to different bits |
 | `clients` | LRU hash, 16,384 | Socket cookie | Type of the client: process of the node, or other |
 | `unix_socks` | Hash, 65,536 | Socket cookie | The pod that uses a Unix socket, and the pod at the other end |
+| `sends` | Task storage | Thread | The open call of the thread that sends data in `TaskScope` |
 | `file_senders` | Task storage | Thread | 0 if the present datagram of the thread to a Unix socket has no files |
 | `geneve_keys` | Hash, 2 | Key epoch modulo 2 | Key, end of the validity |
 | `events` | Ring buffer, 1 MiB | | Events for the agent |
@@ -74,14 +75,14 @@ This table shows who changes a map, and what occurs if it has no space:
 | `flows`, `flow_labels` | Programs, wire proxy | The new connection fails. |
 | `listeners` | Wire proxy | The wire proxy does not confirm the pod, and the agent does not register it. |
 | `volumes` | Agent | The label of the volume joins the pod directly. |
-| `tasks` | Programs | The label joins the pod in place of the process. |
+| `tasks` | Programs | The label joins the pod in place of the process. A process without an entry cannot send data. |
 | `task_socks` | Programs | The system call fails. For an accepted connection from the proxy, the pod gets the label. |
 | `unix_socks` | Programs | `connect` to a Unix socket of a different pod fails if one of the two pods is governed. |
 | `geneve_keys`, `moves`, `heartbeat` | Agent, and the wire proxy for `heartbeat` | These maps have a fixed number of entries. |
 | `clients`, `throttle` | Programs | The kernel removes the oldest entry. |
 | `events` | Programs | The event is lost, and `lost_events` counts it. |
 
-If an operation fails for this reason, the program also sends the event `MAP_FULL`. If `tasks` is full, no operation fails, and the program sends no event.
+If an operation fails for this reason, the program also sends the event `MAP_FULL`. If `tasks` is full and a process receives data, no operation fails, and the program sends no event.
 
 A map that contains a label is never an LRU map. An LRU map removes an old entry to get space for a new one. For a label, this is a silent change to $\bot$. The two LRU maps have no labels. After a removal from `throttle`, an event occurs two times. After a removal from `clients`, the guards apply to a connection that did not need them.
 

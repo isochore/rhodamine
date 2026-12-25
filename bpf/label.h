@@ -22,6 +22,14 @@
 static const struct label bottom = {.integrity = 255};
 static const struct label top = {.secrecy = 255, .compartments = ~0ULL};
 
+/* On arm64, an atomic operation without a result, a compare-and-swap that fails, and a lookup give no order. */
+static __always_inline void full_barrier(void)
+{
+	__u32 barrier = 0;
+
+	__sync_lock_test_and_set(&barrier, 1);
+}
+
 static __always_inline __u64 *tiers(const struct label *l)
 {
 	return (__u64 *)l;

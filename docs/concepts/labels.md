@@ -155,6 +155,7 @@ If Laminar cannot assign data to one process, the label of the data goes to the 
 
 * The node must have process hooks and Linux 6.6 or later. On other nodes, the pod uses `SandboxScope`. The column `TaskScope` of `kubectl get flownodes` shows the result for each node.
 * Processes of one pod can still exchange data through files, shared memory, Unix sockets, and loopback connections. Laminar does not see this. Use `TaskScope` only if the processes do not exchange sensitive data in these ways.
+* The kernel can read the memory of a process after some calls that send data, for example `sendfile`. While this is possible, each new label of the process also goes to the pod. See [Labels and scopes](../limits.md#labels-and-scopes).
 * A process can receive UDP from a Service, or from an address that is not a governed pod. It can then also get the label of a different direct packet to the same pod. See [Addresses of a Service](../limits.md#addresses-of-a-service).
 
 ### ContextLeaseScope

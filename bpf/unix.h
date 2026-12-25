@@ -9,10 +9,8 @@
 
 #include "task.h"
 
-#define SIGKILL 9
 #define SOL_SOCKET 1
 #define SCM_CREDENTIALS 2
-#define MSG_SPLICE_PAGES 0x8000000
 
 /*
  * Returns NULL if both ends of the connection are in one pod. Only a connection between

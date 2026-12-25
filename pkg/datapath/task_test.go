@@ -4,10 +4,12 @@ package datapath
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -203,6 +205,212 @@ func TestTaskScopeExec(t *testing.T) {
 	replaced.netns, replaced.v4 = worker.netns, worker.v4
 	if canSend(t, replaced, sink) {
 		t.Error("the process can send after exec()")
+	}
+}
+
+// A call that waits for space copies data that is newer than its hook.
+func TestTaskScopeLabelDuringSend(t *testing.T) {
+	const size = 64 << 20 // more than the buffers of both sockets
+	n, p, source, sink := proxiedNode(t)
+	other := n.governed(t, "other", 0)
+	proxy := n.proxy(t, n.wire(t, p), unix.SOCK_STREAM, loopback4, wirePort)
+	for name, connect := range map[string]func(t *testing.T, worker *process) (client, remote *sock){
+		"direct": func(t *testing.T, worker *process) (client, remote *sock) {
+			return open(t, worker, sink, unix.SOCK_STREAM)
+		},
+		"through the proxy": func(t *testing.T, worker *process) (client, remote *sock) {
+			client = worker.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+			if err := client.connect(netip.AddrPortFrom(redirected, 80)); err != nil {
+				t.Fatal(err)
+			}
+			remote, _ = proxy.accept(t)
+			return client, remote
+		},
+		"Unix socket": func(t *testing.T, worker *process) (client, remote *sock) {
+			client, remote, _ = openUnix(t, worker, other.process, unix.SOCK_STREAM)
+			return client, remote
+		},
+	} {
+		for _, writers := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s, %d writers", name, writers), func(t *testing.T) {
+				n.Reset(p.slot)
+				worker := p.spawn(t)
+				labeled, secrets := open(t, worker, source, unix.SOCK_STREAM)
+				client, remote := connect(t, worker)
+				fd := client.fd
+				if writers == 2 {
+					// The first process has a call on the socket until its end.
+					first := p.spawn(t)
+					inherited := first.must(t, Call{Op: "inherit", FD: fd, Value: worker.pid}).N
+					go first.do(Call{Op: "send memory", FD: inherited, Value: size})
+					eventually(t, "the first call", func() bool { return first.waits(t, unix.SYS_SENDMSG) })
+				}
+				sent := make(chan Result, 1)
+				go func() { sent <- worker.do(Call{Op: "send memory", FD: fd, Value: size}) }()
+				eventually(t, "the call", func() bool { return worker.waits(t, unix.SYS_SENDMSG) })
+				if err := secrets.send("secret"); err != nil {
+					t.Fatal(err)
+				}
+				labeled.mustReceive(t, "secret")
+				worker.must(t, Call{Op: "change memory", Data: []byte("secret")})
+				got := remote.p.do(Call{Op: "drain", FD: remote.fd, Data: []byte("secret"), Timeout: silence})
+				received := len(got.Data) != 0
+				switch name {
+				case "direct":
+					if received {
+						t.Error("the sink received the secret")
+					}
+				case "through the proxy":
+					l, _ := n.flowLabel(t, client.cookie(t), fromProcess)
+					if l = l.Join(n.Label(p.slot)); received && l != secret {
+						t.Errorf("the proxy finds the label %+v for the secret", l)
+					}
+				case "Unix socket":
+					if l := n.Label(other.slot); received && l != secret {
+						t.Errorf("the other pod received the secret with the label %+v", l)
+					}
+				}
+				if name != "direct" && writers == 1 && !received {
+					t.Errorf("the data did not arrive after %d bytes", got.N)
+				}
+				if l := n.Label(p.slot); name != "Unix socket" && writers == 1 && l != lattice.Bottom {
+					t.Errorf("the label of the pod = %+v, want the bottom label", l)
+				}
+			})
+		}
+	}
+}
+
+// These programs would make each send() on the node slower.
+func TestTaskScopeAttachesSendPrograms(t *testing.T) {
+	n := newNode(t)
+	if !n.caps.TaskScope {
+		t.Skip("the kernel does not support TaskScope")
+	}
+	n.policy(t, policyID, guard(everyIPv4, denySecret()))
+	for _, step := range []struct {
+		name string
+		do   func()
+		want bool
+	}{
+		{"a pod in SandboxScope", func() { n.governed(t, "sandbox", 0) }, false},
+		{"a pod in TaskScope", func() { n.governed(t, "tasks", TaskScope) }, true},
+		{"a restart", func() { n.load(t) }, true},
+	} {
+		step.do()
+		for _, name := range sendPrograms {
+			if _, err := os.Stat(filepath.Join(n.cfg.PinPath, linkDir, name)); (err == nil) != step.want {
+				t.Errorf("after %s: %s: %v, want attached = %t", step.name, name, err, step.want)
+			}
+		}
+	}
+}
+
+// The programs that see the end of a call can be different from those that saw its start.
+func TestTaskScopeSendDuringRestart(t *testing.T) {
+	n, p, source, sink := taskNode(t)
+	for _, labeled := range []bool{true, false} {
+		worker := p.spawn(t)
+		client, remote := open(t, worker, sink, unix.SOCK_STREAM)
+		inherited := p.must(t, Call{Op: "inherit", FD: client.fd, Value: worker.pid}).N
+		go worker.do(Call{Op: "send memory", FD: client.fd, Value: 64 << 20})
+		eventually(t, "the call", func() bool { return worker.waits(t, unix.SYS_SENDMSG) })
+		n.load(t)
+		if labeled {
+			from, secrets := open(t, worker, source, unix.SOCK_STREAM)
+			if err := secrets.send("secret"); err != nil {
+				t.Fatal(err)
+			}
+			from.mustReceive(t, "secret")
+			worker.must(t, Call{Op: "change memory", Data: []byte("secret")})
+		} else {
+			if err := unix.Kill(worker.pid, unix.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the end of the process", func() bool { return errors.Is(unix.Kill(worker.pid, 0), unix.ESRCH) })
+			go p.do(Call{Op: "send", FD: inherited, Data: []byte("secret")})
+		}
+		got := sink.do(Call{Op: "drain", FD: remote.fd, Data: []byte("secret"), Timeout: silence})
+		if received := len(got.Data) != 0; received == labeled {
+			t.Errorf("the sink received data = %t, the label of the process increased = %t", received, labeled)
+		}
+	}
+}
+
+// Data that a process sent before it read the secret is not secret.
+func TestTaskScopeLabelAfterSend(t *testing.T) {
+	const size = 1 << 20
+	n, p, source, sink := taskNode(t)
+	worker := p.spawn(t)
+	labeled, secrets := open(t, worker, source, unix.SOCK_STREAM)
+	client, remote := open(t, worker, sink, unix.SOCK_STREAM)
+	sent := client.p.must(t, Call{Op: "send memory", FD: client.fd, Value: size, Type: unix.MSG_DONTWAIT}).N
+	if err := secrets.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	labeled.mustReceive(t, "secret")
+	if got := sink.do(Call{Op: "drain", FD: remote.fd, Data: []byte("secret"), Timeout: silence}).N; got != sent {
+		t.Errorf("the sink received %d bytes, want %d", got, sent)
+	}
+	if canSend(t, worker, sink) {
+		t.Error("the process can send after it read the secret")
+	}
+	if l := n.Label(p.slot); l != lattice.Bottom {
+		t.Errorf("the label of the pod = %+v, want the bottom label", l)
+	}
+}
+
+// A packet can refer to the memory of the process until the end of the socket.
+func TestTaskScopeSharedPages(t *testing.T) {
+	const size, calls = 32 << 10, 8 // more than the buffer of the receiver
+	n, p, source, sink := taskNode(t)
+	if err := n.AttachNetns(p.netns, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"sendfile", "vmsplice", "zerocopy"} {
+		for _, closed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, closed = %t", method, closed), func(t *testing.T) {
+				n.Reset(p.slot)
+				worker := p.spawn(t)
+				labeled, secrets := open(t, worker, source, unix.SOCK_STREAM)
+				client, remote := open(t, worker, sink, unix.SOCK_STREAM)
+				cookie := client.cookie(t)
+				client.set(t, unix.SOL_SOCKET, unix.SO_SNDBUF, size*calls)
+				file := worker.file(t, strings.Repeat("p", size))
+				for range calls {
+					if err := client.sendPages(method, file, size); err != nil {
+						t.Fatal(err)
+					}
+				}
+				drain := Call{Op: "drain", FD: remote.fd, Data: []byte("s"), Timeout: silence}
+				want := secret
+				if closed {
+					want = lattice.Bottom
+					client.close(t)
+					if got := sink.must(t, drain).N; got != size*calls {
+						t.Errorf("the sink received %d bytes, want %d", got, size*calls)
+					}
+					remote.close(t)
+					eventually(t, "the end of the socket", func() bool {
+						return errors.Is(n.core.Maps[coreMapTaskSocks].Lookup(cookie, new(coreTaskSock)), ebpf.ErrKeyNotExist)
+					})
+				}
+				if err := secrets.send("secret"); err != nil {
+					t.Fatal(err)
+				}
+				labeled.mustReceive(t, "secret")
+				if got := n.Label(p.slot); got != want {
+					t.Errorf("the label of the pod = %+v, want %+v", got, want)
+				}
+				if closed {
+					return
+				}
+				worker.write(t, file, strings.Repeat("s", size))
+				if got := sink.must(t, drain); len(got.Data) != 0 {
+					t.Error("the sink received data from after the change of the label")
+				}
+			})
+		}
 	}
 }
 

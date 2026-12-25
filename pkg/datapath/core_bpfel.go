@@ -197,10 +197,17 @@ type coreRuleKey struct {
 	Addr      coreAddr
 }
 
+type coreSend struct {
+	_       structs.HostLayout
+	Cookie  uint64
+	Counted uint64
+}
+
 type coreTask struct {
 	_        structs.HostLayout
 	Label    coreLabel
 	CgroupId uint64
+	Exposed  uint64
 }
 
 type coreTaskSock struct {
@@ -209,8 +216,15 @@ type coreTaskSock struct {
 	Received  coreLabel
 	Reader    uint64
 	Initiator uint64
+	Writer    uint64
+	Memory    uint64
 	Flags     uint32
-	Pad       uint32
+	Calls     uint32
+	Lock      struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Pad uint32
 }
 
 type coreThrottleKey struct {
@@ -255,6 +269,7 @@ const (
 	coreMapPods                 = "pods"
 	coreMapProxied              = "proxied"
 	coreMapRules                = "rules"
+	coreMapSends                = "sends"
 	coreMapSocks                = "socks"
 	coreMapTaskSocks            = "task_socks"
 	coreMapTasks                = "tasks"
@@ -270,6 +285,8 @@ const (
 	coreProgFileOpen            = "file_open"
 	coreProgGetpeername4        = "getpeername4"
 	coreProgGetpeername6        = "getpeername6"
+	coreProgInet6SendStart      = "inet6_send_start"
+	coreProgInetSendStart       = "inet_send_start"
 	coreProgIngress             = "ingress"
 	coreProgMoveCompartments    = "move_compartments"
 	coreProgNodeClient          = "node_client"
@@ -277,6 +294,7 @@ const (
 	coreProgProcessFork         = "process_fork"
 	coreProgRecvmsg4            = "recvmsg4"
 	coreProgRecvmsg6            = "recvmsg6"
+	coreProgSendEnd             = "send_end"
 	coreProgSendmsg4            = "sendmsg4"
 	coreProgSendmsg6            = "sendmsg6"
 	coreProgSockOps             = "sock_ops"
@@ -371,6 +389,8 @@ type coreProgramSpecs struct {
 	FileOpen            *ebpf.ProgramSpec `ebpf:"file_open"`
 	Getpeername4        *ebpf.ProgramSpec `ebpf:"getpeername4"`
 	Getpeername6        *ebpf.ProgramSpec `ebpf:"getpeername6"`
+	Inet6SendStart      *ebpf.ProgramSpec `ebpf:"inet6_send_start"`
+	InetSendStart       *ebpf.ProgramSpec `ebpf:"inet_send_start"`
 	Ingress             *ebpf.ProgramSpec `ebpf:"ingress"`
 	MoveCompartments    *ebpf.ProgramSpec `ebpf:"move_compartments"`
 	NodeClient          *ebpf.ProgramSpec `ebpf:"node_client"`
@@ -378,6 +398,7 @@ type coreProgramSpecs struct {
 	ProcessFork         *ebpf.ProgramSpec `ebpf:"process_fork"`
 	Recvmsg4            *ebpf.ProgramSpec `ebpf:"recvmsg4"`
 	Recvmsg6            *ebpf.ProgramSpec `ebpf:"recvmsg6"`
+	SendEnd             *ebpf.ProgramSpec `ebpf:"send_end"`
 	Sendmsg4            *ebpf.ProgramSpec `ebpf:"sendmsg4"`
 	Sendmsg6            *ebpf.ProgramSpec `ebpf:"sendmsg6"`
 	SockOps             *ebpf.ProgramSpec `ebpf:"sock_ops"`
@@ -419,6 +440,7 @@ type coreMapSpecs struct {
 	Pods        *ebpf.MapSpec `ebpf:"pods"`
 	Proxied     *ebpf.MapSpec `ebpf:"proxied"`
 	Rules       *ebpf.MapSpec `ebpf:"rules"`
+	Sends       *ebpf.MapSpec `ebpf:"sends"`
 	Socks       *ebpf.MapSpec `ebpf:"socks"`
 	TaskSocks   *ebpf.MapSpec `ebpf:"task_socks"`
 	Tasks       *ebpf.MapSpec `ebpf:"tasks"`
@@ -489,6 +511,7 @@ type coreMaps struct {
 	Pods        *ebpf.Map `ebpf:"pods"`
 	Proxied     *ebpf.Map `ebpf:"proxied"`
 	Rules       *ebpf.Map `ebpf:"rules"`
+	Sends       *ebpf.Map `ebpf:"sends"`
 	Socks       *ebpf.Map `ebpf:"socks"`
 	TaskSocks   *ebpf.Map `ebpf:"task_socks"`
 	Tasks       *ebpf.Map `ebpf:"tasks"`
@@ -514,6 +537,7 @@ func (m *coreMaps) Close() error {
 		m.Pods,
 		m.Proxied,
 		m.Rules,
+		m.Sends,
 		m.Socks,
 		m.TaskSocks,
 		m.Tasks,
@@ -563,6 +587,8 @@ type corePrograms struct {
 	FileOpen            *ebpf.Program `ebpf:"file_open"`
 	Getpeername4        *ebpf.Program `ebpf:"getpeername4"`
 	Getpeername6        *ebpf.Program `ebpf:"getpeername6"`
+	Inet6SendStart      *ebpf.Program `ebpf:"inet6_send_start"`
+	InetSendStart       *ebpf.Program `ebpf:"inet_send_start"`
 	Ingress             *ebpf.Program `ebpf:"ingress"`
 	MoveCompartments    *ebpf.Program `ebpf:"move_compartments"`
 	NodeClient          *ebpf.Program `ebpf:"node_client"`
@@ -570,6 +596,7 @@ type corePrograms struct {
 	ProcessFork         *ebpf.Program `ebpf:"process_fork"`
 	Recvmsg4            *ebpf.Program `ebpf:"recvmsg4"`
 	Recvmsg6            *ebpf.Program `ebpf:"recvmsg6"`
+	SendEnd             *ebpf.Program `ebpf:"send_end"`
 	Sendmsg4            *ebpf.Program `ebpf:"sendmsg4"`
 	Sendmsg6            *ebpf.Program `ebpf:"sendmsg6"`
 	SockOps             *ebpf.Program `ebpf:"sock_ops"`
@@ -603,6 +630,8 @@ func (p *corePrograms) Close() error {
 		p.FileOpen,
 		p.Getpeername4,
 		p.Getpeername6,
+		p.Inet6SendStart,
+		p.InetSendStart,
 		p.Ingress,
 		p.MoveCompartments,
 		p.NodeClient,
@@ -610,6 +639,7 @@ func (p *corePrograms) Close() error {
 		p.ProcessFork,
 		p.Recvmsg4,
 		p.Recvmsg6,
+		p.SendEnd,
 		p.Sendmsg4,
 		p.Sendmsg6,
 		p.SockOps,

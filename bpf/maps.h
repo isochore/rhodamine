@@ -51,6 +51,7 @@ struct locked_state {
 struct task {
 	struct label label;
 	__u64 cgroup_id; /* of the pod */
+	__u64 exposed;	 /* if not 0, each new label also joins the pod: a call sends data that no socket entry follows */
 };
 
 enum task_sock_flag {
@@ -64,8 +65,18 @@ struct task_sock {
 	struct label received; /* join of the labels of the data */
 	__u64 reader;	       /* key in tasks of the process that reads the socket */
 	__u64 initiator;       /* cookie of the socket that started the flow with wire; 0 = no flow */
+	__u64 writer;	       /* key in tasks of the process that calls belong to */
+	__u64 memory;	       /* key in tasks of the process whose memory the packets of the socket can refer to */
 	__u32 flags;	       /* enum task_sock_flag */
+	__u32 calls;	       /* calls of the writer that can still copy data */
+	struct bpf_spin_lock lock; /* of writer and calls */
 	__u32 pad;
+};
+
+/* The last call of a thread that sends data in TaskScope. */
+struct send {
+	__u64 cookie;  /* of the socket; 0 = the call ended */
+	__u64 counted; /* 1: in calls of the socket, 0: in exposed of the process */
 };
 
 /* The pods of a connection between the Unix sockets of two pods. */
@@ -211,6 +222,14 @@ struct {
 	__type(value, struct task_sock);
 } task_socks SEC(".maps");
 
+/* Only the threads that send data in TaskScope have an entry. */
+struct {
+	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, struct send);
+} sends SEC(".maps");
+
 /* The key is the socket cookie. A connection has one entry for each end. */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -270,12 +289,10 @@ struct {
 static __always_inline void *find_entry(void *map, const void *key)
 {
 	void *value = bpf_map_lookup_elem(map, key);
-	__u32 barrier = 0;
 
 	if (value)
 		return value;
-	/* A lookup is no barrier on arm64. An atomic operation with a result is one. */
-	__sync_lock_test_and_set(&barrier, 1);
+	full_barrier();
 	return bpf_map_lookup_elem(map, key);
 }
 
@@ -296,14 +313,13 @@ static __always_inline int read_entry(void *map, const void *key, __u64 *copy, i
 {
 	for (int i = 0; i < READ_ATTEMPTS; i++) {
 		__u64 *value = find_entry(map, key), *again, changed;
-		__u32 barrier = 0;
 
 		if (!value)
 			return 0;
 #pragma clang loop unroll(full)
 		for (int j = 0; j < words; j++)
 			copy[j] = READ_ONCE(value[j]);
-		__sync_lock_test_and_set(&barrier, 1);
+		full_barrier();
 		again = bpf_map_lookup_elem(map, key);
 		if (!again)
 			continue;

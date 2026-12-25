@@ -146,10 +146,17 @@ type geneveRuleKey struct {
 	Addr      geneveAddr
 }
 
+type geneveSend struct {
+	_       structs.HostLayout
+	Cookie  uint64
+	Counted uint64
+}
+
 type geneveTask struct {
 	_        structs.HostLayout
 	Label    geneveLabel
 	CgroupId uint64
+	Exposed  uint64
 }
 
 type geneveTaskSock struct {
@@ -158,8 +165,15 @@ type geneveTaskSock struct {
 	Received  geneveLabel
 	Reader    uint64
 	Initiator uint64
+	Writer    uint64
+	Memory    uint64
 	Flags     uint32
-	Pad       uint32
+	Calls     uint32
+	Lock      struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Pad uint32
 }
 
 type geneveThrottleKey struct {
@@ -206,6 +220,7 @@ const (
 	geneveMapPods                = "pods"
 	geneveMapProxied             = "proxied"
 	geneveMapRules               = "rules"
+	geneveMapSends               = "sends"
 	geneveMapSocks               = "socks"
 	geneveMapTaskSocks           = "task_socks"
 	geneveMapTasks               = "tasks"
@@ -293,6 +308,7 @@ type geneveMapSpecs struct {
 	Pods         *ebpf.MapSpec `ebpf:"pods"`
 	Proxied      *ebpf.MapSpec `ebpf:"proxied"`
 	Rules        *ebpf.MapSpec `ebpf:"rules"`
+	Sends        *ebpf.MapSpec `ebpf:"sends"`
 	Socks        *ebpf.MapSpec `ebpf:"socks"`
 	TaskSocks    *ebpf.MapSpec `ebpf:"task_socks"`
 	Tasks        *ebpf.MapSpec `ebpf:"tasks"`
@@ -354,6 +370,7 @@ type geneveMaps struct {
 	Pods         *ebpf.Map `ebpf:"pods"`
 	Proxied      *ebpf.Map `ebpf:"proxied"`
 	Rules        *ebpf.Map `ebpf:"rules"`
+	Sends        *ebpf.Map `ebpf:"sends"`
 	Socks        *ebpf.Map `ebpf:"socks"`
 	TaskSocks    *ebpf.Map `ebpf:"task_socks"`
 	Tasks        *ebpf.Map `ebpf:"tasks"`
@@ -381,6 +398,7 @@ func (m *geneveMaps) Close() error {
 		m.Pods,
 		m.Proxied,
 		m.Rules,
+		m.Sends,
 		m.Socks,
 		m.TaskSocks,
 		m.Tasks,

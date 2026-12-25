@@ -69,6 +69,8 @@ hack/linux.sh go generate ./pkg/datapath
 
 A program must pass the verifier of each kernel that has its features, from 5.15. The verifiers are different: a program can pass on 6.12 and fail on 5.15. Run the [kernel matrix](testing.md#kernel-matrix) for each change in `bpf/`.
 
+If two programs each write a value and then read the value of the other one, call `full_barrier` between the two steps. On arm64, an atomic operation has no memory order if the program does not use its result.
+
 ### Change a map
 
 The maps stay in the kernel during an upgrade, and the new agent copies the entries if the size of a value changed. `newMapCopy` in `pkg/datapath/copy.go` gives these rules:

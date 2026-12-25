@@ -174,8 +174,11 @@ static __always_inline struct sock_state *find_state(struct bpf_sock *sk)
 	return sk ? bpf_sk_storage_get(&socks, sk, 0, 0) : NULL;
 }
 
-/* The label of the data that a socket of a pod sends. Returns -1 if the slot does not exist. */
-static __always_inline int packet_label(struct __sk_buff *skb, const struct subject *s, struct label *out)
+/*
+ * The label of the data that a socket of a pod sends. Returns -1 if it is not known. A
+ * packet without payload has no data of a call that runs now.
+ */
+static __always_inline int packet_label(struct __sk_buff *skb, const struct subject *s, bool payload, struct label *out)
 {
 	struct pod_label *slot = slot_label(s->pod.slot);
 
@@ -187,10 +190,25 @@ static __always_inline int packet_label(struct __sk_buff *skb, const struct subj
 		__u64 cookie = bpf_get_socket_cookie(skb);
 		struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
 
-		if (t)
-			merge(out, &t->sent);
+		if (!t)
+			return 0;
+		if (payload && merge_writer(t, out))
+			return -1;
+		merge(out, &t->sent);
 	}
 	return 0;
+}
+
+/* TaskScope: the proxy finds the label of the data in flow_labels. */
+static __always_inline bool label_proxied(struct __sk_buff *skb)
+{
+	__u64 cookie = bpf_get_socket_cookie(skb);
+	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
+	struct label l = bottom;
+
+	if (!t || !READ_ONCE(t->initiator))
+		return true;
+	return !merge_writer(t, &l) && (is_bottom(&l) || join_proxied(t, &l));
 }
 
 /* Applies the guards for the remote end of a packet. */
@@ -202,7 +220,7 @@ static __always_inline int check_packet(struct __sk_buff *skb, const struct subj
 	struct peer *peer;
 	struct label l;
 
-	if (packet_label(skb, s, &l))
+	if (packet_label(skb, s, p->payload, &l))
 		return DROP;
 	peer = bpf_map_lookup_elem(&peers, &p->remote.addr);
 	if (!is_bottom(&l)) {
@@ -263,6 +281,8 @@ int egress(struct __sk_buff *skb)
 	if (skb->ifindex == LOOPBACK_IFINDEX) {
 		if (stamp_client(skb, &s, &p) == DROP)
 			return DROP;
+		if (s.pod.flags & POD_TASK_SCOPE && p.payload && !label_proxied(skb))
+			return DROP;
 		if (!find_answer(&s, &p))
 			return PASS;
 	}
@@ -301,7 +321,6 @@ SEC("tc")
 int copy_pages(struct __sk_buff *skb)
 {
 	struct packet p = {};
-	__u32 barrier = 0;
 	struct subject s;
 	struct label l;
 	bool governed;
@@ -317,10 +336,10 @@ int copy_pages(struct __sk_buff *skb)
 	if (!governed)
 		return TC_ACT_UNSPEC;
 	/* A pod raises its label before it writes the new data. */
-	__sync_lock_test_and_set(&barrier, 1);
+	full_barrier();
 	/* The guards need the port, which only the first fragment has. */
 	if (parse(skb, AT_TC, &p))
-		return packet_label(skb, &s, &l) || !is_bottom(&l) ? TC_ACT_SHOT : TC_ACT_UNSPEC;
+		return packet_label(skb, &s, true, &l) || !is_bottom(&l) ? TC_ACT_SHOT : TC_ACT_UNSPEC;
 	return check_packet(skb, &s, &p, AT_TC) == DROP ? TC_ACT_SHOT : TC_ACT_UNSPEC;
 }
 
@@ -1176,6 +1195,8 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 		}
 		/* The sender can change these pages later. EINVAL tells a program to copy the data. */
 		RETURN_ERRNO(msg->msg_flags & MSG_SPLICE_PAGES, EINVAL);
+		/* The reader finds only the label of the pod. */
+		RETURN_ERRNO(!expose_current(&s), EPERM);
 		RETURN_ERRNO(join_receiver(&s, &receiver), EPERM);
 		return 0;
 	}
@@ -1189,7 +1210,7 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 	RETURN_ERRNO(process_label(&s.pod, &l), EPERM);
 	connected = read_endpoints(sk, &e);
 	if (s.pod.flags & POD_TASK_SCOPE)
-		RETURN_ERRNO(!before_send(&s, sk, &e.remote, &l), EPERM);
+		RETURN_ERRNO(!before_send(&s, sk, msg, &e.remote, &l), EPERM);
 
 	/*
 	 * The data of a pending pod can stay in the socket until the pod is registered,
@@ -1207,6 +1228,27 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 		return 0;
 	report_verdict(&s, &l, &e.remote, &v, current_tgid());
 	RETURN_ERRNO(v.denied, EPERM);
+	return 0;
+}
+
+SEC("fentry/inet_sendmsg")
+int BPF_PROG(inet_send_start, struct socket *sock)
+{
+	start_send(sock->sk);
+	return 0;
+}
+
+SEC("fentry/inet6_sendmsg")
+int BPF_PROG(inet6_send_start, struct socket *sock)
+{
+	start_send(sock->sk);
+	return 0;
+}
+
+SEC("tp_btf/sock_send_length")
+int BPF_PROG(send_end)
+{
+	end_send(find_send(0));
 	return 0;
 }
 
@@ -1249,9 +1291,12 @@ SEC("fentry/inet_sock_destruct")
 int BPF_PROG(socket_destruct, struct sock *sk)
 {
 	__u64 cookie = sk->__sk_common.skc_cookie.counter;
+	struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
 
-	if (cookie)
-		bpf_map_delete_elem(&task_socks, &cookie);
+	if (!t)
+		return 0;
+	release_memory(t);
+	bpf_map_delete_elem(&task_socks, &cookie);
 	return 0;
 }
 
@@ -1323,6 +1368,8 @@ int BPF_PROG(process_exit, struct task_struct *task)
 {
 	__u64 key;
 
+	/* The agent can start again during a call, and no program then sees its end. */
+	end_send(find_send(0));
 	if (task->signal->live.counter)
 		return 0;
 	key = task_key(task);

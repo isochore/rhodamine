@@ -3,6 +3,7 @@
 package datapath
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
@@ -135,6 +136,27 @@ func execute(c Call, r *Result) (err error) {
 		}
 		r.N, err = unix.Write(c.FD, c.Data)
 		return err
+	case "send memory": // Value bytes, with flags in Type
+		if err := mapMemory(c.Value); err != nil {
+			return err
+		}
+		r.N, err = unix.SendmsgN(c.FD, memory, nil, nil, c.Type)
+		return err
+	case "change memory": // its last bytes
+		copy(memory[len(memory)-len(c.Data):], c.Data)
+	case "drain": // returns Data if it arrives
+		data := make([]byte, 1<<20)
+		for rest := 0; ; {
+			n, err := unix.Read(c.FD, data[rest:])
+			if err != nil || n == 0 {
+				return nil
+			}
+			r.N += n
+			if bytes.Contains(data[:rest+n], c.Data) {
+				r.Data = c.Data
+			}
+			rest = copy(data, data[max(0, rest+n-len(c.Data)):rest+n])
+		}
 	case "scatter": // Value datagrams, each from a different address of 127.<Type>.0.0/16
 		for i := range c.Value {
 			from := unix.PktInfo4(&unix.Inet4Pktinfo{Spec_dst: [4]byte{127, byte(c.Type), byte(i >> 8), byte(i)}})
@@ -422,6 +444,14 @@ func sendTwo(c Call, r *Result) error {
 	}
 	r.N = int(n)
 	return nil
+}
+
+// memory is the data of a send that a different thread changes.
+var memory []byte
+
+func mapMemory(size int) (err error) {
+	memory, err = unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	return err
 }
 
 // stalled has a page of memory for each userfaultfd. A send of this page waits in its copy.
