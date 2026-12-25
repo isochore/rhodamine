@@ -310,6 +310,9 @@ sinkGuards:
 					PeriodSeconds: 1, FailureThreshold: 1,
 				}
 				c.ReadinessProbe = c.LivenessProbe.DeepCopy()
+				// The first probe can come before the registration, or before the server listens.
+				c.StartupProbe = c.LivenessProbe.DeepCopy()
+				c.StartupProbe.FailureThreshold = 60
 			})
 			server.expectLabel(t, customerSecrecy, 255, customerPII)
 			outsider := mustPod(t, ns, "outsider", onNode(nodes[0]))

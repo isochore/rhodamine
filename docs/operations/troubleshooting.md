@@ -401,6 +401,7 @@ rhodaminectl flows --namespace claims-prod --pod claims-triage-agent-0
 | Sign | Cause | Correction |
 | :--- | :--- | :--- |
 | `UNREGISTERED`, or the pod is not in the output of `rhodaminectl flows --labels` | The kernel also drops the packets to a pod that is not registered. | See [A pod has no network](#a-pod-has-no-network). |
+| Only the first probe after the start fails, with `context deadline exceeded` or `connection refused`. | The probe came before the registration of the pod, or before the application listened. | If the liveness probe has a `failureThreshold` of 1, increase it or add a `startupProbe`. |
 | `VIOLATION`, and the destination is the address of a node or of a load balancer | A guard does not accept the reply to the client of the probe. | Add the addresses to `excludeCIDRs` of the guard. For the probes of the kubelet, you can also use an `exec` probe. |
 | `VIOLATION` with a different destination | The code that answers the probe calls a service, and a guard does not accept this flow. | Do not call other services in the code of a probe. |
 | The policy has `ContextLeaseScope`, and the wire proxy does not operate | In this scope, all inbound connections go through the proxy. | Examine the container `wire`. |

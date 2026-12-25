@@ -94,13 +94,22 @@ func listen(t *testing.T) net.Listener {
 	return l
 }
 
+var used = map[string]bool{} // the results of freeAddress
+
+// freeAddress never returns an address two times. The kernel can select a port again
+// when its listener closes.
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	l := listen(t)
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
+	for {
+		l := listen(t)
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if address := l.Addr().String(); !used[address] {
+			used[address] = true
+			return address
+		}
 	}
-	return l.Addr().String()
 }
 
 // start runs a command until the test ends, and shows its output if the test fails.
