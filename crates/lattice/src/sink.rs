@@ -173,9 +173,10 @@ pub fn mcp_tools<'a>(
 /// The names and the values of some members of a JSON object, as slices of its text.
 pub type Members<'a, const N: usize> = [Option<(&'a str, &'a str)>; N];
 
-/// Finds members of a JSON object by name. Some parsers ignore the case of
-/// names, and parsers disagree about the second of two equal names. This
-/// function thus ignores the case and fails if two names match.
+/// Finds members of a JSON object by name. Some parsers ignore the case and the
+/// separators of names, and parsers disagree about the second of two equal names.
+/// This function thus ignores both and fails if two names match. It does not find
+/// `meta` as `_meta`, because one object can have both.
 ///
 /// # Errors
 ///
@@ -197,7 +198,9 @@ pub fn members<'a, const N: usize>(
             let mut found = [None; N];
             while let Some((name, value)) = map.next_entry::<&RawValue, &RawValue>()? {
                 let text: String = serde_json::from_str(name.get()).map_err(A::Error::custom)?;
-                let same = |name: &&str| fold(name).eq(fold(&text));
+                let same = |name: &&str| {
+                    fold(name).eq(fold(&text)) && (!name.starts_with('_') || text.starts_with('_'))
+                };
                 let Some(index) = self.0.iter().position(same) else {
                     continue;
                 };
@@ -215,9 +218,11 @@ pub fn members<'a, const N: usize>(
     Ok(found)
 }
 
+// For example, encoding/json/v2 of Go can ignore `_` and `-`, and fastjson2 of Java also spaces.
 // The two characters outside ASCII are equal to `s` and `k` in Unicode case folding.
 fn fold(name: &str) -> impl Iterator<Item = char> {
-    name.chars().map(|c| match c {
+    let letters = name.chars().filter(|c| !matches!(c, '_' | '-' | ' '));
+    letters.map(|c| match c {
         '\u{17f}' => 's',
         '\u{212a}' => 'k',
         c => c.to_ascii_lowercase(),

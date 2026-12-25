@@ -378,6 +378,7 @@ mod tests {
             r#"{"method":"tools/call","method":"tools/call","params":{}}"#,
             r#"{"method":"tools/call","Method":"tools/list","params":{}}"#,
             r#"{"method":"tools/call","params":{},"param\u017f":{}}"#,
+            r#"{"method":"tools/list","meth_od":"tools/call","params":{}}"#,
             r#"{"method":"tools/call","params":{"_meta":{},"_M\u0065ta":{}}}"#,
             r#"{"method":"tools/call","params":{"_meta":7}}"#,
             r#"{"method":"tools/call","params":[]}"#,
@@ -435,6 +436,10 @@ mod tests {
             (
                 r#"{"method":"tools/call","params":{"name":"a","_meta":{"progressToken":7}}}"#,
                 r#"{"method":"tools/call","params":{"name":"a","_meta":{"io.github.isochore.rhodamine/flow":"ZW52","progressToken":7}}}"#.to_owned(),
+            ),
+            (
+                r#"{"meth_od":"tools/call","par-ams":{"meta":7}}"#,
+                format!(r#"{{"meth_od":"tools/call","par-ams":{{{meta},"meta":7}}}}"#),
             ),
             (
                 r#"[{"method":"message/send","params":{}},{"method":"tools/list","params":{}},{"method":"SendMessage","params":{"message":{}}}]"#,
