@@ -80,7 +80,8 @@ func newConfig(resources map[string]*pb.Resource) *config {
 
 // resolve returns the configuration of a pod on this node, or nil if the pod
 // must wait. A nil c means that the agent has no configuration yet. expected tells
-// that the controller can still send the pod.
+// that the controller can still send the pod. A static pod has a different UID in the
+// API, but the same name.
 func (c *config) resolve(s *sandbox, bootstrap []string, expected bool) *pb.Pod {
 	own := &pb.Pod{Uid: s.uid, Namespace: s.namespace, Name: s.name}
 	if c == nil {

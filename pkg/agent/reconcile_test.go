@@ -85,7 +85,7 @@ func (r *testRuntime) ListPodSandbox(context.Context, *cri.ListPodSandboxRequest
 	r.onScan()
 	out := &cri.ListPodSandboxResponse{}
 	for id, s := range r.sandboxes {
-		out.Items = append(out.Items, &cri.PodSandbox{Id: id, Metadata: s.Status.Metadata, State: cri.PodSandboxState_SANDBOX_READY})
+		out.Items = append(out.Items, &cri.PodSandbox{Id: id, Metadata: s.Status.Metadata, Annotations: s.Status.Annotations, State: cri.PodSandboxState_SANDBOX_READY})
 	}
 	return out, nil
 }
@@ -1482,6 +1482,41 @@ func TestRestart(t *testing.T) {
 	n.step(time.Minute)
 	if got := n.pods()[next.uid]; got.slot == slot || got.resource.GetPod().GetPolicySet() != "set/all" {
 		t.Errorf("the new pod has the slot %d and %v, want a slot other than %d and the default of the namespace", got.slot, got.resource, slot)
+	}
+}
+
+// The UID of a static pod is not in the configuration, and only the runtime tells that a pod is
+// static. A new agent must not use the default of the namespace before the runtime answers.
+func TestStaticPod(t *testing.T) {
+	n := newNode(t)
+	n.attach()
+	mirror := podConfig("a", "set/1", lattice.Bottom)
+	mirror.Name, mirror.GetPod().Uid = "pod/mirror-uid", "mirror-uid"
+	n.set(policySet("set/1", pb.Granularity_GRANULARITY_SANDBOX), policySet("set/all", pb.Granularity_GRANULARITY_SANDBOX), namespaceDefault("set/all"), mirror)
+	p := n.pod("a", "10.0.0.2")
+	n.runtime.sandboxes[p.sandbox].Status.Annotations = map[string]string{configSource: "file"}
+	n.step(0)
+	n.confirm(p)
+	n.step(0)
+	want := n.registered("before the restart", p, true)
+	if id := n.policy("set/1"); want.Policy != id {
+		t.Fatalf("the pod has the policy set %d, want %d of its mirror pod", want.Policy, id)
+	}
+
+	n.restart()
+	n.set()
+	later := time.Now().Add(time.Hour)
+	for _, step := range []string{"before the runtime answers", "after the runtime answers"} {
+		n.reconcile(t.Context(), later)
+		if got := n.registered(step, p, true); got != want {
+			t.Errorf("%s: the entry is %+v, want %+v", step, got, want)
+		}
+		if got := n.datapath.Label(want.Slot); got != lattice.Bottom {
+			t.Errorf("%s: the label is %v, want %v", step, got, lattice.Bottom)
+		}
+		if err := n.scan(t.Context(), n.watcher); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

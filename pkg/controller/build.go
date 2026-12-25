@@ -699,7 +699,6 @@ func (s *pass) addPods() {
 		r := &s.report.policies[i]
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
 	}
-	uids := runtimeUIDs(s.in.pods, s.in.nodes)
 	geneve, enforced := map[string]bool{}, map[string]*metav1.Time{}
 	for _, n := range s.in.flowNodes {
 		geneve[n.Name], enforced[n.Name] = hasGeneve(n), enforcedSince(n, s.in.nodes[n.Name])
@@ -743,7 +742,6 @@ func (s *pass) addPods() {
 		}
 		s.addPod(p, podInput{
 			version: p.ResourceVersion,
-			uid:     cmp.Or(uids[p.UID], p.UID),
 			binding: candidates[types.NamespacedName{Namespace: p.Namespace, Name: p.Spec.ServiceAccountName}],
 			set:     set,
 			geneve:  geneve[p.Spec.NodeName],
@@ -781,7 +779,6 @@ type podResources struct {
 
 type podInput struct {
 	version string
-	uid     types.UID
 	binding string
 	set     *compiled // nil = no policy selects the pod
 	geneve  bool      // the node of the pod reads the Geneve option
@@ -819,7 +816,7 @@ func (s *pass) addPod(p *corev1.Pod, in podInput) {
 func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	initial, volumes := podLabels(p, s.secrets, s.claims)
 	pod := &pb.Pod{
-		Uid:             string(in.uid),
+		Uid:             string(p.UID),
 		Namespace:       p.Namespace,
 		Name:            p.Name,
 		ServiceAccount:  p.Spec.ServiceAccountName,
@@ -843,7 +840,7 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 			}})
 		}
 	}
-	out.pod = &pb.Resource{Name: "pod/" + string(in.uid), Kind: &pb.Resource_Pod{Pod: pod}}
+	out.pod = &pb.Resource{Name: "pod/" + string(p.UID), Kind: &pb.Resource_Pod{Pod: pod}}
 	return out
 }
 

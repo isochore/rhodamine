@@ -745,42 +745,39 @@ func TestInvalidSelectorFailsClosed(t *testing.T) {
 	})
 }
 
+// The kubelet writes the UID of a static pod to its mirror pod. A user who can make pods can also
+// write this annotation, with the UID of a pod that is deleted but whose containers still run.
 func TestMirrorPod(t *testing.T) {
 	node := createNode(t, "mirror-1")
-	ns := createNamespace(t, "mirror")
-	const static = "0123456789abcdef0123456789abcdef"
-	mirror := func(uid string, owner types.UID) func(*corev1.Pod) {
+	ns, other := createNamespace(t, "mirror"), createNamespace(t, "mirror-other")
+	mirror := func(uid types.UID) func(*corev1.Pod) {
 		return func(p *corev1.Pod) {
-			p.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: uid}
-			if owner != "" {
-				p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "mirror-1", UID: owner}}
-			}
+			p.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: string(uid)}
+			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: node.Name, UID: node.UID}}
 		}
 	}
-	create(t, egressPolicy(ns, "p", "victim", nil))
-	victim := createPod(t, ns, "victim", "mirror-1", "10.6.1.1", nil)
-	createPod(t, ns, "static", "mirror-1", "10.6.1.2", mirror(static, node.UID))
-	thief := createPod(t, ns, "thief", "mirror-1", "10.6.1.3", mirror(string(victim.UID), node.UID))
-	noOwner := createPod(t, ns, "no-owner", "mirror-1", "10.6.1.4", mirror("fedcba9876543210fedcba9876543210", ""))
+	deleted := func(name string) types.UID {
+		p := createPod(t, ns, name, node.Name, "10.6.1.1", nil)
+		if err := cluster.client.Delete(t.Context(), p, client.GracePeriodSeconds(0)); err != nil {
+			t.Fatal(err)
+		}
+		return p.UID
+	}
+	first, second := deleted("first"), deleted("second")
+	pods := []*corev1.Pod{
+		createPod(t, other, "other", node.Name, "10.6.1.3", mirror(first)),
+		createPod(t, ns, "second", node.Name, "10.6.1.4", mirror(second)),
+		createPod(t, ns, "static", node.Name, "10.6.1.2", mirror("0123456789abcdef0123456789abcdef")),
+	}
 
-	r := startAgent(t, 0, "mirror-1")
-	r.check(t, func(resources map[string]*pb.Resource) error {
-		for uid, name := range map[string]string{static: "static", string(victim.UID): "victim", string(thief.UID): "thief", string(noOwner.UID): "no-owner"} {
-			if got := resources["pod/"+uid].GetPod(); got.GetName() != name || got.GetUid() != uid {
-				return fmt.Errorf("pod/%s = %v, want the pod %s", uid, got, name)
+	startAgent(t, 0, node.Name).check(t, func(resources map[string]*pb.Resource) error {
+		for _, p := range pods {
+			if uid := p.Annotations[corev1.MirrorPodAnnotationKey]; resources["pod/"+uid] != nil {
+				return fmt.Errorf("pod/%s = %v, want no pod", uid, resources["pod/"+uid])
 			}
-		}
-		if resources["pod/"+string(victim.UID)].GetPod().PolicySet == "" {
-			return errors.New("the victim lost its policy set")
-		}
-		return nil
-	})
-
-	// If two pods have the UID, none of them gets it.
-	createPod(t, ns, "second", "mirror-1", "10.6.1.5", mirror(static, node.UID))
-	r.check(t, func(resources map[string]*pb.Resource) error {
-		if got := resources["pod/"+static]; got != nil {
-			return fmt.Errorf("pod/%s = %v, want no pod", static, got)
+			if got := resources["pod/"+string(p.UID)].GetPod(); got.GetName() != p.Name || got.GetUid() != string(p.UID) {
+				return fmt.Errorf("pod/%s = %v, want the pod %s", p.UID, got, p.Name)
+			}
 		}
 		return nil
 	})

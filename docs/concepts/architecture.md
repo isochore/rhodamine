@@ -119,7 +119,7 @@ The containers of the pod can start while this occurs. An application that conne
 
 The agent finds the configuration in this order:
 
-1. The controller sent the pod with this UID. It also sends a pod that no policy selects. Such a pod has no policy set, and thus no guards.
+1. The controller sent the pod with this UID. It also sends a pod that no policy selects. Such a pod has no policy set, and thus no guards. For a [static pod](../guides/secrets-and-volumes.md#static-pods-and-mirror-pods), the agent uses the namespace and the name in place of the UID.
 2. The agent knows no policy of the namespace, and the namespace is that of Laminar or is in `agent.bootstrapNamespaces`. The agent registers the pod immediately, without a policy set.
 3. The controller did not send the pod in 5 seconds. The agent does not wait if its last connection to the controller ended more than 5 seconds ago. The pod gets the default of its namespace. This is a policy set with all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in it. If the agent knows no policy of the namespace, the pod gets no policy set.
 4. A policy of the namespace does not compile. The controller does not send a pod that this policy selects, and the default of the namespace has no policy set. The policies of a namespace can also be above a [limit](../limits.md#policies-and-services-of-one-namespace). The same then applies to each pod for which the controller has no policy set. The agent does not register such a pod, and the pod stays without a network. A pod that runs keeps its last policy set.

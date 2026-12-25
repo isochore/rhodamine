@@ -115,15 +115,11 @@ A pod also gets the default if the controller operates but does not report the p
 
 ## Static pods and mirror pods
 
-The kubelet starts a static pod from a file on the node, and makes a mirror pod for it in the Kubernetes API. The container runtime has a UID for the static pod that is different from the UID of the mirror pod. Laminar finds the pair with the annotation `kubernetes.io/config.mirror`, which the kubelet writes to the mirror pod.
+The kubelet starts a static pod from a file on the node, and makes a mirror pod for it in the Kubernetes API. The container runtime has a UID for the static pod that is different from the UID of the mirror pod. The agent thus finds the mirror pod with the namespace and the name of the static pod. If it does not find a mirror pod in 5 seconds, the static pod gets the default of its namespace.
 
-A user who can create pods can also write this annotation. The controller thus ignores it in these conditions:
+The kubelet also writes the UID of the static pod to the annotation `kubernetes.io/config.mirror` of the mirror pod. Laminar does not use this annotation, because each user who can create pods can write it.
 
-* The pod has no owner reference to its own node.
-* The value is the UID of a different pod in the API.
-* Two pods have the same value.
-
-The agent then finds the mirror pod with the namespace and the name of the static pod. If it does not find a mirror pod in 5 seconds, the static pod gets the default of its namespace.
+If a different pod has the name of the static pod, the kubelet cannot make the mirror pod. The static pod then gets the policies of this pod if it is on the same node. Permit only administrators to create pods in a namespace that has static pods.
 
 A static pod cannot use Secrets or PersistentVolumeClaims from the API, so its label at the start has no secrecy. It gets labels from the network in the same way as other pods.
 

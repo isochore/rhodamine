@@ -380,7 +380,8 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	if p.sandbox.uid == "" {
 		want = a.starting(p)
 	} else {
-		expected := now.Sub(p.seen) < unknownPodDelay && (a.connected || now.Sub(a.lost) < unknownPodDelay)
+		// Without the ID of the sandbox, the runtime did not tell this agent yet if the pod is static.
+		expected := p.sandbox.id == "" || now.Sub(p.seen) < unknownPodDelay && (a.connected || now.Sub(a.lost) < unknownPodDelay)
 		want = r.config.resolve(&p.sandbox, a.opts.BootstrapNamespaces, expected)
 	}
 	if want == nil {

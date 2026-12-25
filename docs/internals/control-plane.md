@@ -175,7 +175,7 @@ The agent finds pods without the API server:
 
 1. The kernel reports each new and each deleted directory below the cgroup `kubepods`. The name of the directory has the UID of the pod.
 2. The agent asks the container runtime, through its CRI socket, for the sandbox with this UID. The answer has the network namespace, the addresses, and the image digests of the containers.
-3. The configuration from the controller has the policy set and the initial label for this UID.
+3. The configuration from the controller has the policy set and the initial label for this UID. A static pod has a different UID in the API, so the agent compares its namespace and its name. The runtime tells which pods are static.
 
 The agent also examines all cgroups again at intervals, because the kernel can lose notifications.
 
@@ -218,7 +218,7 @@ A new agent continues with the state in the kernel:
 
 1. It reads the pods, the policy sets, and the peers from the pinned maps.
 2. It reads its copy of the configuration. For each pod whose cgroup and slot are equal in both, it continues with this pod.
-3. A pod that is only in the kernel stays registered with its rules, until the agent finds it in the runtime.
+3. Each pod stays registered with its rules until the agent finds it in the runtime. Before that, the agent does not know if a pod without a configuration is static.
 4. A policy set that is only in the kernel is removed after no pod uses it.
 5. It registers its own pod without a policy set. Its connection to the controller needs a network.
 
