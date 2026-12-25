@@ -2,9 +2,9 @@
 
 These are measurements of Laminar 0.4.0-beta.1. They show the cost of each part, and of the complete path between two nodes. A different CPU, network, or type of request changes the values, so [repeat the measurements](#repeat-the-measurements) on your machines before you select their size.
 
-* A pod without a policy has the same latency as before. Its maximum request rate decreases by 3 to 5 %.
-* A request between two pods with a policy goes through two proxies. This adds about 0.5 to 0.7 ms to the median latency.
-* For small requests, the maximum request rate decreases to about a fifth. The CPU of the nodes is the limit.
+* Without a policy, the median latency of a pod increases by 0.04 ms or less. Its maximum request rate decreases by 9 % or less.
+* A request between two pods with a policy goes through two proxies. This adds 0.3 to 0.5 ms to the median latency of HTTP/1.1, and 0.5 to 0.8 ms to that of HTTP/2 and unary gRPC.
+* For small requests, the maximum rate decreases to about a third with HTTP, and to about a fifth with unary gRPC. The CPU of the nodes is the limit.
 
 ## Results and targets
 
@@ -158,47 +158,169 @@ A new HTTP connection uses 0.11 ms of CPU time on amd64 and 0.14 ms on arm64 wit
 
 ## Requests between two nodes
 
-A client sends HTTP/1.1 requests to a Service with one pod on a different node. The server is on amd64 in both tables. The latency is at 1,000 requests/s on 10 connections. The other values are the maximum with 64 connections, and with 8 connections for uploads of 16 MiB.
+A client sends requests to a Service with one pod on a different node. The server is on amd64 in all tables. The latency is at 1,000 requests/s on 10 connections. The other values are the maximum with 64 connections, and with 8 connections for uploads of 16 MiB. The values in this section and in [CPU and memory](#cpu-and-memory) are from a version without the program [`copy_pages`](#copy-of-shared-memory).
 
-The client is on amd64:
+These are the values for HTTP/1.1. The client is on amd64:
 
 | | Without Laminar | Without a policy | With a guard |
 | :--- | ---: | ---: | ---: |
-| p50 | 0.46 ms (0.43 to 0.49) | 0.46 ms (0.45 to 0.48) | 1.16 ms (1.11 to 1.23) |
-| p99 | 0.66 ms (0.61 to 0.76) | 0.67 ms (0.63 to 0.69) | 1.76 ms (1.68 to 2.10) |
-| Requests/s | 34,104 | 33,018 | 7,850 |
-| Requests/s, 4 KiB body | 21,246 | 20,381 | 6,605 |
-| Upload | 988 MB/s | 987 MB/s | 966 MB/s |
+| p50 | 0.40 ms (0.38 to 0.42) | 0.42 ms (0.39 to 0.45) | 0.85 ms (0.83 to 0.92) |
+| p99 | 0.56 ms (0.53 to 0.59) | 0.58 ms (0.56 to 0.66) | 1.20 ms (1.18 to 1.43) |
+| Requests/s | 35,484 (34,627 to 35,667) | 33,064 (32,217 to 33,486) | 13,349 (12,913 to 13,571) |
+| Requests/s, 4 KiB body | 20,131 (18,543 to 20,703) | 19,111 (18,353 to 19,584) | 8,845 (8,596 to 9,125) |
+| Upload | 988 MB/s (983 to 990) | 985 MB/s (978 to 988) | 963 MB/s (948 to 976) |
 
 The client is on arm64:
 
 | | Without Laminar | Without a policy | With a guard |
 | :--- | ---: | ---: | ---: |
-| p50 | 0.29 ms (0.27 to 0.32) | 0.30 ms (0.28 to 0.31) | 0.77 ms (0.76 to 0.81) |
-| p99 | 0.43 ms (0.41 to 0.47) | 0.44 ms (0.40 to 0.46) | 1.09 ms (1.06 to 1.25) |
-| Requests/s | 55,932 | 53,205 | 9,273 |
-| Requests/s, 4 KiB body | 36,427 | 34,742 | 7,887 |
-| Upload | 2,676 MB/s | 2,629 MB/s | 1,015 MB/s |
+| p50 | 0.25 ms (0.25 to 0.26) | 0.27 ms (0.25 to 0.28) | 0.53 ms (0.51 to 0.56) |
+| p99 | 0.37 ms (0.34 to 0.38) | 0.38 ms (0.35 to 0.41) | 0.79 ms (0.76 to 0.82) |
+| Requests/s | 53,791 (52,834 to 54,897) | 51,506 (49,898 to 52,118) | 17,550 (17,062 to 17,788) |
+| Requests/s, 4 KiB body | 34,296 (33,707 to 35,105) | 32,754 (31,147 to 33,560) | 12,332 (12,016 to 12,994) |
+| Upload | 2,664 MB/s (2,193 to 2,676) | 2,595 MB/s (2,455 to 2,646) | 1,107 MB/s (1,047 to 1,134) |
 
-With the client on amd64, the upload is near 8 Gbit/s in all three cases. The network of the machine is probably the limit there, so this value does not show the cost of the proxies.
+With the client on amd64, an upload of 987 MB/s is near 8 Gbit/s. The network of the machine is probably the limit there, so this value does not show the cost of the proxies.
 
 The load generator and the server use the same CPU as the proxies. The maximum rates thus apply to the complete machine and not to the proxy.
 
+### Other protocols and scopes
+
+The policy has the scope `SandboxScope`, except where the row gives a different one. The rows are:
+
+* gRPC, unary: 128 bytes in each direction, on 8 connections for the maximum rate.
+* gRPC, stream: messages of 128 bytes on one stream for each connection. The rate is for 8 streams with 64 messages at a time.
+* Opaque TCP: 128 bytes in each direction on an open connection, which the proxy forwards without a change.
+* HTTPS: the server has no policy, so only the proxy of the client is in the path. With `Originate`, the client sends HTTP.
+* DNS: queries over UDP for different names. The guards contain a DNS name.
+* Two servers: the first server sends a request to a second server on the node of the client before it answers. With a lease, it sends the lease of the request on, and the scope is `ContextLeaseScope`.
+
+This table has the latency in ms, with the client on amd64. The columns "without" are without Laminar. The latency of HTTP/2 without Laminar is the median of 6 runs. In the other run, more than 1 % of the requests were late, so its values are not valid.
+
+| | p50, without | p50, with a guard | p99, without | p99, with a guard |
+| :--- | ---: | ---: | ---: | ---: |
+| HTTP/1.1, `TaskScope` | 0.40 (0.38 to 0.42) | 0.91 (0.89 to 0.99) | 0.56 (0.53 to 0.59) | 1.31 (1.28 to 1.38) |
+| HTTP/1.1, `ContextLeaseScope` | 0.40 (0.38 to 0.42) | 0.91 (0.86 to 0.94) | 0.56 (0.53 to 0.59) | 1.26 (1.23 to 1.32) |
+| HTTP/2 | 0.44 (0.43 to 0.46) | 1.11 (1.09 to 1.23) | 0.61 (0.59 to 0.64) | 1.78 (1.58 to 1.91) |
+| gRPC, unary | 0.46 (0.46 to 0.48) | 1.24 (1.23 to 1.36) | 0.69 (0.65 to 0.75) | 2.29 (2.21 to 2.35) |
+| gRPC, stream | 0.34 (0.34 to 0.38) | 0.77 (0.75 to 0.81) | 0.78 (0.75 to 0.87) | 2.05 (1.77 to 2.57) |
+| Opaque TCP | 0.27 (0.26 to 0.32) | 0.49 (0.47 to 0.55) | 0.39 (0.37 to 0.50) | 0.71 (0.70 to 0.84) |
+| HTTPS, `Intercept` | 0.41 (0.39 to 0.44) | 0.66 (0.64 to 0.70) | 0.59 (0.56 to 0.63) | 0.95 (0.90 to 1.01) |
+| HTTPS, `Originate` | 0.41 (0.39 to 0.44) | 0.64 (0.63 to 0.71) | 0.59 (0.56 to 0.63) | 0.89 (0.87 to 1.07) |
+| DNS | 0.27 (0.26 to 0.33) | 0.55 (0.53 to 0.60) | 0.38 (0.37 to 0.48) | 0.86 (0.80 to 0.91) |
+| Two servers | 0.76 (0.75 to 0.92) | 1.68 (1.65 to 1.84) | 1.08 (1.04 to 1.30) | 3.16 (3.08 to 3.23) |
+| Two servers, with a lease | 0.76 (0.75 to 0.92) | 1.75 (1.72 to 1.79) | 1.08 (1.04 to 1.30) | 2.78 (2.58 to 3.17) |
+
+The client is on arm64:
+
+| | p50, without | p50, with a guard | p99, without | p99, with a guard |
+| :--- | ---: | ---: | ---: | ---: |
+| HTTP/1.1, `TaskScope` | 0.25 (0.25 to 0.26) | 0.56 (0.55 to 0.61) | 0.37 (0.34 to 0.38) | 0.80 (0.79 to 0.90) |
+| HTTP/1.1, `ContextLeaseScope` | 0.25 (0.25 to 0.26) | 0.57 (0.53 to 0.58) | 0.37 (0.34 to 0.38) | 0.79 (0.77 to 0.81) |
+| HTTP/2 | 0.29 (0.29 to 0.30) | 0.80 (0.77 to 0.81) | 0.42 (0.40 to 0.43) | 1.11 (1.08 to 1.14) |
+| gRPC, unary | 0.31 (0.31 to 0.32) | 0.90 (0.88 to 0.95) | 0.44 (0.41 to 0.47) | 1.41 (1.36 to 1.46) |
+| gRPC, stream | 0.23 (0.22 to 0.25) | 0.51 (0.50 to 0.52) | 0.51 (0.49 to 0.57) | 1.15 (1.13 to 1.19) |
+| Opaque TCP | 0.18 (0.17 to 0.19) | 0.31 (0.30 to 0.33) | 0.27 (0.26 to 0.30) | 0.49 (0.46 to 0.51) |
+| HTTPS, `Intercept` | 0.26 (0.25 to 0.29) | 0.35 (0.34 to 0.39) | 0.38 (0.36 to 0.43) | 0.53 (0.51 to 0.58) |
+| HTTPS, `Originate` | 0.26 (0.25 to 0.29) | 0.35 (0.34 to 0.37) | 0.38 (0.36 to 0.43) | 0.52 (0.50 to 0.56) |
+| DNS | 0.18 (0.17 to 0.20) | 0.30 (0.29 to 0.34) | 0.27 (0.25 to 0.32) | 0.46 (0.43 to 0.54) |
+| Two servers | 0.50 (0.49 to 0.52) | 1.07 (1.03 to 1.13) | 0.70 (0.65 to 0.74) | 2.00 (1.69 to 2.23) |
+| Two servers, with a lease | 0.50 (0.49 to 0.52) | 1.10 (1.06 to 1.11) | 0.70 (0.65 to 0.74) | 1.99 (1.83 to 2.04) |
+
+These are the maximum rates in requests or messages each second. All runs are within 9 % of the median.
+
+| | amd64, without | amd64, with a guard | arm64, without | arm64, with a guard |
+| :--- | ---: | ---: | ---: | ---: |
+| HTTP/1.1 | 35,484 | 13,349 | 53,791 | 17,550 |
+| HTTP/1.1, `TaskScope` | 35,484 | 12,540 | 53,791 | 15,857 |
+| HTTP/1.1, `ContextLeaseScope` | 35,484 | 12,931 | 53,791 | 15,855 |
+| HTTP/2 | 30,421 | 9,425 | 43,077 | 12,028 |
+| gRPC, unary | 47,513 | 8,586 | 59,109 | 11,028 |
+| gRPC, stream | 84,262 | 41,651 | 137,756 | 58,821 |
+| Opaque TCP | 85,253 | 30,486 | 101,499 | 37,979 |
+| HTTPS, `Intercept` | 33,690 | 12,798 | 50,291 | 35,263 |
+| HTTPS, `Originate` | 33,690 | 13,225 | 50,291 | 35,444 |
+| DNS | 36,956 | 16,297 | 38,201 | 33,038 |
+| Two servers | 18,028 | 6,126 | 20,598 | 7,048 |
+| Two servers, with a lease | 18,028 | 5,820 | 20,598 | 6,587 |
+
+These are the maximum rates of uploads of 16 MiB on 8 connections, in MB/s:
+
+| | amd64, without | amd64, with a guard | arm64, without | arm64, with a guard |
+| :--- | ---: | ---: | ---: | ---: |
+| HTTP/2 | 981 (978 to 987) | 555 (517 to 562) | 2,470 (2,345 to 2,607) | 622 (612 to 636) |
+| Opaque TCP | 990 (983 to 992) | 987 (980 to 987) | 2,698 (2,693 to 2,710) | 1,277 (1,245 to 1,297) |
+| HTTPS, `Intercept` | 987 (985 to 990) | 768 (760 to 773) | 2,339 (2,265 to 2,387) | 2,265 (2,248 to 2,295) |
+| HTTPS, `Originate` | 987 (985 to 990) | 983 (978 to 988) | 2,339 (2,265 to 2,387) | 2,307 (2,275 to 2,342) |
+
+Without a policy, the median latency of these protocols increases by 0.01 to 0.04 ms, and the maximum rates decrease by 2 to 9 %.
+
+### New connections between two nodes
+
+The client opens a new connection for each HTTP request, with the header `Connection: close`. The proxy at the server then closes its connection to the application first, and the port of this connection stays in the state `TIME_WAIT`. With `agent.reuseTimeWaitPorts`, a new connection can use this port again after one second. [New connections of a pod](limits.md#new-connections-of-a-pod) has the reason for this setting.
+
+The table shows its effect on pods with a guard. Without the setting, these pods have the value 0 for `net.ipv4.tcp_tw_reuse`, which is the default of GKE. The values are the median of 5 runs, at a different time of day than the tables above.
+
+| | amd64, without | amd64, with the setting | arm64, without | arm64, with the setting |
+| :--- | ---: | ---: | ---: | ---: |
+| 200 connections/s, p50 | 2.00 ms (1.62 to 2.16) | 1.96 ms (1.93 to 2.36) | 1.11 ms (0.96 to 1.18) | 1.10 ms (1.07 to 1.40) |
+| 200 connections/s, p99 | 2.69 ms (2.32 to 3.02) | 2.78 ms (2.62 to 3.27) | 1.53 ms (1.41 to 1.68) | 1.48 ms (1.43 to 2.32) |
+| 1 client, connections/s | 645 (602 to 722) | 638 (510 to 673) | 1,178 (1,165 to 1,182) | 1,221 (996 to 1,250) |
+| 64 clients, connections/s | 1,169 (1,107 to 1,228) | 3,884 (3,579 to 4,072) | 1,087 (939 to 1,109) | 5,573 (5,310 to 5,892) |
+| 64 open connections, requests/s | 12,112 (11,948 to 12,754) | 12,140 (11,220 to 12,591) | 16,880 (16,387 to 17,369) | 16,326 (15,538 to 16,996) |
+
+Without Laminar, the latency at 200 connections/s was 0.94 ms (p50) from amd64 and 0.63 ms from arm64. The maximum with 64 clients was 6,086 and 2,572 connections/s. The reason for the low maximum from arm64 is not known.
+
+A second test opened 800 connections each second for 2 minutes, in 3 runs:
+
+| Closes first | Client | Failed, without | Failed, with the setting |
+| :--- | :--- | ---: | ---: |
+| The proxy at the server | amd64 | 15,065 to 18,900 | 0 |
+| The proxy at the server | arm64 | 15,308 to 22,516 | 0 |
+| The client, with connections to two servers in turn | amd64 | 9,147 to 12,898 | 0 |
+
+A run has 96,000 connections. Without the setting, the failures started after 30 to 50 seconds, when all ports were in use. The connections were also slow then, so the client opened only 65,000 to 79,000 of them.
+
+The next table has the CPU time of the proxy at the server for each new connection, in µs. Without the setting, the time increases with the number of ports in use, because the kernel searches for a free one.
+
+| | amd64, without | amd64, with the setting | arm64, without | arm64, with the setting |
+| :--- | ---: | ---: | ---: | ---: |
+| 200 connections/s | 607 (536 to 735) | 678 (601 to 822) | 608 (519 to 678) | 607 (577 to 867) |
+| 800 connections/s | 5,086 (4,925 to 5,202) | 514 (492 to 548) | 5,191 (4,671 to 5,277) | 493 (458 to 551) |
+| Maximum rate, 64 clients | 2,794 (2,497 to 2,918) | 510 (502 to 536) | 3,154 (3,107 to 3,717) | 457 (439 to 478) |
+
 ## CPU and memory
 
-These are the CPU time in millicores (m) and the memory of each container during the test between two nodes. The row for the server side has the higher value of the two clients.
+These are the CPU time in millicores (m) and the memory of each container during the test between two nodes with HTTP/1.1. The row for the server side has the higher value of the two clients.
 
 | | No traffic | 1,000 requests/s | Maximum request rate | Maximum upload |
 | :--- | ---: | ---: | ---: | ---: |
-| `wire`, amd64, client side | 0.3 m, 1.6 MiB | 326 m, 4.3 MiB | 2,396 m, 13 MiB | 2,168 m, 75 MiB |
-| `wire`, arm64, client side | 0.2 m, 1.5 MiB | 134 m, 3.5 MiB | 1,213 m, 12 MiB | 644 m, 79 MiB |
-| `wire`, amd64, server side | 0.3 m, 1.6 MiB | 324 m, 16 MiB | 2,622 m, 17 MiB | 2,506 m, 47 MiB |
+| `wire`, amd64, client side | 0.3 m, 1.5 MiB | 205 m, 4.5 MiB | 2,195 m, 14 MiB | 2,130 m, 74 MiB |
+| `wire`, arm64, client side | 0.1 m, 1.5 MiB | 70 m, 3.7 MiB | 1,165 m, 13 MiB | 653 m, 77 MiB |
+| `wire`, amd64, server side | 0.3 m, 1.5 MiB | 209 m, 3.9 MiB | 2,606 m, 12 MiB | 2,775 m, 48 MiB |
 | `agent` | less than 2 m | less than 2 m | less than 2 m | less than 3 m |
 | `controller`, each replica | less than 3 m | less than 4 m | less than 4 m | less than 6 m |
 
-The agent uses 36 to 83 MiB, with the highest values in the first minutes after its start. Each replica of the controller uses 15 to 18 MiB. The cluster had 3 nodes and 3 pods with a policy. [Large cluster](#large-cluster) has the values of these two components for 103 nodes.
+The agent uses 33 to 81 MiB, with the highest values in the first minutes after its start. With `TaskScope`, it also works for each new connection. It used 162 m during 1,100 new connections/s from amd64. Each replica of the controller uses 15 to 18 MiB. The cluster had 3 nodes and 3 pods with a policy. [Large cluster](#large-cluster) has the values of these two components for 103 nodes.
 
-To estimate the CPU of the proxy, multiply the request rate of a node by the time for each request. This time is 0.31 ms on amd64 and 0.13 ms on arm64 for the client side, and 0.29 ms on amd64 for the server side. A body of 4 KiB adds about 0.05 ms on amd64 and 0.02 ms on arm64.
+To estimate the CPU of the proxy, multiply the request rate of a node by the time for each request. This table has the times at the maximum rate, in µs:
+
+| | Client side, amd64 | Client side, arm64 | Server side, amd64 |
+| :--- | ---: | ---: | ---: |
+| HTTP/1.1 | 163 (161 to 170) | 67 (66 to 67) | 160 (159 to 165) |
+| HTTP/1.1, `TaskScope` | 180 (178 to 186) | 72 (71 to 73) | 177 (172 to 181) |
+| HTTP/1.1, `ContextLeaseScope` | 167 (167 to 171) | 69 (68 to 70) | 169 (167 to 175) |
+| HTTP/2 | 257 (251 to 280) | 113 (112 to 116) | 242 (222 to 245) |
+| gRPC, unary | 273 (271 to 293) | 127 (124 to 129) | 253 (248 to 268) |
+| gRPC, stream | 14 (14 to 14) | 7 (7 to 7) | 14 (14 to 14) |
+| Opaque TCP | 68 (66 to 68) | 31 (30 to 31) | 66 (65 to 67) |
+| HTTPS, `Intercept` | 189 (187 to 193) | 63 (62 to 64) |  |
+| HTTPS, `Originate` | 181 (179 to 184) | 61 (61 to 62) |  |
+| Two servers | 352 (347 to 369) | 147 (145 to 148) | 356 (351 to 377) |
+| Two servers, with a lease | 361 (359 to 371) | 151 (149 to 153) | 377 (368 to 386) |
+| DNS | 142 (141 to 145) | 60 (59 to 60) |  |
+
+The highest memory of `wire` in these tests was 101 MiB, during uploads with `Originate`. The memory for connections stays for later connections, so `wire` can use 40 MiB with a low rate after a test with a high one.
 
 ## Installation and upgrade
 
@@ -328,8 +450,9 @@ Do not set a CPU limit for the agent near these values. In intervals of 30 secon
 
 There are no values for these cases:
 
-* Requests with HTTP/2 or gRPC, and the throughput of TCP connections that the proxy forwards without a change
-* Requests with TLS interception, and `ContextLeaseScope`
+* Requests through two proxies with HTTPS, thus with a policy for the client and for the server
+* The protocols Kafka and NATS, and requests through an enforcer
+* A server on arm64 in the test between two nodes
 
 ## Repeat the measurements
 
@@ -344,4 +467,4 @@ The tests for the times of system calls, the Geneve option, rules from DNS answe
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 
-[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The program for [new connections](#new-connections) is not in the repository. For the path between two nodes, use an HTTP load generator that sends at a constant rate. Examine `laminar_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.
+[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The programs for [new connections](#new-connections) and for the path between two nodes are not in the repository. For the path, use an HTTP load generator that sends at a constant rate. Examine `laminar_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.

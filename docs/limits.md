@@ -333,7 +333,9 @@ The end of a TCP connection that closes first keeps its port for 60 seconds, in 
 * Inbound: the proxy connects to the application from the address of the pod, for all clients. The proxy closes first if the client did so, or if an HTTP response has `Connection: close`. The limit applies to each port of the application.
 * Outbound: the connections of the application to the proxy all go to `127.0.0.1:15480`. If the application closes first, the limit applies to all destinations together.
 
-The agent thus sets `net.ipv4.tcp_tw_reuse` to 1 in the network namespace of each governed pod, also for pods that run during an upgrade. A new connection can then use a port again one second after the end of the earlier one. This also applies to connections that the pod opens directly. If you do not want this change, set [`agent.reuseTimeWaitPorts`](reference/helm-values.md#agent) to `false`. The value of the pod then applies:
+Without a change of the pod, the limit can thus be about 470 new connections each second. Above it, all ports are in use in less than one minute. For an inbound connection, an HTTP client then gets the status 502 with the text `the upstream is not available`, and a different client loses its connection. For an outbound connection, `connect` fails in the application with the error `EADDRNOTAVAIL`. The proxy also needs more CPU for each new connection before that, because the kernel searches for a free port.
+
+To prevent this, the agent sets `net.ipv4.tcp_tw_reuse` to 1 in the network namespace of each governed pod, also for pods that run during an upgrade. A new connection can then use a port again one second after the end of the earlier one. This also applies to connections that the pod opens directly. If you do not want this change, set [`agent.reuseTimeWaitPorts`](reference/helm-values.md#agent) to `false`. The value of the pod then applies:
 
 | `net.ipv4.tcp_tw_reuse` | New connections each second, inbound | New connections each second, outbound |
 | :--- | ---: | ---: |
@@ -341,7 +343,7 @@ The agent thus sets `net.ipv4.tcp_tw_reuse` to 1 in the network namespace of eac
 | 2, the default of Linux | 470 | 28,000 |
 | 0, the default of GKE | 470 | 470 |
 
-These values are the number of ports divided by the time that a port is not free. Other limits, for example the CPU, can come first. See [New connections](performance.md#new-connections). The kernel uses a port again only for connections with TCP timestamps, which Linux enables by default. If `net.ipv4.tcp_timestamps` is 0 in the pod, the limit is 470 in both directions.
+These values are the number of ports divided by the time that a port is not free. Other limits, for example the CPU, can come first. See [New connections](performance.md#new-connections-between-two-nodes). The kernel uses a port again only for connections with TCP timestamps, which Linux enables by default. If `net.ipv4.tcp_timestamps` is 0 in the pod, the limit is 470 in both directions.
 
 When no policy selects the pod any more, or after the removal of Laminar, the value stays until the pod ends.
 
