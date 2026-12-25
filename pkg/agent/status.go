@@ -179,7 +179,10 @@ func (a *Agent) kernelEvent(e datapath.Event) *pb.Event {
 	}
 	switch e.Kind {
 	case datapath.EventUnixStream:
-		out.Reason = "the kernel can skip the programs that follow a Unix stream between two pods"
+		out.Reason = "one of the two pods can write to a volume with a guard, so it cannot get a Unix stream from a different pod"
+		if a.caps.SkipsTracing {
+			out.Reason = "the kernel can skip the programs that follow a Unix stream between two pods"
+		}
 	case datapath.EventKey:
 		out.Reason = "the pod cannot use a kernel key that a different pod or the node made"
 	}
@@ -196,22 +199,37 @@ func (a *Agent) kernelEvent(e datapath.Event) *pb.Event {
 			continue
 		}
 		out.PodUid, out.Namespace, out.Pod = p.uid, p.sandbox.namespace, p.sandbox.name
-		if rule := a.registry.rule(p.entry.Policy, e.Rule); rule != nil {
+		set := a.registry.policy(p.entry.Policy)
+		if rule := set.rule(e.Rule); rule != nil {
 			out.Rules = ruleNames(rule, out.Kind, e.Label)
+		}
+		// The limit of a pod is for all its volumes, but it has the rule of only one.
+		for _, b := range p.bounds {
+			if e.Rule != 0 && b.Rule == e.Rule {
+				out.Rules = p.claimGuards(set, e.Label)
+			}
 		}
 		break
 	}
 	return out
 }
 
-func (r *registry) rule(policy, index uint32) *pb.Rule {
+func (r *registry) policy(id uint32) *policy {
 	for _, set := range r.policies {
-		if set.id != policy || set.resource == nil {
-			continue
+		if set.id == id {
+			return set
 		}
-		if rules := set.resource.GetPolicySet().Rules; index > 0 && int(index) <= len(rules) {
-			return rules[index-1]
-		}
+	}
+	return nil
+}
+
+// rule returns nil if the set does not have the rule.
+func (s *policy) rule(index uint32) *pb.Rule {
+	if s == nil {
+		return nil
+	}
+	if rules := s.resource.GetPolicySet().GetRules(); index > 0 && int(index) <= len(rules) {
+		return rules[index-1]
 	}
 	return nil
 }

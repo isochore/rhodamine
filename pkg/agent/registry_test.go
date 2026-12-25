@@ -68,8 +68,16 @@ func TestEventMetrics(t *testing.T) {
 }
 
 func TestEventReason(t *testing.T) {
-	for kind, want := range map[datapath.EventKind]string{datapath.EventUnixStream: "Unix stream", datapath.EventKey: "kernel key"} {
-		e := new(Agent).kernelEvent(datapath.Event{Kind: kind, Blocked: true})
+	for want, test := range map[string]struct {
+		kind  datapath.EventKind
+		skips bool
+	}{
+		"a kernel key":          {kind: datapath.EventKey},
+		"a volume with a guard": {kind: datapath.EventUnixStream},
+		"the kernel can skip":   {kind: datapath.EventUnixStream, skips: true},
+	} {
+		a := &Agent{caps: datapath.Capabilities{SkipsTracing: test.skips}}
+		e := a.kernelEvent(datapath.Event{Kind: test.kind, Blocked: true})
 		if e.Kind != pb.Event_KIND_VIOLATION || !e.Blocked || !strings.Contains(e.Reason, want) {
 			t.Errorf("the event is %v, want a blocked violation with the reason %q", e, want)
 		}
