@@ -12,13 +12,19 @@ use percent_encoding::percent_decode_str;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use crate::jsonrpc::{MAX_ITEMS, TooMany, insert, members, objects, quote, remove, span, splice};
+use crate::jsonrpc::{MAX_ITEMS, TooMany, elements, insert, members, quote, remove, span, splice};
 use crate::kafka::MessageHooks;
 use crate::web;
 
 const ATTRIBUTE: &str = "laminarflow";
 /// The attribute of an event in the binary mode.
 pub const HEADER: &str = "ce-laminarflow";
+/// The start of the media type of each event that is not in the binary mode.
+const FORMAT: &[u8] = b"application/cloudevents";
+const FORMATS: [&str; 2] = [
+    "application/cloudevents+json",
+    "application/cloudevents-batch+json",
+];
 
 enum Mode {
     Binary,
@@ -31,7 +37,7 @@ struct Event {
     digest: [u8; 32],
 }
 
-/// Stamps each event of a request. It replaces an attribute in the body that the application set, and
+/// Stamps each event of a message. It replaces an attribute in the body that the application set, and
 /// the caller removes [`HEADER`] before. Gives nothing if the body does not change. The caller sets
 /// the length of a new body.
 pub fn attach(
@@ -44,6 +50,8 @@ pub fn attach(
     };
     match mode(headers)? {
         None => Ok(None),
+        // An answer to `HEAD` has the headers of a body.
+        Some(Mode::Json) if body.is_empty() => Ok(None),
         Some(Mode::Binary) => {
             let envelope = stamp(&binary(headers, body)?)?;
             headers.insert(HEADER, envelope.try_into()?);
@@ -52,7 +60,7 @@ pub fn attach(
         Some(Mode::Json) => {
             let text = events(body)?;
             let mut edits = Vec::new();
-            for object in objects(text)? {
+            for object in elements(text)? {
                 let object = object?;
                 let value = quote(&stamp(&structured(object)?)?);
                 let [attribute] = members(object, [ATTRIBUTE])?;
@@ -66,7 +74,7 @@ pub fn attach(
     }
 }
 
-/// Observes each event of a request and removes its envelope. Gives nothing if the body does not
+/// Observes each event of a message and removes its envelope. Gives nothing if the body does not
 /// change. The caller sets the length of a new body.
 pub fn detach(
     headers: &mut HeaderMap,
@@ -81,6 +89,8 @@ pub fn detach(
     };
     match mode(headers)? {
         None => Ok(None),
+        // An answer to `HEAD` has the headers of a body.
+        Some(Mode::Json) if body.is_empty() => Ok(None),
         Some(Mode::Binary) => {
             let envelope = header(headers, HEADER)?;
             observe(&binary(headers, body)?, envelope)?;
@@ -90,7 +100,7 @@ pub fn detach(
         Some(Mode::Json) => {
             let text = events(body)?;
             let mut edits = Vec::new();
-            for object in objects(text)? {
+            for object in elements(text)? {
                 let object = object?;
                 let [attribute] = members(object, [ATTRIBUTE])?;
                 let envelope = attribute.map(|a| a.string()).transpose()?;
@@ -105,7 +115,7 @@ pub fn detach(
 /// The text of a body in the mode `Json`. The number of events has a limit before the first signature.
 fn events(body: &[u8]) -> Result<&str> {
     let text = std::str::from_utf8(body)?;
-    let count = objects(text)?.take(MAX_ITEMS + 1).count();
+    let count = elements(text)?.take(MAX_ITEMS + 1).count();
     ensure!(count <= MAX_ITEMS, TooMany);
     Ok(text)
 }
@@ -116,26 +126,35 @@ pub(crate) fn from_base64(text: &str) -> Result<Vec<u8>> {
     decoded.map_err(|_| anyhow!("the base64 text is not valid"))
 }
 
+/// Reports whether a receiver could read the message as an event. [`attach`] and [`detach`] refuse
+/// each event whose label they cannot write or read.
+pub fn is_event(headers: &HeaderMap) -> bool {
+    !matches!(mode(headers), Ok(None))
+}
+
+/// Selects the mode of an event. Receivers do not agree whether the headers or the content type
+/// selects it, and some compare only a part of these values. Each other combination is an error.
 fn mode(headers: &HeaderMap) -> Result<Option<Mode>> {
-    let content_type = header(headers, CONTENT_TYPE.as_str())?.unwrap_or_default();
-    let media_type = media_type(content_type);
-    // Some receivers compare only the start.
-    let is_json = [
-        "application/cloudevents+json",
-        "application/cloudevents-batch+json",
-    ]
-    .iter()
-    .any(|format| media_type.starts_with(format));
-    if is_json {
-        // The receiver could read text in which the attribute has a different value.
-        ensure!(
-            lattice::is_utf8(web::pairs(headers)),
-            "the event can have an encoding other than UTF-8"
-        );
-        return Ok(Some(Mode::Json));
+    let is_binary = headers.keys().any(|name| name.as_str().starts_with("ce-"));
+    let mut types = headers.get_all(CONTENT_TYPE).iter();
+    if !types.any(|value| has_format(value.as_bytes())) {
+        return Ok(is_binary.then_some(Mode::Binary));
     }
-    let is_binary = headers.contains_key("ce-specversion");
-    Ok(is_binary.then_some(Mode::Binary))
+    ensure!(!is_binary, "an event has two modes");
+    // The receiver could read text in which the attribute has a different value.
+    ensure!(
+        lattice::is_utf8(web::pairs(headers)),
+        "the event can have an encoding other than UTF-8"
+    );
+    let media_type = web::media_type(headers).unwrap_or_default();
+    ensure!(FORMATS.contains(&&*media_type), "the format is not JSON");
+    Ok(Some(Mode::Json))
+}
+
+/// Reports whether a content type has the media type of an event.
+fn has_format(content_type: &[u8]) -> bool {
+    let mut parts = content_type.windows(FORMAT.len());
+    parts.any(|part| part.eq_ignore_ascii_case(FORMAT))
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
@@ -171,8 +190,12 @@ fn binary(headers: &HeaderMap, body: &[u8]) -> Result<Event> {
 fn structured(object: &str) -> Result<Event> {
     let names = ["source", "id", "datacontenttype", "data", "data_base64"];
     let [source, id, content_type, data, base64] = members(object, names)?;
-    let json = match content_type {
-        Some(content_type) => is_json(&content_type.string()?),
+    let json = match content_type.map(|c| c.string()).transpose()? {
+        // In the binary mode, this is the content type of the message.
+        Some(content_type) if has_format(content_type.as_bytes()) => {
+            bail!("the data of an event is an event")
+        }
+        Some(content_type) => is_json(&content_type),
         None => true,
     };
     let digest = match (data, base64) {
@@ -230,7 +253,8 @@ mod tests {
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let pair = |(name, value): &(&'static str, &str)| {
-            (http::HeaderName::from_static(name), value.parse().unwrap())
+            let value = http::HeaderValue::from_bytes(value.as_bytes()).unwrap();
+            (http::HeaderName::from_static(name), value)
         };
         pairs.iter().map(pair).collect()
     }
@@ -324,22 +348,56 @@ mod tests {
             r#"{"id":"1","source":"/s","laminarflow":"a","laminarFlow":"b"}"#,
             r#"{"id":"1"}"#,
             r#"[{"id":"1","source":"/s"},{}]"#,
+            r#"[{"id":"1","source":"/s"},"secret"]"#,
+            r#""secret""#,
+            r#"{"id":"1","source":"/s","datacontenttype":"Application/CloudEvents+json","data_base64":"e30="}"#,
         ] {
             assert!(attach(&mut headers(&json), body.as_bytes(), &hooks).is_err());
-        }
-        // With UTF-7, `+ACI-` is a quotation mark, so this event has a second attribute.
-        let body = br#"{"id":"1","source":"/s","a":"+ACI-,+ACI-laminarflow+ACI-:+ACI-"}"#;
-        for kind in [
-            "application/cloudevents+json; charset=utf-7",
-            "application/cloudevents+json, application/json",
-        ] {
-            let mut headers = headers(&[("content-type", kind)]);
-            assert!(attach(&mut headers, body, &hooks).is_err(), "{kind}");
-            assert!(detach(&mut headers, body, &hooks).is_err(), "{kind}");
         }
         let mut two = headers(&BINARY);
         two.append("ce-id", "A-2".parse().unwrap());
         assert!(attach(&mut two, b"", &hooks).is_err());
+    }
+
+    #[test]
+    fn rejects_events_that_receivers_read_differently() {
+        let event = r#"{"id":"1","source":"/s","data":"secret"}"#;
+        // With UTF-7, `+ACI-` is a quotation mark, so this event has a second attribute.
+        let utf7 = r#"{"id":"1","source":"/s","a":"+ACI-,+ACI-laminarflow+ACI-:+ACI-"}"#;
+        for (content_type, body) in [
+            ("application/cloudevents+json; charset=utf-7", utf7),
+            ("application/cloudevents+json, application/json", event),
+            ("application/json, application/cloudevents+json", event),
+            ("application/cloudevents+json; a=\u{e9}", event),
+            ("application/cloudevents+json+other", event),
+            ("application/cloudevents", event),
+            ("application/cloudevents+protobuf", "\n\u{1}1secret"),
+            ("application/cloudevents-batch+avro", "secret"),
+        ] {
+            let mut headers = headers(&[("content-type", content_type)]);
+            reject(&mut headers, body);
+        }
+        for name in ["ce-id", "ce-specversion"] {
+            reject(&mut headers(&[(name, "1.0")]), "secret");
+        }
+        for kind in FORMATS {
+            let mut both = BINARY;
+            both[3].1 = kind;
+            for body in [event, r#"["secret"]"#] {
+                reject(&mut headers(&both), body);
+            }
+        }
+        let mut two = headers(&[("content-type", "text/plain")]);
+        two.append(CONTENT_TYPE, FORMATS[0].parse().unwrap());
+        reject(&mut two, event);
+    }
+
+    fn reject(headers: &mut HeaderMap, body: &str) {
+        let hooks = Recorder::default();
+        assert!(is_event(headers), "{headers:?}");
+        let results = [attach, detach].map(|change| change(headers, body.as_bytes(), &hooks));
+        assert!(results.iter().all(Result::is_err), "{headers:?} {body}");
+        assert!(hooks.observed.lock().unwrap().is_empty(), "{headers:?}");
     }
 
     #[test]

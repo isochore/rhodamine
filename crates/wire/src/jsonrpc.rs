@@ -287,20 +287,24 @@ fn invalid(error: serde_json::Error) -> anyhow::Error {
     anyhow!("the JSON is not valid: {class:?} error at line {line} column {column}")
 }
 
-/// Gives the objects of a body: the body itself, or the elements of a batch. A list of them can have
-/// many times the size of the body, so this is an iterator.
-pub(crate) fn objects(text: &str) -> Result<impl Iterator<Item = Result<&str>>> {
+/// Gives the objects of a body, as [`elements`].
+fn objects(text: &str) -> Result<impl Iterator<Item = Result<&str>>> {
+    Ok(elements(text)?.filter(|element| element.as_ref().map_or(true, |e| is_object(e))))
+}
+
+/// Gives the body itself, or the elements of a batch. A list of them can have many times the size of
+/// the body, so this is an iterator.
+pub(crate) fn elements(text: &str) -> Result<impl Iterator<Item = Result<&str>>> {
     let body = parse::<&RawValue>(text)?.get();
     let batch = body.strip_prefix('[').and_then(|b| b.strip_suffix(']'));
     let mut rest = batch.unwrap_or(body);
-    let elements = std::iter::from_fn(move || {
+    Ok(std::iter::from_fn(move || {
         let mut values = serde_json::Deserializer::from_str(rest).into_iter::<&RawValue>();
         let value = values.next()?;
         rest = rest[values.byte_offset()..].trim_start();
         rest = rest.strip_prefix(',').unwrap_or(rest);
         Some(value.map(RawValue::get).map_err(invalid))
-    });
-    Ok(elements.filter(|element| element.as_ref().map_or(true, |e| is_object(e))))
+    }))
 }
 
 pub(crate) fn is_object(value: &str) -> bool {

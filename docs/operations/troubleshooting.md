@@ -279,8 +279,8 @@ kubectl logs --namespace laminar-system node-7xk2p --container wire | grep 'not 
 | `the upstream is not available`, and the log has `the certificate of the server is not trusted` | The proxy does not accept the certificate of the server. The field `reason` is `unknown_issuer`, `expired`, `different_name`, or `other`. | For `unknown_issuer`, see [Add a private CA](../guides/tls-interception.md#add-a-private-ca). For the other reasons, correct the certificate or the host name. |
 | `the upstream is not available`, without this message | The server does not run, refuses the connection, or closes it before the response. With `tls.mode: Originate`, the server can also have no TLS on this port. In the first seconds of a client, see also [Traffic between governed pods](../limits.md#traffic-between-governed-pods). | Examine the server and the NetworkPolicies. |
 | `the label of the response is not valid`, with an event `ENVELOPE_REJECTED` at the client | The envelope of the response is not valid. | See [Reasons of a rejected envelope](#reasons-of-a-rejected-envelope). |
-| The same text, without an event | A JSON response of an MCP server is not valid, or it is larger than 4 MiB and has no envelope. | Examine the response of the server. |
-| `the response of the application is not valid` | The proxy of the server cannot read a JSON response that must get a label, for example because the application ended it too early. | Examine the log of the application. |
+| The same text, without an event | A CloudEvent or a JSON response of an MCP server is not valid, or it is larger than 4 MiB and has no envelope. | Examine the response of the server. |
+| `the response of the application is not valid` | The proxy of the server cannot read a JSON response or a CloudEvent that must get a label, for example because the application ended it too early. | Examine the log of the application. |
 
 The proxy writes the other causes only with the log level `debug`. Set `--log-level wire=debug`, and find the message `upstream failed` with the field `kind`. This setting starts the proxy again and ends its connections.
 
@@ -295,7 +295,7 @@ These statuses have the content type `application/problem+json` if the wire prox
 | 400, `the target or the host of the request is not valid` | The request has more than one `Host` header, or one that is not valid. The other causes are user information in the host, such as `name@host`, and a scheme that is not `http` or `https`. | Correct the client. |
 | 400, `the request has no host for the TLS connection` | The destination has `tls.mode: Originate`, and the request has no `Host` header with a valid name. | Send the DNS name of the server in the `Host` header. |
 | 400, `the body of the request is not complete` | The client ended the connection before the end of the body. | Examine the client. |
-| 400, `the body of the request is not valid` | The body is not a valid CloudEvent or JSON-RPC message. | Correct the client. |
+| 400, `the body of the request is not valid` | The body is not a valid CloudEvent or JSON-RPC message, or the proxy cannot give the event a label. | Correct the client. See [CloudEvents over HTTP](../guides/events-and-storage.md#cloudevents-over-http). |
 | 413, `the event is too large for its label` or `the message is too large for its label` | The body is larger than 4 MiB, and the proxy cannot add or find its label. | Send smaller messages. See [HTTP](../limits.md#http) in the limits. |
 | 503, `the pod is at its memory limit` | The connections of the pod use all of `--pod-memory-mib`. | Decrease the number of parallel requests, or increase the limit. |
 | 503, `the proxy cannot check the request` | The proxy has an internal failure. Its log has `request not checked` with the error. | Correct the error. If it continues, start the proxy again. |

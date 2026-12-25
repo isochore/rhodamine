@@ -241,7 +241,7 @@ These limits apply to requests and responses that go through the wire proxy.
 
 | Item | Limit | Effect above the limit |
 | :--- | :--- | :--- |
-| Body with a CloudEvent, for a destination in the cluster | 4 MiB | Status 413 |
+| Body with a CloudEvent, from or to an address in the cluster | 4 MiB | Status 413 for a request, and status 502 for a response |
 | JSON body of a `POST` request without an envelope in its header, to a pod with an inbound proxy | 4 MiB | Status 413 |
 | MCP response without an envelope in its header | 4 MiB | Status 502 |
 | Body for a guard with `mcpTools` | 4 MiB | The proxy cannot read the name of the tool. All guards of the destination with `mcpTools` apply. |
@@ -258,7 +258,12 @@ The proxy cannot read these types of traffic. The label then applies to the conn
 * WebSocket and `CONNECT`, after the first request
 * protocols that are not HTTP, Kafka, or NATS
 
-A CloudEvent over HTTP has an envelope only in the binary mode, or if its format is JSON. If a broker stores an event in a different format, for example Protobuf, the consumer gets only the label of the source for the broker. Give this source the highest label that the guards of the producers permit.
+These limits apply to CloudEvents over HTTP. For both, give the source of the event broker the highest label that the guards of the producers permit:
+
+* The proxy finds an event only by a header that starts with `ce-`, or by a content type that starts with `application/cloudevents`. If an event broker accepts an event without them, for example with the content type `application/json`, the event has no envelope.
+* If no policy selects the event broker, a consumer gets the label of an event only with `ContextLeaseScope`. The connection of the event broker does not go through the proxy of a different consumer.
+
+The proxy refuses an event in a format other than JSON, for example Protobuf. See [CloudEvents over HTTP](guides/events-and-storage.md#cloudevents-over-http).
 
 If a client opens a connection to a governed pod and does not send data, the proxy waits 10 milliseconds before it connects the server. A protocol in which the server speaks first, for example MySQL, has this delay at the start of each connection. A connection to a different server does not have it. If the client sends HTTP after this time, the server also sees one connection without data.
 

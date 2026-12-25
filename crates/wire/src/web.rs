@@ -428,15 +428,12 @@ pub fn is_event_stream(headers: &HeaderMap) -> bool {
         && !headers.contains_key(header::CONTENT_ENCODING)
 }
 
-fn media_type(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
-    Some(value.split(';').next()?.trim().to_ascii_lowercase())
-}
-
-/// Reports whether the message is a CloudEvent or a batch.
-pub fn is_cloud_event(headers: &HeaderMap) -> bool {
-    headers.contains_key("ce-specversion")
-        || media_type(headers).is_some_and(|t| t.starts_with("application/cloudevents"))
+/// The media type in lowercase. The parameters can have bytes that are not ASCII.
+pub fn media_type(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::CONTENT_TYPE)?.as_bytes();
+    let essence = value.split(|byte| *byte == b';').next()?;
+    let essence = std::str::from_utf8(essence).ok()?;
+    Some(essence.trim().to_ascii_lowercase())
 }
 
 /// Sets the length of a body that the proxy changed.
@@ -923,6 +920,14 @@ mod tests {
         assert_eq!(lease.unwrap(), "a, b");
         assert!(none.is_none());
         assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn parameters_do_not_hide_a_media_type() {
+        let value = HeaderValue::from_bytes(b"Application/JSON; a=\xff").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, value);
+        assert!(is_json(&headers));
     }
 
     #[test]

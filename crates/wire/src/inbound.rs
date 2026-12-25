@@ -332,7 +332,7 @@ impl Inbound {
             conf.attested && !conf.binding.is_empty()
         };
         let is_empty = body.is_end_stream();
-        let is_event = web::is_cloud_event(&head.headers);
+        let is_event = cloudevents::is_event(&head.headers);
         let is_rpc = !is_event && head.method == Method::POST && web::is_json(&head.headers);
         let body = if is_empty {
             Ok(Bytes::new())
@@ -439,7 +439,12 @@ impl Inbound {
             .as_ref()
             .and_then(|e| <[u8; 16]>::try_from(&*e.nonce).ok());
         let input = input.filter(|_| head.status.is_success());
-        let is_changed = input.is_some() || has_calls && web::is_json(&head.headers);
+        // An event broker stores the events in an answer. The receipt of a declassifier has the digest
+        // of its output, so that output does not change.
+        let is_event = input.is_none()
+            && read(&node.store).is_internal(self.remote.address)
+            && cloudevents::is_event(&head.headers);
+        let is_changed = input.is_some() || is_event || has_calls && web::is_json(&head.headers);
         let body = if is_changed && !switched {
             web::collect(node, pod, body).await.map_err(|_| BAD_REPLY)?
         } else {
@@ -464,6 +469,21 @@ impl Inbound {
             return Err(Problem::denied(&violation));
         }
         let mut body = body;
+        if is_event && !switched {
+            let Ok(data) = &body else {
+                return Err(BAD_REPLY);
+            };
+            let mut gate = gate.clone();
+            gate.sent = Some(label);
+            let hooks = Messages::new(gate, Arc::new(Mutex::new(intake.clone())));
+            let new = web::parse(data, || {
+                cloudevents::attach(&mut head.headers, data, &hooks)
+            });
+            if let Some(new) = new.map_err(|_| BAD_REPLY)? {
+                web::set_length(&mut head.headers, new.len());
+                body = Ok(web::held(node, pod, new).map_err(|_| BUSY)?);
+            }
+        }
         if let Some(nonce) = nonce {
             let (binding, channel) = (response_binding(&nonce), self.channel.as_deref());
             let envelope = node

@@ -461,7 +461,7 @@ impl Outbound {
         let in_cluster = read(&node.store).is_internal(self.remote.address);
         let is_empty = body.is_end_stream();
         let kind = |head: &request::Parts| {
-            let is_event = in_cluster && web::is_cloud_event(&head.headers);
+            let is_event = in_cluster && cloudevents::is_event(&head.headers);
             let is_rpc = !is_event && head.method == Method::POST && web::is_json(&head.headers);
             (is_event, is_rpc)
         };
@@ -659,11 +659,26 @@ impl Outbound {
             let body = web::checked(body, move || intake.chunk());
             return Ok(Response::from_parts(head, body));
         };
-        let body = if has_calls && web::is_event_stream(&head.headers) {
+        let is_event = cloudevents::is_event(&head.headers);
+        let body = if has_calls && !is_event && web::is_event_stream(&head.headers) {
             head.headers.remove(header::CONTENT_LENGTH);
             EventStream::wrap(body, envelopes, intake).map_err(|_| BUSY)?
-        } else if has_calls && web::is_json(&head.headers) {
+        } else if is_event || has_calls && web::is_json(&head.headers) {
             match web::collect(node, pod, body).await.map_err(|_| BAD_REPLY)? {
+                Ok(data) if is_event => {
+                    intake.chunk().map_err(internal)?;
+                    let hooks = Messages::new(gate, Arc::new(Mutex::new(intake)));
+                    let new = web::parse(&data, || {
+                        cloudevents::detach(&mut head.headers, &data, &hooks)
+                    });
+                    match new.map_err(|_| BAD_REPLY)? {
+                        Some(new) => {
+                            web::set_length(&mut head.headers, new.len());
+                            web::full(web::held(node, pod, new).map_err(|_| BUSY)?)
+                        }
+                        None => web::full(data),
+                    }
+                }
                 Ok(data) if data.is_empty() => web::full(data),
                 Ok(data) => {
                     let (data, found) =

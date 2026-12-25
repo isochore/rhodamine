@@ -94,7 +94,7 @@ A consumer gets the label when its client receives the message, and not when the
 | :--- | :--- | :--- | :--- |
 | Kafka | The consumer gets the record and the label of the source | The label of the envelope joins also | The proxy removes the record from the batch |
 | NATS | The consumer gets the message and the label of the source | The label of the envelope joins also | The proxy does not deliver the message |
-| CloudEvents over HTTP | The application gets the event and the label of the request | The label of the envelope joins also | The proxy rejects the request with the status 403. This applies to the full batch. |
+| CloudEvents over HTTP | The application gets the event and the label of the request | The label of the envelope joins also | The proxy rejects a request with the status 403 and a response with the status 502. This applies to the full batch. |
 | MCP and A2A | The application gets the message and the label of the request or the response | The label of the envelope joins also | The proxy rejects a request with the status 403 and a JSON response with the status 502. It ends a stream of server-sent events. |
 
 A message has no envelope if a pod without a policy sent it, or if the producer used a connection that the proxy cannot read. If such producers exist, give the source of the broker the highest label of their data.
@@ -167,18 +167,27 @@ If a JetStream consumer has an acknowledgment policy, the server sends a rejecte
 
 ## CloudEvents over HTTP
 
-The proxy adds the attribute `laminarflow` only to events for a destination in the cluster. A binary event has it in the header `ce-laminarflow`, and the proxy removes this header if the application sets it. The proxy of the receiver verifies and removes the attribute before the application receives the event. An event broker without a policy can store the event with the attribute and deliver it later.
+The proxy adds the attribute `laminarflow` only to events for a destination in the cluster. A binary event has it in the header `ce-laminarflow`, and the proxy removes this header if the application sets it. The proxy of the receiver verifies and removes the attribute before the application receives the event. An event broker without a policy can store the event with the attribute and deliver it later. The proxies do the same with an event in a response, because an event broker can store the events that a consumer returns.
+
+If no policy selects the event broker, each consumer needs `ContextLeaseScope`. Without it, the event broker connects directly to the consumer and not to its proxy. The consumer then gets the event with its attribute and only the label of the source for the event broker. An event that the consumer returns has no attribute. If a consumer cannot use [context leases](context-leases.md), give this source the highest label that the guards of the producers permit.
 
 | Condition | Status |
 | :--- | :--- |
 | A pod sends an event or a batch above 4 MiB to a destination in the cluster | 413 |
 | A pod receives an event or a batch above 4 MiB, and the request has no envelope in its HTTP header | 413 |
 | A pod sends or receives a batch with more than 4096 events | 413 |
-| A pod sends an event without `source` or `id` | 400 |
-| A pod sends a structured event or a batch with a `charset` other than `utf-8`, or with a content encoding | 400 |
-| A pod receives such an event or batch | 403 |
+| A pod sends an event that the proxy cannot give a label | 400 |
+| A pod receives such an event | 403 |
+| A response has such an event, or it is above one of the limits | 502 |
 
-An event in a format other than JSON, for example Protobuf, gets no envelope. The consumer then gets only the label of the source for the event broker.
+The proxy cannot give a label to these events:
+
+* an event without `source` or `id`
+* an event in a format other than JSON, for example Protobuf
+* a structured event or a batch with a `charset` other than `utf-8`, or with a content encoding
+* a message with a header that starts with `ce-` and also a content type for structured events or batches
+* an event with such a content type in the attribute `datacontenttype`
+* a batch with an element that is not an object
 
 The event broker can change the mode of the event, the whitespace in JSON data, and the escapes in JSON strings. The envelope stays valid.
 

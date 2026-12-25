@@ -20,7 +20,7 @@ This table shows the precision of a label in each protocol:
 | :--- | :--- | :--- | :--- |
 | HTTP/1.1, HTTP/2, gRPC | First bytes | One request, one response | Method, MCP tools |
 | MCP, A2A | JSON-RPC in an HTTP body | One call, one result | Method, MCP tools |
-| CloudEvents over HTTP | Headers of the request | One event | Method |
+| CloudEvents over HTTP | Headers of the request or the response | One event | Method |
 | Kafka | `protocol: Kafka` in the rule | One record | Topic only in events |
 | NATS | `protocol: NATS` in the rule | One message | Subject only in events |
 | All other TCP | No other result | One connection | None. Each condition matches. |
@@ -123,7 +123,19 @@ A broker for CloudEvents, for example in Knative, stores an event and sends it l
 
 The proxy of the consumer reads the envelope, joins the label, and removes the attribute. If one event of a batch has an invalid envelope, the proxy refuses the request with the status 403. HTTP has no result for a part of a batch. A batch has 4,096 events at most, and the proxy answers a larger one with 413.
 
-In the structured mode and the batch mode, the proxy refuses an event whose [headers permit an encoding other than UTF-8](#mcp-and-a2a). With UTF-7, a producer could hide a second `laminarflow` from its proxy. A broker that obeys the `charset` could then use this value and lose the envelope.
+A consumer can return an event in its response, and the broker then stores this event. The proxies thus do the same with an event in a response. A response with an event that is not valid becomes the status 502. The receipt of a declassifier has the digest of its output, so the proxy does not add an attribute to that output.
+
+A broker without a policy connects directly to the consumer, unless the consumer is in `ContextLeaseScope`. See [Inbound connections](wire-proxy.md#inbound-connections).
+
+One function selects the mode for all these messages. Libraries for CloudEvents do not agree on the mode: some look at the content type first, and others at the headers. Each message that a library could read as an event is thus an event for the proxy, and the proxy refuses it if it cannot be sure of the same result:
+
+| Message | Risk |
+| :--- | :--- |
+| Header `ce-*` together with a content type for structured events or batches | The proxy and the broker read different events. |
+| Attribute `datacontenttype` with such a content type | It becomes the content type when a broker changes the event to the binary mode. The message then looks like a structured event with a different content. |
+| Format other than JSON | The proxy cannot find the attribute. |
+| Element of a batch that is not an object | It has no place for an attribute. |
+| [Headers that permit an encoding other than UTF-8](#mcp-and-a2a) | With UTF-7, a producer can hide a second `laminarflow` from its proxy. A broker that obeys the `charset` can then use this value and lose the envelope. |
 
 The binding uses the attributes `source` and `id`, which together identify an event, and the digest of its data. The digest does not depend on the mode. See [Stored messages](envelope.md#stored-messages).
 

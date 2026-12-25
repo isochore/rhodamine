@@ -13,7 +13,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use sha2::Digest;
 use socket2::SockRef;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
@@ -1147,4 +1147,75 @@ async fn declassifier_gets_the_label_at_the_end_of_its_input() {
     let statement: Value = serde_json::from_slice(&statement.unwrap()).unwrap();
     let secrecy = &statement["predicate"]["inputLabel"]["secrecy"];
     assert_eq!(*secrecy, json!(SECRET.secrecy));
+}
+
+/// An event broker stores the events in the answers of a pod, and can give events in its own answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn events_in_answers_carry_labels() {
+    let host = TestNode::new().await;
+    let broker = host.internal("broker");
+    // With leases, all requests go through the proxy, also those of the broker.
+    let server = host.pod("server", leases(1, vec![])).await;
+    server.taint(PII);
+    let answer = Arc::new(Mutex::new((HeaderMap::new(), Bytes::new())));
+    for app in [&broker, &server] {
+        let answer = answer.clone();
+        serve(app.listen(80), move |_| {
+            let (headers, body) = answer.lock().unwrap().clone();
+            let mut response = Response::new(web::full(body));
+            *response.headers_mut() = headers;
+            async { response }
+        });
+    }
+    let mut to_server = http1(broker.dial(server.at(80)).unwrap()).await;
+    let json = "application/cloudevents+json";
+    let other = "application/cloudevents+protobuf";
+    let binary = [
+        ("ce-specversion", "1.0"),
+        ("ce-id", "1"),
+        ("ce-source", "/s"),
+        ("content-type", "text/plain"),
+    ];
+    let structured = r#"{"specversion":"1.0","id":"1","source":"/s","data":"a"}"#;
+    for (id, (headers, body)) in [
+        (vec![("content-type", json)], structured),
+        (binary.to_vec(), "a"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("client-{id}");
+        let client = host.pod(&name, sandbox(2 + id as u32, only(&broker)));
+        let client = client.await;
+        let mut to_broker = http1(client.dial(broker.at(80)).unwrap()).await;
+        let headers = headers.into_iter().map(|(name, value)| {
+            let name = http::HeaderName::from_static(name);
+            (name, http::HeaderValue::from_static(value))
+        });
+        *answer.lock().unwrap() = (headers.collect(), body.into());
+        let (head, stored) = send(&mut to_server, get("/")).await.into_parts();
+        let stored = stored.collect().await.unwrap().to_bytes();
+        let text = format!("{:?} {stored:?}", head.headers);
+        assert!(text.contains("laminarflow"), "{text}");
+        *answer.lock().unwrap() = (head.headers, stored);
+        let (head, got) = send(&mut to_broker, get("/")).await.into_parts();
+        assert_eq!(got.collect().await.unwrap().to_bytes(), body);
+        assert!(!head.headers.contains_key("ce-laminarflow"));
+        assert_eq!(client.label().compartments, PII.compartments);
+
+        // The proxy cannot find the attribute in this format.
+        let headers = [(http::header::CONTENT_TYPE, other.parse().unwrap())];
+        *answer.lock().unwrap() = (headers.into_iter().collect(), "a".into());
+        for (http, refused) in [
+            (&mut to_server, StatusCode::FORBIDDEN),
+            (&mut to_broker, StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(send(http, get("/")).await.status(), StatusCode::BAD_GATEWAY);
+            let request = Request::post("/").header("host", "server.test");
+            let request = request.header("content-type", other);
+            let request = request.body(web::full("a")).unwrap();
+            assert_eq!(send(http, request).await.status(), refused);
+        }
+    }
 }
