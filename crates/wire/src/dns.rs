@@ -38,8 +38,8 @@ pub trait Hooks: Send + Sync + 'static {
     fn check(&self, session: &Self::Session, name: &str) -> bool;
 
     /// Records the addresses that the names resolve to, before the pod gets the answer. If
-    /// `has_data` is true, the answer has a record that is not an address, an alias, or a control
-    /// record of DNS, and the label of the names applies. After an error, the pod gets no answer.
+    /// `has_data` is true, the answer has data of the owner of the names, and the label of the names
+    /// applies. After an error, the pod gets no answer.
     fn learned(
         &self,
         session: &Self::Session,
@@ -241,7 +241,7 @@ impl<H: Hooks> Dns<H> {
     ) -> io::Result<Vec<u8>> {
         let exchange = self.exchange(session, request, tcp);
         let (reply, mut message) = timeout(UPSTREAM_TIMEOUT, exchange).await??;
-        let answer = resolve(&mut message, request.queries[0].name())
+        let answer = resolve(&mut message, &request.queries[0])
             .ok_or_else(|| invalid("the alias chain is not valid"))?;
         if answer.has_data || !answer.addresses.is_empty() {
             let (names, addresses) = (&answer.names, &answer.addresses);
@@ -336,9 +336,9 @@ struct Answer {
 }
 
 /// Follows the alias chain, collects its addresses, and removes all other addresses.
-fn resolve(message: &mut Message, queried: &Name) -> Option<Answer> {
-    let mut names = vec![text(queried)?];
-    let mut end = queried.clone();
+fn resolve(message: &mut Message, query: &Query) -> Option<Answer> {
+    let mut names = vec![text(query.name())?];
+    let mut end = query.name().clone();
     loop {
         let mut targets = message
             .answers
@@ -400,12 +400,17 @@ fn resolve(message: &mut Message, queried: &Name) -> Option<Answer> {
         .retain(|record| record.name == end || !has_address(record));
     message.authorities.retain(|record| !has_address(record));
     message.additionals.retain(|record| !has_address(record));
+    let kind = query.query_type();
+    // The resolution of an address also gives aliases and control records. In a different query, the
+    // application asks for their content.
+    let is_asked = kind == RecordType::ANY
+        || !matches!(kind, RecordType::A | RecordType::AAAA) && !is_data(kind);
     Some(Answer {
         names,
         addresses,
         has_data: message
             .all_sections()
-            .any(|record| is_data(record.record_type())),
+            .any(|record| is_asked || is_data(record.record_type())),
         changed: changed || count(message) != before,
     })
 }
@@ -417,7 +422,7 @@ fn has_address(record: &Record) -> bool {
     )
 }
 
-/// Reports if a record can carry data of the owner of its name into the pod.
+/// Reports if a record is data of the owner of its name, also in an answer for an address.
 fn is_data(kind: RecordType) -> bool {
     use RecordType::{A, AAAA, CNAME, DNAME, NS, OPT, SOA};
     !matches!(kind, A | AAAA | CNAME | DNAME | NS | OPT | SOA) && !kind.is_dnssec()
@@ -472,7 +477,7 @@ mod tests {
     use std::sync::Mutex;
 
     use hickory_proto::rr::rdata::svcb::{IpHint, SVCB, SvcParamKey};
-    use hickory_proto::rr::rdata::{A, AAAA, CNAME, HTTPS, NS, TXT};
+    use hickory_proto::rr::rdata::{A, AAAA, CNAME, HTTPS, NS, SOA, TXT};
     use proptest::prelude::*;
 
     use super::*;
@@ -655,7 +660,7 @@ mod tests {
             let query = query("n0.test.", RecordType::A);
             let mut message = reply(&query, answers, additionals);
             let total = message.all_sections().count();
-            let answer = resolve(&mut message, query.queries[0].name());
+            let answer = resolve(&mut message, &query.queries[0]);
             let got = answer.map(|answer| {
                 let remaining = message.all_sections().count();
                 assert_eq!(answer.changed, remaining != total, "{case}");
@@ -679,7 +684,7 @@ mod tests {
         let mut record = a("n0.test.", 1);
         record.ttl = 24 * MAX_TTL;
         let mut message = reply(&query, vec![record], vec![]);
-        let answer = resolve(&mut message, query.queries[0].name()).unwrap();
+        let answer = resolve(&mut message, &query.queries[0]).unwrap();
         assert!(answer.changed);
         assert_eq!(message.answers[0].ttl, MAX_TTL);
         let limit = Duration::from_secs(MAX_TTL.into());
@@ -692,7 +697,7 @@ mod tests {
         let query = query("n0.test.", RecordType::A);
         let control = || reply(&query, vec![a("n0.test.", 1)], vec![ns.clone()]);
         let has_data = |mut message: Message| {
-            let answer = resolve(&mut message, query.queries[0].name());
+            let answer = resolve(&mut message, &query.queries[0]);
             answer.unwrap().has_data
         };
         assert!(!has_data(control()));
@@ -723,6 +728,38 @@ mod tests {
             (RecordType::Unknown(65400), true),
         ] {
             assert_eq!(is_data(kind), expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn query_for_a_control_record_asks_for_data() {
+        let soa = SOA::new(name("text.test."), name("b.test."), 1, 1, 1, 1, 1);
+        let soa = Record::from_rdata(name("test."), 60, RData::SOA(soa));
+        let alias = cname("n0.test.", "text.test.");
+        for (kind, expected) in [
+            (RecordType::A, false),
+            (RecordType::AAAA, false),
+            // Clients ask for these types before they connect to a name.
+            (RecordType::HTTPS, false),
+            (RecordType::TXT, false),
+            (RecordType::CNAME, true),
+            (RecordType::DNAME, true),
+            (RecordType::NS, true),
+            (RecordType::SOA, true),
+            (RecordType::DNSKEY, true),
+            (RecordType::ANY, true),
+        ] {
+            let query = query("n0.test.", kind);
+            let has_data = |mut message: Message| {
+                let answer = resolve(&mut message, &query.queries[0]);
+                answer.unwrap().has_data
+            };
+            assert!(!has_data(reply(&query, vec![], vec![])), "{kind}");
+            let mut negative = reply(&query, vec![], vec![]);
+            negative.add_authority(soa.clone());
+            assert_eq!(has_data(negative), expected, "{kind}");
+            let answer = reply(&query, vec![alias.clone()], vec![]);
+            assert_eq!(has_data(answer), expected, "{kind}");
         }
     }
 
@@ -988,7 +1025,7 @@ mod tests {
             }
             for packet in [noise, packet] {
                 if let Ok(mut message) = Message::from_vec(&packet) {
-                    let answer = resolve(&mut message, query.queries[0].name());
+                    let answer = resolve(&mut message, &query.queries[0]);
                     let left = message.all_sections().filter(|r| has_address(r)).count();
                     prop_assert!(answer.is_none_or(|a| a.addresses.len() >= left || left == 0
                         || message.answers.iter().any(|r| matches!(r.data, RData::HTTPS(_) | RData::SVCB(_)))));

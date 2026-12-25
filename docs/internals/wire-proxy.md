@@ -376,7 +376,7 @@ answer(a for the query q, to the subject):
     if a DNS rule matches one of the names:
         for each address in a: write the rule to fqdn_rules, for each policy set that has it
         if there is no space: SERVFAIL
-    if the name is outside the cluster domain and a has a data record:
+    if the name is outside the cluster domain, and a has a data record or q asks for a control record:
         direct label = direct label join source label of 0.0.0.0/0 join source of each matching rule
     send a to the client
 ```
@@ -384,6 +384,8 @@ answer(a for the query q, to the subject):
 The rule is in the kernel before the application knows the address. The first packet of the application thus gets the rule. [Rules from DNS answers](datapath.md#rules-from-dns-answers) has the lookup in the kernel.
 
 Addresses, aliases, and the control records of DNS (`SOA`, `NS`, `OPT`, and those of DNSSEC) are not data records. Each other record is one, for example `TXT`. An external party controls its content, so it has the label of external data. The records `SVCB` and `HTTPS` can contain addresses, and the proxy also writes rules for these.
+
+An external party also controls the names in an alias and in a control record. A usual answer for an address has these records: a `CNAME` before the address, or a `SOA` if the name has no IPv6 address. If they were data records, each external name would lower the integrity of the pod, although a resolver uses these names only to find the address. A query for the type of an alias or a control record, or for `ANY`, asks for the content of these records. All records of its answer are thus data.
 
 ### Life of a rule
 
