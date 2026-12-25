@@ -88,7 +88,7 @@ func lintDestination(in Input, p *v1alpha1.FlowLatticePolicy, item v1alpha1.Item
 			switch {
 			case !ok:
 				report(item, UnresolvedService, "the Service %s does not exist", ref)
-			case len(service.Names) == 0 && !slices.ContainsFunc(service.Groups, func(g AddressGroup) bool { return slices.ContainsFunc(g.Ports, ref.selects) }):
+			case len(service.Names) == 0 && len(ref.selected(service)) == 0:
 				report(item, UnresolvedService, "the Service %s has no address for the selected ports", ref)
 			}
 		}
@@ -99,19 +99,18 @@ func lintDestination(in Input, p *v1alpha1.FlowLatticePolicy, item v1alpha1.Item
 	if errB != nil || errE != nil {
 		return // Compile reports the error.
 	}
+	selected, wider := union(blocks), enclosing(excludes)
 	for i, exclude := range excludes {
-		if !slices.ContainsFunc(blocks, func(b netip.Prefix) bool { return contains(b, exclude) || contains(exclude, b) }) {
+		if _, some := within(exclude, selected); !some {
 			report(item, OverlappingExcludes, "excludeCIDRs has %s, which is not part of cidrBlocks", d.ExcludeCIDRs[i])
 		}
-		for j, other := range excludes {
-			if i != j && contains(other, exclude) && (other != exclude || j < i) {
-				report(item, OverlappingExcludes, "excludeCIDRs has %s, which is part of %s", d.ExcludeCIDRs[i], d.ExcludeCIDRs[j])
-				break
-			}
+		if wider[i] >= 0 {
+			report(item, OverlappingExcludes, "excludeCIDRs has %s, which is part of %s", d.ExcludeCIDRs[i], d.ExcludeCIDRs[wider[i]])
 		}
 	}
+	excluded := union(excludes)
 	for i, block := range blocks {
-		if !covered(block, excludes) {
+		if all, _ := within(block, excluded); !all {
 			continue
 		}
 		if len(blocks) == 1 && len(d.DNSPatterns) == 0 && d.KubernetesService == nil && len(d.MCPServers) == 0 {
@@ -134,9 +133,13 @@ func lintSource(in Input, s *v1alpha1.Source, external lattice.Label, report rep
 	if blocks, err := parseCIDRs(s.Match.CIDRBlocks); err == nil && len(s.Match.Ports) > 0 {
 		internal := make([]netip.Prefix, 0, len(in.Settings.InternalCIDRs))
 		for _, block := range in.Settings.InternalCIDRs {
-			internal = append(internal, mapped(block))
+			internal = append(internal, native(mapped(block)))
 		}
-		outside = outside || slices.ContainsFunc(blocks, func(b netip.Prefix) bool { return !covered(b, internal) })
+		internal = union(internal)
+		outside = outside || slices.ContainsFunc(blocks, func(b netip.Prefix) bool {
+			all, _ := within(b, internal)
+			return !all
+		})
 	}
 	if outside && (s.ApplyLabel.IntegrityTier > int32(external.Integrity) || s.ApplyLabel.SecrecyTier < int32(external.Secrecy)) {
 		report(s.Name, StricterDefaultLabel, "the default external label also applies, because this source matches by DNS name or by port; the result has secrecy %d or higher and integrity %d or lower",
@@ -155,12 +158,8 @@ func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, r
 	}
 	ports := slices.Clone(g.Target.Ports)
 	for _, ref := range references(p, &g.Target, in.Settings.ClusterDomain) {
-		for _, g := range in.Services[ref.NamespacedName].Groups {
-			for _, p := range g.Ports {
-				if ref.selects(p) {
-					ports = append(ports, int32(p.Service))
-				}
-			}
+		for _, p := range ref.selected(in.Services[ref.NamespacedName]) {
+			ports = append(ports, int32(p.Service))
 		}
 	}
 	for _, url := range g.Target.MCPServers {
@@ -192,33 +191,69 @@ func parseCIDRs(blocks []v1alpha1.CIDR) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, prefix)
+		out = append(out, native(prefix))
 	}
 	return out, nil
 }
 
-// contains reports whether a contains b. An IPv6 block does not contain IPv4.
-func contains(a, b netip.Prefix) bool {
-	isIPv4 := func(p netip.Prefix) bool { return p.Bits() >= ipv4Root.Bits() && ipv4Root.Contains(p.Addr()) }
-	return a.Bits() <= b.Bits() && a.Contains(b.Addr()) && isIPv4(a) == isIPv4(b)
+// native returns an IPv4 block in its 32-bit form. The methods of netip.Prefix then know
+// that an IPv6 block does not contain IPv4.
+func native(p netip.Prefix) netip.Prefix {
+	if p.Bits() >= ipv4Root.Bits() && p.Addr().Is4In6() {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-ipv4Root.Bits())
+	}
+	return p
 }
 
-// covered reports whether each address of p is in one of the blocks.
-func covered(p netip.Prefix, blocks []netip.Prefix) bool {
-	var inside []netip.Prefix
-	for _, block := range blocks {
-		if contains(block, p) {
-			return true
+// union returns the smallest list of blocks that has the addresses of blocks, in order.
+func union(blocks []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range slices.SortedFunc(slices.Values(blocks), netip.Prefix.Compare) {
+		n := len(out)
+		if n > 0 && out[n-1].Overlaps(p) {
+			continue
 		}
-		if contains(p, block) {
-			inside = append(inside, block)
+		for ; n > 0 && out[n-1].Bits() == p.Bits(); n-- {
+			whole := netip.PrefixFrom(p.Addr(), p.Bits()-1).Masked()
+			if !whole.Overlaps(out[n-1]) {
+				break
+			}
+			p = whole
 		}
+		out = append(out[:n], p)
 	}
-	if len(inside) == 0 {
-		return false
+	return out
+}
+
+// within reports whether blocks, a result of union, has all or some addresses of p.
+func within(p netip.Prefix, blocks []netip.Prefix) (all, some bool) {
+	i, found := slices.BinarySearchFunc(blocks, p, netip.Prefix.Compare)
+	all = found || i > 0 && blocks[i-1].Overlaps(p)
+	return all, all || i < len(blocks) && blocks[i].Overlaps(p)
+}
+
+// enclosing returns, for each block, the index of the first other block that has all its
+// addresses, or -1. Of equal blocks, the first one does not count the others.
+func enclosing(blocks []netip.Prefix) []int {
+	order := make([]int, len(blocks))
+	for i := range order {
+		order[i] = i
 	}
-	low := netip.PrefixFrom(p.Addr(), p.Bits()+1)
-	upper := p.Addr().As16()
-	upper[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
-	return covered(low, inside) && covered(netip.PrefixFrom(netip.AddrFrom16(upper), p.Bits()+1), inside)
+	slices.SortStableFunc(order, func(a, b int) int { return blocks[a].Compare(blocks[b]) })
+	out := make([]int, len(blocks))
+	var stack []int // the blocks that have the last one
+	for _, i := range order {
+		for len(stack) > 0 && !blocks[stack[len(stack)-1]].Overlaps(blocks[i]) {
+			stack = stack[:len(stack)-1]
+		}
+		out[i] = -1
+		if len(stack) > 0 {
+			last := stack[len(stack)-1]
+			if out[i] = last; out[last] >= 0 {
+				out[i] = min(last, out[last])
+			}
+		}
+		stack = append(stack, i)
+	}
+	return out
 }

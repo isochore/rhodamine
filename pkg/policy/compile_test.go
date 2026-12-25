@@ -211,10 +211,10 @@ func directMatch(in Input, d v1alpha1.Destination, addr netip.Addr, s space) boo
 	if d.KubernetesService == nil {
 		return false
 	}
-	return slices.ContainsFunc(in.Services[types.NamespacedName{Namespace: "ns", Name: d.KubernetesService.Name}].Groups, func(g AddressGroup) bool {
-		return slices.Contains(g.Addresses, addr) && slices.ContainsFunc(g.Ports, func(p ServicePort) bool {
-			return p.Number == s.port && p.Protocol == s.protocol && (len(d.Ports) == 0 || slices.Contains(d.Ports, int32(p.Service)))
-		})
+	service := in.Services[types.NamespacedName{Namespace: "ns", Name: d.KubernetesService.Name}]
+	return slices.ContainsFunc(service.Ports, func(p ServicePort) bool {
+		return p.Number == s.port && p.Protocol == s.protocol && slices.Contains(service.Groups[p.Group], addr) &&
+			(len(d.Ports) == 0 || slices.Contains(d.Ports, int32(p.Service)))
 	})
 }
 
@@ -307,11 +307,12 @@ func (g generator) policy(i int) *v1alpha1.FlowLatticePolicy {
 }
 
 func (g generator) service() Service {
-	return Service{Groups: many(g, 2, func() AddressGroup {
-		return AddressGroup{many(g, 3, g.addr), many(g, 3, func() ServicePort {
-			return ServicePort{uint16(g.port()), uint16(g.port()), pick[uint8](g, protoTCP, protoUDP)}
-		})}
-	})}
+	s := Service{Groups: [][]netip.Addr{many(g, 3, g.addr), many(g, 3, g.addr)}}
+	s.Ports = many(g, 6, func() ServicePort {
+		return ServicePort{uint16(g.port()), uint16(g.port()), pick[uint8](g, protoTCP, protoUDP), g.IntN(2)}
+	})
+	slices.SortFunc(s.Ports, func(a, b ServicePort) int { return int(a.Service) - int(b.Service) })
+	return s
 }
 
 // The longest-prefix match on the compiled rules gives the same result as the
@@ -441,7 +442,7 @@ func TestNames(t *testing.T) {
 	set := mustCompile(t, Input{
 		Settings: settings(),
 		Services: map[types.NamespacedName]Service{
-			{Namespace: "tools", Name: "scraper"}: {Groups: []AddressGroup{{[]netip.Addr{netip.MustParseAddr("10.1.0.1")}, []ServicePort{{80, 80, protoTCP}, {81, 81, protoTCP}}}}},
+			{Namespace: "tools", Name: "scraper"}: {Groups: [][]netip.Addr{{netip.MustParseAddr("10.1.0.1")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {81, 81, protoTCP, 0}}},
 			{Namespace: "ns", Name: "partner"}:    {Names: []string{"partner.example.net"}},
 		},
 		Policies: []*v1alpha1.FlowLatticePolicy{newPolicy("p", []v1alpha1.Source{
@@ -699,11 +700,11 @@ func TestCompileRejectsInvalidInput(t *testing.T) {
 func TestCompileLimits(t *testing.T) {
 	name := func(name string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: name} }
 	service := func(addresses int) Service {
-		g := AddressGroup{Ports: []ServicePort{{80, 80, protoTCP}, {81, 81, protoTCP}}}
-		for i := range addresses {
-			g.Addresses = append(g.Addresses, netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}))
+		addrs := make([]netip.Addr, addresses)
+		for i := range addrs {
+			addrs[i] = netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)})
 		}
-		return Service{Groups: []AddressGroup{g}, Names: []string{"a.example.com"}}
+		return Service{Groups: [][]netip.Addr{addrs}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {81, 81, protoTCP, 0}}, Names: []string{"a.example.com"}}
 	}
 	refer := func(target string, ports ...int32) v1alpha1.SinkGuard {
 		return guard(v1alpha1.ItemName(target), v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: target}, Ports: ports})
@@ -725,14 +726,14 @@ func TestCompileLimits(t *testing.T) {
 	policies := func(guards ...v1alpha1.SinkGuard) []*v1alpha1.FlowLatticePolicy {
 		return []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil, guards...)}
 	}
-	const tooMany = "the policy set is too large: it needs %d entries, and the limit of the namespace permits 65536; the Service ns/%s has %d entries"
+	const tooMany = "the policy set is too large: it needs %d entries or more, and the limit of the namespace permits 65536; the Service ns/%s has %d entries"
 	tests := map[string]struct {
 		policies []*v1alpha1.FlowLatticePolicy
 		services map[types.NamespacedName]Service
 		want     string
 	}{
 		"at_limit":     {policies(refer("s"), guard("one", cidrs("10.0.0.0/8", "10.0.0.0/9", "10.0.0.0/10"))), map[types.NamespacedName]Service{name("s"): service(MaxEntries/2 - 3)}, ""},
-		"service":      {policies(refer("s"), refer("small", 80)), map[types.NamespacedName]Service{name("s"): service(MaxEntries / 2), name("small"): service(3)}, fmt.Sprintf(tooMany, 65544, "s", 65537)},
+		"service":      {policies(refer("s"), refer("small", 80)), map[types.NamespacedName]Service{name("s"): service(MaxEntries / 2), name("small"): service(3)}, fmt.Sprintf(tooMany, 65539, "s", 65537)},
 		"service_port": {policies(refer("s", 80)), map[types.NamespacedName]Service{name("s"): service(MaxEntries / 2)}, ""},
 		"bytes":        {guards, nil, "the policy set is too large: it needs more than 4 MiB"},
 		"fewer_bytes":  {guards[:40], nil, ""},
@@ -757,13 +758,13 @@ func TestCompileLimits(t *testing.T) {
 }
 
 func BenchmarkCompile(b *testing.B) {
-	group := AddressGroup{Ports: []ServicePort{{80, 8080, protoTCP}}}
-	for i := range 5000 {
-		group.Addresses = append(group.Addresses, netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}))
+	addrs := make([]netip.Addr, 5000)
+	for i := range addrs {
+		addrs[i] = netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)})
 	}
 	in := Input{
 		Settings: settings(),
-		Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "a"}: {Groups: []AddressGroup{group}}},
+		Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "a"}: {Groups: [][]netip.Addr{addrs}, Ports: []ServicePort{{80, 8080, protoTCP, 0}}}},
 		Policies: []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil,
 			guard("a", v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: "a"}}), guard("b", cidrs("0.0.0.0/0")))},
 	}

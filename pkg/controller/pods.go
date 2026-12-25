@@ -92,10 +92,9 @@ func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedN
 		return l, ok
 	}
 
-	taken := func(directory string) bool {
-		return slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool {
-			return v.Name == directory && v.PersistentVolumeClaim == nil && v.Ephemeral == nil
-		})
+	taken := make(map[string]bool, len(p.Spec.Volumes))
+	for _, v := range p.Spec.Volumes {
+		taken[v.Name] = v.PersistentVolumeClaim == nil && v.Ephemeral == nil
 	}
 
 	environment := func(env []corev1.EnvVar, from []corev1.EnvFromSource) {
@@ -145,7 +144,7 @@ func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedN
 			case !ok:
 			// The agent would use the directory of the other volume if the claim has none, for
 			// example because it is a block device.
-			case c.volume == "" || taken(c.volume):
+			case c.volume == "" || taken[c.volume]:
 				initial = initial.Join(c.label)
 			default:
 				addVolume(c.volume, c.label)

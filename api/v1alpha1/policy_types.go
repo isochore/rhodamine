@@ -109,8 +109,10 @@ type FlowLatticePolicySpec struct {
 
 	// WorkloadSelector selects pods in the namespace of the policy. An empty selector
 	// selects all pods. A selector that is not valid also selects all pods, and the
-	// Accepted condition reports it.
+	// Accepted condition reports it. The maximum is 64 labels, 64 expressions, and 64
+	// values for each expression.
 	//
+	// +kubebuilder:validation:XValidation:rule="(!has(self.matchLabels) || size(self.matchLabels) <= 64) && (!has(self.matchExpressions) || size(self.matchExpressions) <= 64 && self.matchExpressions.all(e, !has(e.values) || size(e.values) <= 64))",message="matchLabels, matchExpressions, and values can have 64 items at most"
 	// +required
 	WorkloadSelector metav1.LabelSelector `json:"workloadSelector"`
 

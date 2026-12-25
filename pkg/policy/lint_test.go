@@ -1,9 +1,12 @@
 package policy
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -76,9 +79,9 @@ func TestLint(t *testing.T) {
 				Policies:   []*v1alpha1.FlowLatticePolicy{tt.policy},
 				Dictionary: testDictionary,
 				Settings:   settings(),
-				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {Groups: []AddressGroup{
-					{[]netip.Addr{netip.MustParseAddr("10.2.0.1")}, []ServicePort{{80, 80, protoTCP}, {443, 443, protoTCP}}},
-				}}},
+				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {
+					Groups: [][]netip.Addr{{netip.MustParseAddr("10.2.0.1")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {443, 443, protoTCP, 0}},
+				}},
 			})
 			var got []Code
 			for _, f := range findings {
@@ -86,6 +89,96 @@ func TestLint(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("Lint = %v, want the codes %v", findings, tt.want)
+			}
+		})
+	}
+}
+
+func TestBlocks(t *testing.T) {
+	contains := func(a, b netip.Prefix) bool { return a.Overlaps(b) && a.Bits() <= b.Bits() }
+	// covers is the definition: one block has p, or the blocks have both halves of p.
+	var covers func(blocks []netip.Prefix, p netip.Prefix) bool
+	covers = func(blocks []netip.Prefix, p netip.Prefix) bool {
+		if !slices.ContainsFunc(blocks, p.Overlaps) {
+			return false
+		}
+		if slices.ContainsFunc(blocks, func(b netip.Prefix) bool { return contains(b, p) }) {
+			return true
+		}
+		upper := p.Addr().AsSlice()
+		upper[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
+		half, _ := netip.AddrFromSlice(upper)
+		return covers(blocks, netip.PrefixFrom(p.Addr(), p.Bits()+1)) && covers(blocks, netip.PrefixFrom(half, p.Bits()+1))
+	}
+	for seed := range uint64(5000) {
+		g := generator{rand.New(rand.NewPCG(seed, 0))}
+		blocks, err := parseCIDRs(many(g, 12, g.block))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, got := range enclosing(blocks) {
+			want := -1
+			for j, other := range blocks {
+				if i != j && contains(other, blocks[i]) && (other != blocks[i] || j < i) {
+					want = j
+					break
+				}
+			}
+			if got != want {
+				t.Fatalf("seed %d: enclosing(%v)[%d] = %d, want %d", seed, blocks, i, got, want)
+			}
+		}
+		others, err := parseCIDRs([]v1alpha1.CIDR{"::/0", "0.0.0.0/0", "::fffe:0:0/95", g.block(), g.block()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range others {
+			all, some := within(p, union(blocks))
+			if wantAll, wantSome := covers(blocks, p), slices.ContainsFunc(blocks, p.Overlaps); all != wantAll || some != wantSome {
+				t.Fatalf("seed %d: within(%v, union(%v)) = %t, %t, want %t, %t", seed, p, blocks, all, some, wantAll, wantSome)
+			}
+		}
+	}
+}
+
+// One policy must not use the time of the controller for all nodes.
+func TestCostAtLimits(t *testing.T) {
+	var blocks, onePort, allPorts v1alpha1.Destination
+	for i := range 121 {
+		blocks.CIDRBlocks = append(blocks.CIDRBlocks, v1alpha1.CIDR(fmt.Sprintf("::/%d", i)))
+	}
+	for i := range 256 {
+		blocks.ExcludeCIDRs = append(blocks.ExcludeCIDRs, v1alpha1.CIDR(fmt.Sprintf("::%x/128", i)))
+	}
+	service := Service{Groups: [][]netip.Addr{{netip.MustParseAddr("10.2.0.1")}}}
+	for port := uint16(100); port != 0; port++ {
+		service.Ports = append(service.Ports, ServicePort{port, port, protoTCP, 0})
+	}
+	services := map[types.NamespacedName]Service{}
+	for i := range 64 {
+		name := fmt.Sprint("s", i)
+		services[types.NamespacedName{Namespace: "ns", Name: name}] = service
+		onePort.MCPServers = append(onePort.MCPServers, v1alpha1.MCPServer(fmt.Sprintf("mcp://%s.ns.svc:%d", name, i+1)))
+		allPorts.MCPServers = append(allPorts.MCPServers, v1alpha1.MCPServer(fmt.Sprintf("mcp://%s.ns.svc", name)))
+	}
+	for name, target := range map[string]v1alpha1.Destination{"blocks": blocks, "one_port": onePort, "all_ports": allPorts} {
+		t.Run(name, func(t *testing.T) {
+			p := newPolicy("p", nil)
+			for i := range 64 {
+				item := v1alpha1.ItemName(fmt.Sprint("i", i))
+				p.Spec.Sources = append(p.Spec.Sources, source(item, target, v1alpha1.LatticeLabel{}))
+				p.Spec.SinkGuards = append(p.Spec.SinkGuards, guard(item, target))
+			}
+			in := Input{Policies: []*v1alpha1.FlowLatticePolicy{p}, Services: services, Settings: settings()}
+			start := time.Now()
+			for range 4 {
+				SizeOf(in)
+			}
+			if SizeOf(in).Check(MaxEntries) == nil {
+				Lint(in)
+			}
+			if got := time.Since(start); got > time.Second {
+				t.Errorf("5 calls of SizeOf and one of Lint need %v, want 1 s at most", got)
 			}
 		})
 	}

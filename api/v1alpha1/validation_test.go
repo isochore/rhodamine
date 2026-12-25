@@ -141,7 +141,19 @@ func TestCreateValidation(t *testing.T) {
 		target      = `kubernetesService: {name: settlement-ledger-api, namespace: finance-prod}`
 		methods     = `httpMethods: [POST, PUT, PATCH, DELETE]`
 		sourceMatch = `kubernetesService: {name: claims-postgres, namespace: data-prod}`
+		selector    = "workloadSelector:\n    matchLabels: {app.kubernetes.io/component: claims-triage-agent}"
 	)
+	labels := func(n int) string {
+		var out []string
+		for i := range n {
+			out = append(out, fmt.Sprintf("l%d: a", i))
+		}
+		return "workloadSelector:\n    matchLabels: {" + strings.Join(out, ", ") + "}"
+	}
+	expressions := func(expressions, values int) string {
+		one := "{key: a, operator: NotIn, values: [" + strings.Repeat("a, ", values) + "]}, "
+		return "workloadSelector:\n    matchExpressions: [" + strings.Repeat(one, expressions) + "]"
+	}
 	tests := []struct {
 		name     string
 		manifest string
@@ -196,7 +208,12 @@ func TestCreateValidation(t *testing.T) {
 		{"policy_deny_with_binding", policy, edit{"action: RedirectToDeclassifier", "action: Deny"}, "declassifierBindingRef is necessary"},
 		{"policy_heap_isolation", policy, edit{"granularityMode: SandboxScope", "strictHeapIsolation: false"}, "strictHeapIsolation: false needs"},
 		{"policy_heap_isolation_lease", policy, edit{"granularityMode: SandboxScope", "granularityMode: ContextLeaseScope\n  strictHeapIsolation: false"}, ""},
-		{"policy_selector_missing", policy, edit{"workloadSelector:\n    matchLabels: {app.kubernetes.io/component: claims-triage-agent}", ""}, "workloadSelector"},
+		{"policy_selector_missing", policy, edit{selector, ""}, "workloadSelector"},
+		{"policy_selector_labels", policy, edit{selector, labels(64)}, ""},
+		{"policy_selector_many_labels", policy, edit{selector, labels(65)}, "64 items at most"},
+		{"policy_selector_expressions", policy, edit{selector, expressions(64, 64)}, ""},
+		{"policy_selector_many_expressions", policy, edit{selector, expressions(65, 1)}, "64 items at most"},
+		{"policy_selector_many_values", policy, edit{selector, expressions(1, 65)}, "64 items at most"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

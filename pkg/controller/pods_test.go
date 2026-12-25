@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
@@ -110,6 +112,20 @@ func TestPodLabels(t *testing.T) {
 				t.Errorf("volumes (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestPodLabelsWithManyVolumes(t *testing.T) {
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns"}}
+	for i := range 12000 {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: fmt.Sprint("e", i)}, corev1.Volume{Name: fmt.Sprint("c", i), VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "a"},
+		}})
+	}
+	start := time.Now()
+	podLabels(p, nil, map[types.NamespacedName]claim{{Namespace: "ns", Name: "a"}: {"pv-1", lattice.Bottom}})
+	if got := time.Since(start); got > time.Second {
+		t.Errorf("podLabels needs %v, want 1 s at most", got)
 	}
 }
 

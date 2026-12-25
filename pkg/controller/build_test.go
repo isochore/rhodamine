@@ -521,16 +521,16 @@ func TestTooLargePolicies(t *testing.T) {
 			"newest_does_not_fit", largePolicy("q", 1, 64),
 			[]string{"pod/a"},
 			map[string]string{
-				"p": "False TooLarge all policies of the namespace together: the policy set is too large: it needs 65798 entries, and the limit of the namespace permits 65536",
-				"q": "False TooLarge the policy set is too large: it needs 32899 entries, and the limit of the namespace permits 32637",
+				"p": "False TooLarge all policies of the namespace together: the policy set is too large: it needs 65798 entries or more, and the limit of the namespace permits 65536",
+				"q": "False TooLarge the policy set is too large: it needs 32899 entries or more, and the limit of the namespace permits 32637",
 			},
 		},
 		{
 			"service_of_other_namespace", reference,
 			[]string{"pod/a"},
 			map[string]string{
-				"p": "False TooLarge all policies of the namespace together: the policy set is too large: it needs 102904 entries, and the limit of the namespace permits 65536; the Service a/s has 70000 entries",
-				"q": "False TooLarge the policy set is too large: it needs 70005 entries, and the limit of the namespace permits 32637; the Service a/s has 70000 entries",
+				"p": "False TooLarge all policies of the namespace together: the policy set is too large: it needs 102902 entries or more, and the limit of the namespace permits 65536; the Service a/s has 70000 entries",
+				"q": "False TooLarge the policy set is too large: it needs 70003 entries or more, and the limit of the namespace permits 32637; the Service a/s has 70000 entries",
 			},
 		},
 	}

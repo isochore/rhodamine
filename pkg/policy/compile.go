@@ -168,13 +168,14 @@ func (s Size) Check(left int) error {
 	case s.Entries <= left:
 		return nil
 	case s.largest == 0:
-		return fmt.Errorf("%w: it needs %d entries, and the limit of the namespace permits %d", ErrTooLarge, s.Entries, left)
+		return fmt.Errorf("%w: it needs %d entries or more, and the limit of the namespace permits %d", ErrTooLarge, s.Entries, left)
 	default:
-		return fmt.Errorf("%w: it needs %d entries, and the limit of the namespace permits %d; the Service %s has %d entries", ErrTooLarge, s.Entries, left, s.service, s.largest)
+		return fmt.Errorf("%w: it needs %d entries or more, and the limit of the namespace permits %d; the Service %s has %d entries", ErrTooLarge, s.Entries, left, s.service, s.largest)
 	}
 }
 
-// SizeOf returns the size of the set for in without the work of Compile.
+// SizeOf returns the size of the set for in without the work of Compile. It does not
+// count all Services of a policy that has more entries than MaxEntries.
 func SizeOf(in Input) Size {
 	var out Size
 	for _, p := range in.Policies {
@@ -184,16 +185,15 @@ func SizeOf(in Input) Size {
 			if blocks > 0 && len(d.Ports) > 0 {
 				blocks++ // for 0.0.0.0/0, because ::/0 must not match IPv4
 			}
-			out.Entries += len(portSpaces(d.Ports)) * (blocks + len(d.DNSPatterns))
+			out.Entries += max(1, 2*len(d.Ports)) * (blocks + len(d.DNSPatterns))
 			for _, ref := range references(p, d, in.Settings.ClusterDomain) {
+				if out.Entries > MaxEntries {
+					return
+				}
 				service := in.Services[ref.NamespacedName]
-				n := len(portSpaces(ref.ports)) * len(service.Names)
-				for _, g := range service.Groups {
-					for _, port := range g.Ports {
-						if ref.selects(port) {
-							n += len(g.Addresses)
-						}
-					}
+				n := max(1, 2*len(ref.ports)) * len(service.Names)
+				for _, port := range ref.selected(service) {
+					n += len(service.Groups[port.Group])
 				}
 				out = out.Add(Size{n, ref.NamespacedName, n})
 			}
@@ -413,14 +413,9 @@ func (c *compiler) addName(s space, pattern string, item int) {
 
 func (c *compiler) addService(ref reference, item int) {
 	service := c.in.Services[ref.NamespacedName]
-	for _, g := range service.Groups {
-		for _, port := range g.Ports {
-			if !ref.selects(port) {
-				continue
-			}
-			for _, addr := range g.Addresses {
-				c.addAddress(space{port.Number, port.Protocol}, addr, item)
-			}
+	for _, port := range ref.selected(service) {
+		for _, addr := range service.Groups[port.Group] {
+			c.addAddress(space{port.Number, port.Protocol}, addr, item)
 		}
 	}
 	for _, name := range service.Names {
@@ -523,8 +518,19 @@ type reference struct {
 	ports []int32 // empty = all
 }
 
-func (r reference) selects(p ServicePort) bool {
-	return len(r.ports) == 0 || slices.Contains(r.ports, int32(p.Service))
+// selected returns the ports of s that r selects.
+func (r reference) selected(s Service) []ServicePort {
+	if len(r.ports) == 0 {
+		return s.Ports
+	}
+	var out []ServicePort
+	for _, port := range r.ports {
+		i, _ := slices.BinarySearchFunc(s.Ports, port, func(p ServicePort, port int32) int { return cmp.Compare(int32(p.Service), port) })
+		for ; i < len(s.Ports) && int32(s.Ports[i].Service) == port; i++ {
+			out = append(out, s.Ports[i])
+		}
+	}
+	return out
 }
 
 func references(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destination, clusterDomain string) []reference {

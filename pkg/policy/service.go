@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strings"
@@ -18,17 +19,14 @@ const (
 
 // Service has each address at which a client can reach a Kubernetes Service.
 type Service struct {
-	Groups []AddressGroup
+	// Groups are lists of addresses with the same ports. A list of all pairs could be
+	// much larger than the objects in the API.
+	Groups [][]netip.Addr
+	// Ports is in the order of the service ports.
+	Ports []ServicePort
 	// Names are DNS names outside the cluster: an external name, or the host names of
 	// a load balancer.
 	Names []string
-}
-
-// AddressGroup has addresses with the same ports. A list of all pairs could be much
-// larger than the objects in the API.
-type AddressGroup struct {
-	Addresses []netip.Addr
-	Ports     []ServicePort
 }
 
 // ServicePort is a port of a Service, and its number at the addresses of a group.
@@ -36,13 +34,13 @@ type ServicePort struct {
 	Service  uint16
 	Number   uint16
 	Protocol uint8
+	Group    int
 }
 
 // Equal reports whether a policy set for s is also correct for other.
 func (s Service) Equal(other Service) bool {
-	return slices.Equal(s.Names, other.Names) && slices.EqualFunc(s.Groups, other.Groups, func(a, b AddressGroup) bool {
-		return slices.Equal(a.Addresses, b.Addresses) && slices.Equal(a.Ports, b.Ports)
-	})
+	return slices.Equal(s.Names, other.Names) && slices.Equal(s.Ports, other.Ports) &&
+		slices.EqualFunc(s.Groups, other.Groups, slices.Equal[[]netip.Addr])
 }
 
 // ResolveService returns the addresses of a Service: the service port on its
@@ -64,14 +62,19 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 	}
 	slices.Sort(out.Names)
 	add := func(addrs []netip.Addr, ports []ServicePort) {
-		if len(addrs) > 0 && len(ports) > 0 {
-			out.Groups = append(out.Groups, AddressGroup{addrs, ports})
+		if len(addrs) == 0 || len(ports) == 0 {
+			return
 		}
+		for _, p := range ports {
+			p.Group = len(out.Groups)
+			out.Ports = append(out.Ports, p)
+		}
+		out.Groups = append(out.Groups, addrs)
 	}
 	var service, node []ServicePort
 	named := map[string]ServicePort{} // the API server permits each name one time
 	for _, port := range svc.Spec.Ports {
-		p := ServicePort{uint16(port.Port), uint16(port.Port), protocolNumber(port.Protocol)}
+		p := ServicePort{Service: uint16(port.Port), Number: uint16(port.Port), Protocol: protocolNumber(port.Protocol)}
 		service = append(service, p)
 		named[port.Name] = p
 		if p.Number = uint16(port.NodePort); p.Number != 0 {
@@ -95,6 +98,7 @@ func ResolveService(svc *corev1.Service, endpoints []*discoveryv1.EndpointSlice,
 		}
 		add(addrs, targets)
 	}
+	slices.SortStableFunc(out.Ports, func(a, b ServicePort) int { return cmp.Compare(a.Service, b.Service) })
 	return out
 }
 

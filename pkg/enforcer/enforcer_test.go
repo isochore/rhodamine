@@ -332,10 +332,10 @@ func TestCheckRejectsAnEnvelopeForADifferentServer(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "ledger"},
 				Spec:       v1alpha1.FlowLatticePolicySpec{SinkGuards: []v1alpha1.SinkGuard{{Name: v1alpha1.ItemName(name), Target: target}}},
 			}},
-			Services: map[types.NamespacedName]policy.Service{{Namespace: "prod", Name: "gateway"}: {Groups: []policy.AddressGroup{
-				{Addresses: []netip.Addr{gateway.Addr()}, Ports: []policy.ServicePort{{Number: 8080, Protocol: 6}}},
-				{Addresses: []netip.Addr{netip.MustParseAddr("10.0.1.7")}, Ports: []policy.ServicePort{{Number: 10080, Protocol: 6}}},
-			}}},
+			Services: map[types.NamespacedName]policy.Service{{Namespace: "prod", Name: "gateway"}: {
+				Groups: [][]netip.Addr{{gateway.Addr()}, {netip.MustParseAddr("10.0.1.7")}},
+				Ports:  []policy.ServicePort{{Number: 8080, Protocol: 6}, {Number: 10080, Protocol: 6, Group: 1}},
+			}},
 		})
 		if err != nil {
 			t.Fatal(err)

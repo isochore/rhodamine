@@ -600,7 +600,8 @@ spec:
                 description: |-
                   WorkloadSelector selects pods in the namespace of the policy. An empty selector
                   selects all pods. A selector that is not valid also selects all pods, and the
-                  Accepted condition reports it.
+                  Accepted condition reports it. The maximum is 64 labels, 64 expressions, and 64
+                  values for each expression.
                 properties:
                   matchExpressions:
                     description: matchExpressions is a list of label selector requirements.
@@ -645,6 +646,13 @@ spec:
                     type: object
                 type: object
                 x-kubernetes-map-type: atomic
+                x-kubernetes-validations:
+                - message: matchLabels, matchExpressions, and values can have 64 items
+                    at most
+                  rule: (!has(self.matchLabels) || size(self.matchLabels) <= 64) &&
+                    (!has(self.matchExpressions) || size(self.matchExpressions) <=
+                    64 && self.matchExpressions.all(e, !has(e.values) || size(e.values)
+                    <= 64))
             required:
             - workloadSelector
             type: object

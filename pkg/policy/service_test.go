@@ -24,8 +24,12 @@ func TestResolveService(t *testing.T) {
 	}
 	nodes := []netip.Addr{netip.MustParseAddr("10.9.0.1")}
 	port := corev1.ServicePort{Name: "http", Port: 80, NodePort: 30080, Protocol: corev1.ProtocolTCP}
-	group := func(number uint16, addrs ...string) AddressGroup {
-		return AddressGroup{parseAddrs(addrs), []ServicePort{{80, number, protoTCP}}}
+	ports := func(numbers ...uint16) []ServicePort {
+		var out []ServicePort
+		for group, number := range numbers {
+			out = append(out, ServicePort{80, number, protoTCP, group})
+		}
+		return out
 	}
 	tests := []struct {
 		name string
@@ -43,15 +47,16 @@ func TestResolveService(t *testing.T) {
 			},
 			want: Service{
 				Names: []string{"lb.example.com"},
-				Groups: []AddressGroup{
-					group(80, "10.2.0.1", "fd02::1", "198.51.100.1", "203.0.113.1"), group(30080, "10.9.0.1"), group(8080, "10.1.0.1"), group(8081, "fd00::1"),
+				Groups: [][]netip.Addr{
+					parseAddrs([]string{"10.2.0.1", "fd02::1", "198.51.100.1", "203.0.113.1"}), nodes, parseAddrs([]string{"10.1.0.1"}), parseAddrs([]string{"fd00::1"}),
 				},
+				Ports: ports(80, 30080, 8080, 8081),
 			},
 		},
 		{
 			name: "headless",
 			svc:  corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: "None", ClusterIPs: []string{"None"}, Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}},
-			want: Service{Groups: []AddressGroup{group(8080, "10.1.0.1"), group(8081, "fd00::1")}},
+			want: Service{Groups: [][]netip.Addr{parseAddrs([]string{"10.1.0.1"}), parseAddrs([]string{"fd00::1"})}, Ports: ports(8080, 8081)},
 		},
 		{
 			name: "external_name",
