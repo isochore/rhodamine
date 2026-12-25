@@ -307,6 +307,7 @@ These statuses have the content type `application/problem+json` if the wire prox
 | 400, `the body of the request is not valid` | The body is not a valid CloudEvent or JSON-RPC message, or the proxy cannot give the event a label. | Correct the client. See [CloudEvents over HTTP](../guides/events-and-storage.md#cloudevents-over-http). |
 | 413, `the event is too large for its label` or `the message is too large for its label` | The body is larger than 4 MiB, and the proxy cannot add or find its label. | Send smaller messages. See [HTTP](../limits.md#http) in the limits. |
 | 503, `the credential of a guard is not available` | The Secret of the guard does not exist, or its annotation does not permit the host. If the condition `ResolvedRefs` is true, the node does not have the value yet. | Examine the condition [`ResolvedRefs`](#a-credential-is-not-available). |
+| 503, `the credential needs TLS or a governed server` | The guard has a Service and no TLS mode, and the endpoint is not a governed pod. | Set `tls.mode: Originate`. For a server without TLS, write a policy that selects its pods. |
 | 503, `two guards have different credentials` | Two guards of the pod have this host, and their headers or values are different. | Use one credential for each host. |
 | 503, `the guards changed during the request` | A new policy arrived while the proxy received the body. | Send the request again. |
 | 503, `the pod is at its memory limit` | The connections of the pod use all of `--pod-memory-mib`. | Decrease the number of parallel requests, or increase the limit. |
@@ -368,6 +369,7 @@ kubectl describe flowlatticepolicy anthropic --namespace claims-prod
 | `UnresolvedCredential` | The Secret or its key does not exist, or the value has a character that is not valid in a header. | Correct the Secret. A file with a new line at its end is a frequent cause. |
 | `UnresolvedCredential`, and the message has the annotation | The annotation `rhodamine.isochore.github.io/credential-for` does not have each host of the guard. | Add the host in the message to the annotation. |
 | `UnresolvedCredential`, and the message has the name of a header | The name does not have a word for a credential. | Use the header in the documentation of the server, for example `authorization` or `x-api-key`. |
+| `UnresolvedCredential`, and the message has an endpoint | The guard has a Service and no TLS mode, and an endpoint is not a governed pod. | Set `tls.mode: Originate`. For a server without TLS, write a policy that selects its pods. |
 | `CredentialConflict` | Two guards of one pod have different credentials for one host. | Use one credential for each host. |
 
 ### Dictionary and bindings

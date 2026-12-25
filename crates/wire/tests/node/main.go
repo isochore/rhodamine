@@ -6,6 +6,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -449,6 +450,9 @@ func (q request) run() (r reply, err error) {
 	case "dial", "listen":
 		r.FD, err = q.socket()
 		return r, err
+	case "capture":
+		r.FD, err = capture()
+		return r, err
 	case "accept":
 		r.FD, _, err = unix.Accept4(q.FD, unix.SOCK_CLOEXEC)
 		return r, err
@@ -465,6 +469,19 @@ func (q request) run() (r reply, err error) {
 	default:
 		return r, fmt.Errorf("the operation %q is not known", q.Op)
 	}
+}
+
+// capture returns a socket with all packets of the network namespace.
+func capture() (int, error) {
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, err
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, 64<<20); err != nil {
+		return 0, err
+	}
+	all := binary.BigEndian.AppendUint16(nil, unix.ETH_P_ALL)
+	return fd, unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: binary.NativeEndian.Uint16(all)})
 }
 
 func (q request) socket() (int, error) {

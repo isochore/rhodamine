@@ -234,6 +234,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	p.addNamespaces()
 	next.incomplete = !p.addCredentials(ctx, secrets)
 	p.addPods()
+	p.addPlainEndpoints()
 	p.addServices()
 
 	next.authorities = own.authorities

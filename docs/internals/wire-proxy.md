@@ -200,7 +200,9 @@ request(r from the application):
     check the guards again
     if the destination is in the cluster:
         add an envelope (LIVE, label, binding of r, destination)
-    if a guard has a credential for the host: set it in the header
+    if a guard has a credential for the host:
+        if the connection has no TLS and no tunnel: 503
+        set the credential in the header
     send r; for each part of the body: send(part)
 
     a = answer of the server

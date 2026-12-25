@@ -646,6 +646,7 @@ impl Outbound {
                 }
             }
         };
+        let is_open = credential.is_some() && dial.tls().is_none();
         let body = match credential {
             Some(credential) => {
                 credential.set(&mut head.headers);
@@ -654,7 +655,13 @@ impl Outbound {
             None => body,
         };
         let mut again = gate.clone();
-        let mut start = |framed| {
+        let mut is_refused = false;
+        let mut start = |framed: bool| {
+            // A process of the pod can read the packets in its network namespace.
+            is_refused = is_open && !framed;
+            if is_refused {
+                return Err(denied("the connection for a credential is not encrypted"));
+            }
             again.set_framed(framed);
             match again.check(label)? {
                 Some(_) => Err(denied(
@@ -673,6 +680,12 @@ impl Outbound {
             )
             .await
             .map_err(|error| {
+                if is_refused {
+                    return Problem::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the credential needs TLS or a governed server",
+                    );
+                }
                 if error.kind() == io::ErrorKind::PermissionDenied {
                     return Problem::new(
                         StatusCode::FORBIDDEN,

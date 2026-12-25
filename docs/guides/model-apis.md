@@ -236,7 +236,7 @@ A new policy can start with `enforcementMode: Audit`. The wire proxy then sets t
 
 ## Step 3: Change the application
 
-The application must use plain HTTP to port 443. The wire proxy on the same node adds TLS and verifies the certificate of the API. A request thus leaves the node only with TLS.
+The application must use plain HTTP to port 443. The wire proxy on the same node adds TLS and verifies the certificate of the API. A request thus leaves the proxy only with TLS, and a process in the pod cannot read the key from the network.
 
 Many client libraries do not start without a key, so give them a text that is not a key:
 

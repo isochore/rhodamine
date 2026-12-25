@@ -5,6 +5,7 @@ use crate::connections::service;
 use crate::tls::{Log, trust};
 use lattice::Guard;
 use lattice::proto::{self, DeclassifierBinding, SinkGuard, TlsMode, resource, sink_guard::Action};
+use serde_json::{Value, json};
 use std::net::IpAddr;
 
 const GUARD: &str = "ns/policy/api";
@@ -307,11 +308,80 @@ async fn credential_without_tls_goes_only_to_its_service() {
     assert_eq!(get(model.ip, "model").await, StatusCode::OK);
 }
 
+/// A process of the pod can keep a packet socket from before its first policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn network_of_the_pod_does_not_show_a_credential() {
+    let host = TestNode::new().await;
+    let other = host.second().await;
+    let near = host.pod("near", sandbox(1, vec![])).await;
+    let far = other.pod("far", sandbox(2, vec![])).await;
+    let plain = host.internal("plain");
+    let external = host.external("external");
+    let servers = [
+        (&external, 443, "sink.test", StatusCode::OK),
+        (&near, 80, SERVICE, StatusCode::OK),
+        (&far, 80, SERVICE, StatusCode::OK),
+        (&plain, 80, SERVICE, StatusCode::SERVICE_UNAVAILABLE),
+    ]
+    .map(|(app, port, name, want)| (app, port, name, want, record(app)));
+    let mut servers = servers;
+    let names = ["sink.test", SERVICE];
+    give(&host, GUARD, "Bearer s3cret", &names).await;
+    for (id, audit) in [(3, false), (4, true)] {
+        let targets = servers.iter().map(|(app, port, name, ..)| {
+            let target = only(app).remove(0);
+            let modes: &[_] = if *port == 443 {
+                &[TlsMode::Originate]
+            } else {
+                &[]
+            };
+            guarded(target.tls(modes), GUARD, &[name], audit)
+        });
+        let mut packets = Value::Null;
+        let client = host
+            .pod_with(
+                &format!("client-{id}"),
+                sandbox(id, targets.collect()),
+                |pod| {
+                    // Without a policy, a pod can open this socket.
+                    let ip = &pod.ips[0];
+                    host.call(
+                        json!({"op": "register", "name": pod.name, "IP": ip, "Slot": pod.slot}),
+                    );
+                    packets = host.call(json!({"op": "capture", "name": pod.name}))["FD"].clone();
+                },
+            )
+            .await;
+        for (app, port, name, want, seen) in &mut servers {
+            let mut http = http1(client.dial(app.at(*port)).unwrap()).await;
+            for path in ["/", "/again"] {
+                let response = send(&mut http, request("GET", path, name, &[])).await;
+                assert_eq!(response.status(), *want, "{}, audit {audit}", app.name);
+                let got = seen.try_recv().ok().map(|headers| headers[0].clone());
+                let sent = (*want == StatusCode::OK).then(|| "authorization: Bearer s3cret".into());
+                assert_eq!(got, sent, "{}, audit {audit}", app.name);
+            }
+        }
+        let mut shown = Vec::new();
+        while let Ok(packet) = client.read(&packets) {
+            shown.extend(packet);
+        }
+        let shown = String::from_utf8_lossy(&shown);
+        assert!(
+            shown.contains("authorization: own"),
+            "{} bytes",
+            shown.len()
+        );
+        assert!(!shown.contains("s3cret"), "audit {audit}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]
 async fn declassifier_does_not_see_a_credential() {
     let host = TestNode::new().await;
-    let model = host.internal("model");
+    let model = host.pod("model", sandbox(3, vec![])).await;
     let mut seen = record(&model);
     let scrubber = host.pod_with("scrubber", sandbox(1, vec![]), |pod| {
         pod.binding = "ns/scrubber".into();

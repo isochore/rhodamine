@@ -160,7 +160,7 @@ func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, r
 		if in.Services[service].IsExternalName() {
 			report(g.Name, UnresolvedCredential, "the Service %s is only a name of a different host, so it does not get the credential; use dnsPatterns", service)
 		} else if tlsMode(&g.Target) == 0 {
-			report(g.Name, CredentialWithoutTLS, "the credential goes to the Service %s as plain text, and the guard refuses TLS from the application; without tls.mode Originate or Intercept, each pod or node on the path can read the credential", service)
+			report(g.Name, CredentialWithoutTLS, "without tls.mode Originate or Intercept, only the governed pods of the Service %s get the credential, and a request to a different endpoint gets the status 503", service)
 		}
 	}
 	if mask, _ := Compartments(in.Dictionary, g.Bounds.AllowedCompartments); g.Credential == nil && g.Bounds.MaxSecrecyTier == math.MaxUint8 &&

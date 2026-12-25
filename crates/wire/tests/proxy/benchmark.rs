@@ -139,6 +139,9 @@ async fn benchmark_bodies() {
             ("jsonFields", true, false),
             ("both", true, true),
         ] {
+            if credential && !tls {
+                continue; // The proxy does not send it to a server that is not governed.
+            }
             let id = clients.len() as u32 + 1;
             let mut to = target("0.0.0.0/0", 0).guard(255, &["DELETE"], &[]);
             if tls {

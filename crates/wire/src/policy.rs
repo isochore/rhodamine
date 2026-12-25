@@ -390,8 +390,8 @@ impl Rules {
         self.sinks().filter(move |s| s.has_name(host))
     }
 
-    /// Reports whether a guard has a credential for `host` that does not need TLS. The compiler makes
-    /// such a rule only for the addresses of a Service.
+    /// Reports whether a guard without a TLS mode has a credential for `host`. The compiler makes such
+    /// a rule only for the addresses of a Service, and only a governed pod gets the credential then.
     pub fn permits_plain(&self, host: &str) -> bool {
         let mut plain = self.iter().filter(|r| r.tls.is_empty());
         plain.any(|r| r.sinks.iter().any(|s| s.has_name(host)))

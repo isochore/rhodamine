@@ -301,7 +301,13 @@ For all other data to the destination, the guard accepts no label, also not the 
 
 The proxy removes the header `header`, and each other header whose name contains a word for an identity, for example `cookie` or `x-auth-token`. It does this also in the trailers. A [declassifier](../guides/declassification.md) and an event do not get the credential.
 
-An application gets the status 503 if the node does not have the credential, or if two guards have different credentials for one host. The proxy does not send such a request, also in the mode `Audit`.
+The proxy sends the credential only on an encrypted connection. This is a TLS connection that the proxy makes, or its connection to a governed pod. A process in the pod can thus not read the value from the network.
+
+In these cases, the application gets the status 503, also in the mode `Audit`, and the proxy does not send the request:
+
+* The node does not have the credential.
+* Two guards have different credentials for one host.
+* The guard has no TLS mode, and the endpoint of the Service is not a governed pod.
 
 #### Conditions of a guard with a credential
 
@@ -313,7 +319,7 @@ A credential applies to all requests, so the API server rejects these combinatio
 * `failureMode: FailOpenWithAlert`
 * a `header` without a word for a credential, for example `x-request-id` or `host`, and each header that starts with `proxy-`
 
-A Service can have a credential without a TLS mode. The request then goes to the endpoint as plain text, unless the endpoint is a governed pod. Policy lint reports this as `CredentialWithoutTLS`.
+A Service can have a credential without a TLS mode, but only its governed pods then get requests. Policy lint reports this as `CredentialWithoutTLS`. If an endpoint is not a governed pod, the policy has the condition `ResolvedRefs` with the reason `UnresolvedCredential`.
 
 The controller sends the credential only to nodes with a pod that has the guard. If you change the value of the Secret, the nodes get the new value in some seconds, and no restart is necessary. [Credentials](../limits.md#credentials) has the limits.
 
@@ -454,9 +460,9 @@ The first command needs no cluster. The second command uses the dictionary and t
 | `NoEffect` | The bounds of the guard accept all labels. | Correct the bounds, or remove the guard. |
 | `WildcardSecrecy` | A source with secrecy uses a wildcard, and the application can avoid it. | Use an exact name, a CIDR block, or a Service. |
 | `MethodNeedsTLSMode` | A guard reads the request, but the port normally has TLS (443, 6443, 8443, or 9443). The guard thus applies to all requests. | Set `tls.mode`, or accept this. |
-| `UnresolvedCredential` | The Secret does not exist, does not have the key or a valid value, or its annotation does not have each host of the guard. Only the status of the policy has these three causes. The other causes are a `header` without a word for a credential, and a Service of the type `ExternalName`. | Correct the Secret or the `header`. For an `ExternalName` Service, use `dnsPatterns`. |
+| `UnresolvedCredential` | The Secret does not exist, does not have the key or a valid value, or its annotation does not have each host of the guard. An endpoint of its Service can also need `tls.mode`. Only the status of the policy has these causes. The other causes are a `header` without a word for a credential, and a Service of the type `ExternalName`. | Correct the Secret or the `header`. For an `ExternalName` Service, use `dnsPatterns`. |
 | `CredentialConflict` | Two guards have different credentials for one host. | Use one credential for each host. |
-| `CredentialWithoutTLS` | The credential goes to a Service as plain text. | Set `tls.mode: Originate`, or accept this. |
+| `CredentialWithoutTLS` | The guard has a Service and no TLS mode, so only the governed pods of the Service get requests. | If the Service has other endpoints, set `tls.mode: Originate`. |
 | `StricterDefaultLabel` | A source by DNS name or by port has a weaker label than the default external label, which also applies. | Use `cidrBlocks` without `ports`, or change the label. |
 
 ## Status conditions
@@ -476,7 +482,7 @@ The columns `Accepted`, `Resolved`, and `Confined` show the three conditions. Th
 | | False | `TooLarge` | The policies of the namespace are above a [limit](../limits.md#policies-and-services-of-one-namespace). A new pod for which the controller has no policy set has no network. |
 | `ResolvedRefs` | True | `ResolvedRefs` | Each Service and each binding exists, and each guard with a credential has its value. |
 | | False | `UnresolvedService` | A Service does not exist or has no address. The source or the guard has no effect for this Service. |
-| | False | `UnresolvedCredential` | A guard has no credential. Each request to its hosts gets the status 503. |
+| | False | `UnresolvedCredential` | A guard has no credential, or an endpoint of its Service cannot get it. The requests get the status 503. |
 | | False | `CredentialConflict` | Two guards of one pod have different credentials for one host. Each request to this host gets the status 503. |
 | | False | `UnresolvedBinding` | A `DeclassifierBinding` does not exist or has no effect. A violation has the result `Deny`. |
 | `PodsConfined` | True | `PodsConfined` | No selected pod can avoid the guards because of a privilege, a runtime class, or a [node without enforcement](#pods-without-enforcement). |

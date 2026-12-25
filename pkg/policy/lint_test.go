@@ -85,7 +85,7 @@ func TestLint(t *testing.T) {
 		{"tool_on_tls_port", newPolicy("p", nil, guard("g", destination{MCPServers: []v1alpha1.MCPServer{"mcp://mcp.example.com:8443"}, MCPTools: []v1alpha1.MCPToolPattern{"delete_*"}})), []Code{MethodNeedsTLSMode}},
 		{"field_on_tls_port", newPolicy("p", nil, guard("g", destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{443}, JSONFields: []v1alpha1.JSONField{{Name: "a"}}})), []Code{MethodNeedsTLSMode}},
 		{"credential_without_bounds", newPolicy("p", nil, unguardedAPI), nil},
-		{"credential_as_plain_text", newPolicy("p", nil, credential(service("ledger"), "a")), []Code{CredentialWithoutTLS}},
+		{"credential_without_tls", newPolicy("p", nil, credential(service("ledger"), "a")), []Code{CredentialWithoutTLS}},
 		{"credential_with_tls", newPolicy("p", nil, credential(withTLS(service("ledger")), "a")), nil},
 		{"credential_of_external_name", newPolicy("p", nil, credential(withTLS(service("external")), "a")), []Code{UnresolvedCredential}},
 		{"credential_conflict", newPolicy("p", nil, credential(withTLS(names("api.example.com", "a.example.com")), "a"), credential(withTLS(names("api.example.com")), "b")), []Code{CredentialConflict, CredentialConflict}},

@@ -150,6 +150,28 @@ func (u secretUse) isExternalName(s *pass) bool {
 	return ref != nil && s.resolved[policy.ServiceName(u.report.object, ref)].IsExternalName()
 }
 
+// addPlainEndpoints adds a finding for each guard with a Service that has an endpoint without
+// TLS and without a tunnel. The proxy does not send the credential to such an endpoint.
+func (s *pass) addPlainEndpoints() {
+	isPlain := func(p *pb.Peer) bool { return p == nil }
+	for i := range s.report.policies {
+		r := &s.report.policies[i]
+		for j := range r.object.Spec.SinkGuards {
+			g := &r.object.Spec.SinkGuards[j]
+			isWithoutTLS := func(f policy.Finding) bool {
+				return f.Code == policy.CredentialWithoutTLS && f.Item == string(g.Name)
+			}
+			if !slices.ContainsFunc(r.findings, isWithoutTLS) {
+				continue
+			}
+			service := policy.ServiceName(r.object, g.Target.KubernetesService)
+			if s.anyEndpoint(s.in.slices[service], isPlain) {
+				secretUse{report: r, guard: g}.fail("an endpoint of the Service %s is not a governed pod, so it needs tls.mode Originate or Intercept to get the credential", service)
+			}
+		}
+	}
+}
+
 func readValues(ctx context.Context, r client.Reader, name types.NamespacedName, uses []secretUse) (secretValues, error) {
 	secret, err := readSecret(ctx, r, name.Namespace, name.Name)
 	if err != nil {

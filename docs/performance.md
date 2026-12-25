@@ -150,14 +150,14 @@ This benchmark runs the client, the server, and the proxies on one machine, so t
 
 ### Credentials and conditions on a JSON body
 
-This benchmark sends requests with a JSON body through one proxy, on one connection. It ran on a `c4a-standard-8` machine (Google Axion, 8 vCPU) with Linux 7.0, and with a version after 0.4.0-beta.1. The body has text with some escapes. The condition `jsonFields` has 5 names, and the label of the pod does not satisfy its guard. The values are the median latency.
+This benchmark sends requests with a JSON body through one proxy, on one connection. It ran on a `c4a-standard-8` machine (Google Axion, 8 vCPU) with Linux 7.0, and with a version after 0.4.0-beta.1. The body has text with some escapes. The condition `jsonFields` has 5 names, and the label of the pod does not satisfy its guard. The values are the median latency. The server is not a governed pod, so it gets no credential without TLS.
 
 | Function of the guards | HTTP, 1 KiB | HTTP, 100 KiB | HTTP, 10 MiB | TLS to the server, 1 KiB | TLS, 100 KiB | TLS, 10 MiB |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | None of the two | 73 µs | 130 µs | 4.0 ms | 79 µs | 172 µs | 6.8 ms |
-| `credential` | 77 µs | 136 µs | 4.1 ms | 81 µs | 177 µs | 6.8 ms |
+| `credential` | - | - | - | 81 µs | 177 µs | 6.8 ms |
 | `jsonFields` | 96 µs | 551 µs | 19 ms | 102 µs | 596 µs | 22 ms |
-| `credential` and `jsonFields` | 102 µs | 562 µs | 19 ms | 106 µs | 600 µs | 22 ms |
+| `credential` and `jsonFields` | - | - | - | 106 µs | 600 µs | 22 ms |
 
 With `jsonFields`, the proxy examines each byte. If the body has 4 MiB at most, it sends no byte before it has the complete body. The time also depends on the content. In a test of this function alone, 10 MiB of short messages needed 54 ms, and 10 MiB with a Base64 image needed 8 ms.
 

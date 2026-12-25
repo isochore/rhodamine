@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -145,7 +146,21 @@ func TestCredentialFindings(t *testing.T) {
 		g.Target.DNSPatterns = []v1alpha1.DNSPattern{"b.example.com"}
 		g.Credential.Header = "X-Request-Id"
 	})
-	meta := metav1.ObjectMeta{Namespace: "ns", Name: "model-api", ResourceVersion: "1", Annotations: map[string]string{v1alpha1.AnnotationCredentialFor: "api.example.com,b.example.com,s.ns.svc"}}
+	service := func(name string, ips ...string) (*v1alpha1.FlowLatticePolicy, *corev1.Service, *discoveryv1.EndpointSlice) {
+		p := credentialPolicy("ns", name, func(g *v1alpha1.SinkGuard) {
+			g.Target = v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Name: name}}
+		})
+		s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}, Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.1", Ports: []corev1.ServicePort{{Port: 80}}}}
+		e := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, Labels: map[string]string{discoveryv1.LabelServiceName: name}}}
+		for _, ip := range ips {
+			e.Endpoints = append(e.Endpoints, discoveryv1.Endpoint{Addresses: []string{ip}})
+		}
+		return p, s, e
+	}
+	tunnel, tunnelService, tunnelSlice := service("tunnel", "10.0.0.1")
+	plain, plainService, plainSlice := service("plain", "10.0.0.1", "10.0.0.9")
+	m.put(t, tunnel, tunnelService, tunnelSlice, plain, plainService, plainSlice)
+	meta := metav1.ObjectMeta{Namespace: "ns", Name: "model-api", ResourceVersion: "1", Annotations: map[string]string{v1alpha1.AnnotationCredentialFor: "api.example.com,b.example.com,s.ns.svc,tunnel.ns.svc,plain.ns.svc"}}
 	m.live.secret = &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"token": []byte("sk-1")}}
 	m.put(t, &metav1.PartialObjectMetadata{ObjectMeta: meta}, newNode("n"), testPod("a", "1", nil), credentialPolicy("ns", "p", nil), other, alone, external, header,
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s"}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "evil.example.com"}})
@@ -153,7 +168,7 @@ func TestCredentialFindings(t *testing.T) {
 	for range 2 { // the second build uses the results of the first one
 		st := build(t, b)
 		got := map[string]string{}
-		for _, name := range []string{"p", "other", "alone", "external", "header"} {
+		for _, name := range []string{"p", "other", "alone", "external", "header", "tunnel", "plain"} {
 			got[name] = unresolved(st, name)
 		}
 		const conflict = "CredentialConflict: api: the guard ns/%s/api has a different credential for api.example.com, so the proxy refuses the requests"
@@ -161,11 +176,13 @@ func TestCredentialFindings(t *testing.T) {
 			"p": fmt.Sprintf(conflict, "other"), "other": fmt.Sprintf(conflict, "p"), "alone": "ResolvedRefs",
 			"external": "UnresolvedCredential: api: the Service ns/s is only a name of a different host, so it does not get the credential; use dnsPatterns",
 			"header":   "UnresolvedCredential: api: the name of the header \"X-Request-Id\" does not show a credential, so a server can return the value to the application",
+			"tunnel":   "ResolvedRefs",
+			"plain":    "UnresolvedCredential: api: an endpoint of the Service ns/plain is not a governed pod, so it needs tls.mode Originate or Intercept to get the credential",
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("ResolvedRefs (-want +got):\n%s", diff)
 		}
-		if got, want := names(st.nodes["n"].all(), "credential/"), []string{"credential/ns/other/api", "credential/ns/p/api"}; !slices.Equal(got, want) {
+		if got, want := names(st.nodes["n"].all(), "credential/"), []string{"credential/ns/other/api", "credential/ns/p/api", "credential/ns/plain/api", "credential/ns/tunnel/api"}; !slices.Equal(got, want) {
 			t.Errorf("credentials of the node = %v, want %v", got, want)
 		}
 	}

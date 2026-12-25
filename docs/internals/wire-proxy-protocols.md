@@ -167,10 +167,13 @@ credential(request):
 
     before the declassifier:  remove the header of the credential
                               and each header whose name shows an identity
-    as the last step:         remove them again, also in the trailers, and set the credential
+    as the last step:         if the proxy does not start TLS, and the server has no tunnel: 503
+                              remove them again, also in the trailers, and set the credential
 ```
 
-The certificate of the server must be valid for the name in the TLS handshake. Many hosts can share one address, so the address alone does not show the host. For a Service without TLS, the address is the only evidence. A different Service can have the same endpoint and also other endpoints, so the address of this other Service is not sufficient.
+The certificate of the server must be valid for the name in the TLS handshake. Many hosts can share one address, so the address alone does not show the host. For a Service without a TLS mode, the address is the only evidence. A different Service can have the same endpoint and also other endpoints, so the address of this other Service is not sufficient.
+
+The proxy opens a connection to a server without a tunnel in the network namespace of the pod. A process with a packet socket from before the first policy can read this connection. The proxy thus never sends a credential on it without TLS. It examines this for each connection, because a second attempt can have a different endpoint.
 
 An enforced guard is also closed for a host that only a guard in the mode `Audit` has. If all guards are in this mode, the proxy reports the request and sends it without a change. It does not add the credential to it. The status 503 is the same in both modes, because it is not a decision of a guard.
 
