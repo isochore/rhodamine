@@ -135,7 +135,9 @@ pub fn is_event(headers: &HeaderMap) -> bool {
 /// Selects the mode of an event. Receivers do not agree whether the headers or the content type
 /// selects it, and some compare only a part of these values. Each other combination is an error.
 fn mode(headers: &HeaderMap) -> Result<Option<Mode>> {
-    let is_binary = headers.keys().any(|name| name.as_str().starts_with("ce-"));
+    let is_binary = headers
+        .keys()
+        .any(|name| lattice::has_prefix(name.as_str(), "ce-"));
     let mut types = headers.get_all(CONTENT_TYPE).iter();
     if !types.any(|value| has_format(value.as_bytes())) {
         return Ok(is_binary.then_some(Mode::Binary));
@@ -377,7 +379,7 @@ mod tests {
             let mut headers = headers(&[("content-type", content_type)]);
             reject(&mut headers, body);
         }
-        for name in ["ce-id", "ce-specversion"] {
+        for name in ["ce-id", "ce-specversion", "ce_id"] {
             reject(&mut headers(&[(name, "1.0")]), "secret");
         }
         for kind in FORMATS {

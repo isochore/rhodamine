@@ -204,6 +204,7 @@ If no policy selects the event broker, each consumer needs `ContextLeaseScope`. 
 The proxy cannot give a label to these events:
 
 * an event without `source` or `id`
+* an event in the binary mode whose headers have a different form of these names, for example `ce_id`
 * an event in a format other than JSON, for example Protobuf
 * a structured event or a batch with a `charset` other than `utf-8`, or with a content encoding
 * a message with a header that starts with `ce-` and also a content type for structured events or batches

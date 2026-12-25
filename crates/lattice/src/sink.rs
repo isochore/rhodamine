@@ -9,7 +9,8 @@ use crate::proto::{DeclassifierBinding, SinkGuard};
 /// `prefix`. A server that makes a variable from the name, as CGI does, reads `_` as
 /// `-`. Some servers do this with each character that is not a letter or a digit.
 /// The names are in lowercase.
-fn has_prefix(name: &str, prefix: &str) -> bool {
+#[must_use]
+pub fn has_prefix(name: &str, prefix: &str) -> bool {
     let same = |(n, p): (u8, u8)| n == p || p == b'-' && !n.is_ascii_alphanumeric();
     name.len() >= prefix.len() && name.bytes().zip(prefix.bytes()).all(same)
 }
