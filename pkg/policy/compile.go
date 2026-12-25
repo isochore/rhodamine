@@ -638,11 +638,13 @@ func (c *compiler) emit() error {
 	}
 	for _, s := range slices.SortedFunc(maps.Keys(c.names), bySpace) {
 		err := foldNames(c.names[s], func(pattern string, items *big.Int) error {
+			isGuard := func(i int) bool { return c.items[i].guard != nil }
 			name := &pb.FqdnRule{
 				Pattern:  pattern,
 				Port:     uint32(s.port),
 				Protocol: uint32(s.protocol),
 				Rule:     c.rule(items),
+				Guarded:  !strings.HasPrefix(pattern, "*") && slices.ContainsFunc(c.names[s][pattern], isGuard),
 			}
 			c.set.Fqdns = append(c.set.Fqdns, name)
 			return c.grow(name)

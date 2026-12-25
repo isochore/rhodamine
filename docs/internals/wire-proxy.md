@@ -361,14 +361,18 @@ The kernel sends all traffic to port 53 of a governed pod to the proxy, over UDP
 query(q from the subject):
     if q has more than one question, a class other than IN, or a type AXFR or IXFR: REFUSED
     if the operation is not QUERY: NOTIMP
-    if the name is not inside the cluster domain:
-        check the guards of 0.0.0.0/0 and of each matching DNS name; if not permitted: REFUSED
-    check the guards of the resolver; if not permitted: REFUSED
-    make a new query message from the question only
+    fixed = the type is A, AAAA, or HTTPS, and a guard has the exact name
+    if the name is not inside the cluster domain, and not fixed:
+        check the guards of 0.0.0.0/0; if not permitted: REFUSED
+    check the guards of each matching DNS name and of the resolver; if not permitted: REFUSED
+    if fixed: make a new query with the name in lower case, a new ID, and no other data of q
+    else: make a new query message from the question only
     send it to the resolver that the pod selected
 ```
 
 A new message is necessary because a client can put data into other parts of its message, for example into EDNS options. A name with a dot, a backslash, or a character that is not printable inside a label is refused. Two programs could read such a name differently.
+
+The pod selects no bit of a `fixed` query, and its answer gets the ID and the question of `q` again. The proxy resolves the same name each 30 seconds, so the query tells the owner of the name nothing new. The [time and the number of these queries](../limits.md#dns) stay visible. A name with a wildcard is never `fixed`, because the pod could select the labels in place of the wildcard.
 
 The reverse name of an internal address is inside the cluster domain. Each other reverse name is outside.
 

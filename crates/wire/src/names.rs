@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hickory_proto::rr::RecordType::{self, A, AAAA, HTTPS};
 use lattice::proto::Protocol;
 use lattice::{Guard, Label};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::dns::{self, Dns, Hooks};
+use crate::dns::{self, Dns, Hooks, Permit};
 use crate::maps::{
     FqdnValue, Maps, RULE_FAIL_OPEN, RULE_REDIRECT, RawRule, RuleKey, TCP, UDP, boottime_ns,
 };
@@ -521,12 +522,16 @@ impl Resolver {
         Ok(read(&self.node.store).current(rules))
     }
 
-    fn permits(&self, client: &Client, name: &str) -> io::Result<bool> {
+    fn permits(&self, client: &Client, name: &str, kind: RecordType) -> io::Result<Permit> {
         let node = &self.node;
         let subject = &client.resolver.subject;
         let policy = subject.pod.policy()?;
         let resolver = client.resolver.remote.rules(node, &policy)?;
-        let mut rules = self.rules(&policy, &[name.to_owned()])?;
+        // The proxy itself resolves this name at regular intervals. The same query of a pod thus tells
+        // the owner of the name nothing but its time.
+        let fixed = policy.is_guarded(name) && matches!(kind, A | AAAA | HTTPS);
+        let external = !fixed && !read(&node.store).is_internal_name(name);
+        let mut rules = read(&node.store).current(policy.query(name, external)?);
         rules.extend(&resolver);
 
         let label = subject.label(node)?;
@@ -538,12 +543,12 @@ impl Resolver {
         if let Some(violation) = rules.checks(&Traffic::Other).violation(label) {
             node.violation(&subject.pod, label, &about, &violation);
             if violation.blocked {
-                return Ok(false);
+                return Ok(Permit::Refused);
             }
         }
         let source = read(&node.store).source(&resolver);
         subject.join(node, source, &about, resolver.sources())?;
-        Ok(true)
+        Ok(if fixed { Permit::Fixed } else { Permit::Any })
     }
 }
 
@@ -578,14 +583,14 @@ impl Hooks for Resolver {
         })))
     }
 
-    fn check(&self, session: &Session, name: &str) -> bool {
+    fn check(&self, session: &Session, name: &str, kind: RecordType) -> Permit {
         let Session::Pod(client) = session else {
-            return true;
+            return Permit::Any;
         };
-        self.permits(client, name).unwrap_or_else(|error| {
+        self.permits(client, name, kind).unwrap_or_else(|error| {
             let pod = &client.resolver.subject.pod;
             log_failure(&pod.name, &error, "DNS query not checked");
-            false
+            Permit::Refused
         })
     }
 
@@ -751,6 +756,7 @@ mod tests {
             port: 443,
             protocol: 6,
             rule,
+            ..Default::default()
         };
         let policy = Policy::new(&proto::PolicySet {
             rules: vec![

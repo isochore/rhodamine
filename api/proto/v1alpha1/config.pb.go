@@ -1727,6 +1727,7 @@ type FqdnRule struct {
 	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
 	Protocol      uint32                 `protobuf:"varint,3,opt,name=protocol,proto3" json:"protocol,omitempty"`
 	Rule          uint32                 `protobuf:"varint,4,opt,name=rule,proto3" json:"rule,omitempty"`
+	Guarded       bool                   `protobuf:"varint,5,opt,name=guarded,proto3" json:"guarded,omitempty"` // the pattern is an exact name, and a guard has it
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1787,6 +1788,13 @@ func (x *FqdnRule) GetRule() uint32 {
 		return x.Rule
 	}
 	return 0
+}
+
+func (x *FqdnRule) GetGuarded() bool {
+	if x != nil {
+		return x.Guarded
+	}
+	return false
 }
 
 type Pod struct {
@@ -3288,12 +3296,13 @@ const file_config_proto_rawDesc = "" +
 	"\x06length\x18\x02 \x01(\rR\x06length\x12\x12\n" +
 	"\x04port\x18\x03 \x01(\rR\x04port\x12\x1a\n" +
 	"\bprotocol\x18\x04 \x01(\rR\bprotocol\x12\x12\n" +
-	"\x04rule\x18\x05 \x01(\rR\x04rule\"h\n" +
+	"\x04rule\x18\x05 \x01(\rR\x04rule\"\x82\x01\n" +
 	"\bFqdnRule\x12\x18\n" +
 	"\apattern\x18\x01 \x01(\tR\apattern\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
 	"\bprotocol\x18\x03 \x01(\rR\bprotocol\x12\x12\n" +
-	"\x04rule\x18\x04 \x01(\rR\x04rule\"\xc8\x05\n" +
+	"\x04rule\x18\x04 \x01(\rR\x04rule\x12\x18\n" +
+	"\aguarded\x18\x05 \x01(\bR\aguarded\"\xc8\x05\n" +
 	"\x03Pod\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +

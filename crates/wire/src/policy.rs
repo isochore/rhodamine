@@ -126,6 +126,13 @@ impl Policy {
             .filter(move |f| known.insert((f.port, f.protocol)))
     }
 
+    /// Reports whether a guard has this exact name.
+    pub fn is_guarded(&self, name: &str) -> bool {
+        self.fqdns
+            .get(name)
+            .is_some_and(|f| f.iter().any(|f| f.guarded))
+    }
+
     /// Returns the rules for a DNS query. `external` is true for a name outside the cluster.
     pub fn query(&self, name: &str, external: bool) -> io::Result<Rules> {
         self.rules(
@@ -455,6 +462,7 @@ mod tests {
             port,
             protocol: 6,
             rule,
+            ..Default::default()
         };
         let policy = Policy::new(&proto::PolicySet {
             fqdns: vec![

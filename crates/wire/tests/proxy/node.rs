@@ -245,6 +245,7 @@ pub fn policy(id: u32, granularity: proto::Granularity, targets: Vec<Target>) ->
                 port: target.port.into(),
                 protocol,
                 rule: index,
+                guarded: set.rules.last().is_some_and(|r| !r.sink_guards.is_empty()),
             });
             continue;
         };

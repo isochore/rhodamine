@@ -124,6 +124,7 @@ A DNS query can carry data out of a pod, because an attacker can read the names 
 
 * The guards with a matching `dnsPatterns` apply.
 * For a name outside the cluster domain, the guards for `0.0.0.0/0` apply also. If the label does not satisfy a guard, the answer is `REFUSED`.
+* If a guard has the exact name, the guards for `0.0.0.0/0` do not apply to a query of the type `A`, `AAAA`, or `HTTPS`. The proxy makes this query new, so the pod cannot put data into it. A pod with secret data can thus find the address of a permitted API.
 
 If the DNS server is governed, it must also have port 53 with TCP. See [DNS](../limits.md#dns).
 

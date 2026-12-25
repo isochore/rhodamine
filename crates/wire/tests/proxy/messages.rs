@@ -440,6 +440,8 @@ async fn dns_answers_give_rules_and_labels() {
                     target("*.example.com", 443).source(label(1)),
                     target("api.example.com", 443).source(label(2)),
                     target("other.test", 443).source(label(3)),
+                    target("guarded.test", 443).guard(255, &[], &[]),
+                    target("strict.test", 443).guard(64, &[], &[]),
                 ],
             ),
         )
@@ -503,6 +505,18 @@ async fn dns_answers_give_rules_and_labels() {
             count,
             "{name}"
         );
+    }
+    // The pod cannot put data into a query for an address of an exact name in a guard.
+    for (name, kind, code) in [
+        ("guarded.test.", RecordType::A, ResponseCode::NoError),
+        ("GUARDED.test.", RecordType::HTTPS, ResponseCode::NoError),
+        ("guarded.test.", RecordType::TXT, ResponseCode::Refused),
+        ("a.guarded.test.", RecordType::A, ResponseCode::Refused),
+        ("strict.test.", RecordType::A, ResponseCode::Refused),
+        ("other.test.", RecordType::A, ResponseCode::Refused),
+    ] {
+        let reply = resolve(&client, &dns, name, kind).await;
+        assert_eq!(reply.metadata.response_code, code, "{name} {kind}");
     }
 }
 

@@ -521,6 +521,23 @@ func TestNames(t *testing.T) {
 }
 
 // A name has the items of all wildcards that include it.
+func TestGuardedNames(t *testing.T) {
+	names := func(names ...v1alpha1.DNSPattern) v1alpha1.Destination {
+		return v1alpha1.Destination{DNSPatterns: names}
+	}
+	p := newPolicy("p", []v1alpha1.Source{source("s", names("read.example.com"), v1alpha1.LatticeLabel{})},
+		guard("g", names("*.example.com", "write.example.com")))
+	set := mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{p}, Settings: settings()})
+	got := map[string]bool{}
+	for _, f := range set.Fqdns {
+		got[f.Pattern] = f.Guarded
+	}
+	want := map[string]bool{"*.example.com": false, "read.example.com": false, "write.example.com": true}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("guarded names (-want +got):\n%s", diff)
+	}
+}
+
 func TestFoldNames(t *testing.T) {
 	for seed := range uint64(200) {
 		g := generator{rand.New(rand.NewPCG(seed, 0))}

@@ -220,6 +220,7 @@ message FqdnRule {
   uint32 port = 2;
   uint32 protocol = 3;
   uint32 rule = 4;
+  bool guarded = 5; // the pattern is an exact name, and a guard has it
 }
 
 message Pod {
