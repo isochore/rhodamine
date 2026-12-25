@@ -161,7 +161,7 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		if !ok {
 			continue
 		}
-		index := geneveDevice(info)
+		index := tcxDevice(info)
 		if index == 0 {
 			t.links[name] = true // The device is gone. The pin keeps the state until AttachGeneve.
 			continue
@@ -171,6 +171,9 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		}
 	}
 	if err := t.finishCopies(); err != nil {
+		return err
+	}
+	if err := d.updateCopies(t, earlier); err != nil {
 		return err
 	}
 	// The copy has the mark of the old labels. An agent that stopped can have left
@@ -285,6 +288,27 @@ func (t *transaction) pinnedLinks() (map[string]*link.Info, error) {
 		links[name] = info
 	}
 	return links, nil
+}
+
+// updateCopies gives the interfaces of the pods the new program. The old one uses the old
+// labels, so this must be after the new labels are complete. It can also raise the labels
+// of peers, which must then move again.
+func (d *Datapath) updateCopies(t *transaction, earlier map[string]*link.Info) error {
+	for name, info := range earlier {
+		if !strings.HasPrefix(name, copyPrefix) || tcxDevice(info) == 0 {
+			continue
+		}
+		l, err := link.LoadPinnedLink(filepath.Join(t.dir, linkDir, name), nil)
+		if err != nil {
+			return fmt.Errorf("opening the link %s: %w", name, err)
+		}
+		t.finally(l.Close)
+		t.links[name] = true
+		if err := t.update(attachment{name: name, program: d.core.Programs[coreProgCopyPages]}, l, info.Program); err != nil {
+			return err
+		}
+	}
+	return t.finishCopies()
 }
 
 // updateNetns gives the network namespaces of the earlier agent the new programs.

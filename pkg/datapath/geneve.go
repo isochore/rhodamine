@@ -18,9 +18,9 @@ import (
 
 var errNoTcx = errors.New("the kernel does not support tcx")
 
-// geneveDevice returns the index of the device of a link, or 0 if the device does
+// tcxDevice returns the index of the device of a link, or 0 if the device does
 // not exist.
-func geneveDevice(i *link.Info) int {
+func tcxDevice(i *link.Info) int {
 	if i.TCX() == nil {
 		return 0
 	}
@@ -65,7 +65,7 @@ func (d *Datapath) applyGeneve(t *transaction, name string, ifindex int) error {
 		attach: func() (link.Link, error) {
 			return link.AttachTCX(link.TCXOptions{Interface: ifindex, Program: p, Attach: at, Anchor: link.Head()})
 		},
-		inPlace: func(i *link.Info) bool { return geneveDevice(i) == ifindex },
+		inPlace: func(i *link.Info) bool { return tcxDevice(i) == ifindex },
 	})
 }
 

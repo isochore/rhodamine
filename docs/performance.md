@@ -89,6 +89,22 @@ The effect on a request is larger, because the rules are not always in the cache
 
 A hash map has the same time for each number of rules. For a request with 10,000 rules, the trie needs about 4 % more than a hash map. [Replacement of an entry](internals/datapath.md#replacement-of-an-entry) has the reason for the trie.
 
+### Copy of shared memory
+
+The program `copy_pages` copies the data of a packet that [shares memory with its sender](internals/datapath-flows.md#memory-that-a-packet-shares-with-its-sender). In this test, a client in a pod with a policy and a label sends to a server without a policy on the same machine, over a `veth` device and a bridge. The amd64 machine is an `n2-standard-8` (Intel Xeon 2.60 GHz), and the arm64 machine is a `c4a-standard-8` (Google Axion), with Linux 7.0. Each value is the median of 15 runs. The two processes use the same CPU for the request, and two different ones for the throughput. The file has 256 MiB and is in memory. A call sends 64 KiB with `send` and 1 MiB with `sendfile`. A UDP packet has 1,400 bytes, and with GSO a call sends 45 of them.
+
+| | amd64, without the program | amd64, with it | arm64, without the program | arm64, with it |
+| :--- | ---: | ---: | ---: | ---: |
+| Request and answer of 1 byte, TCP, p50 | 9.06 µs | 9.12 µs (+0.7 %) | 21.1 µs | 21.3 µs (+0.8 %) |
+| Request and answer of 1 byte, TCP, p99 | 14.0 µs | 14.2 µs (+1.1 %) | 26.7 µs | 26.9 µs (+0.8 %) |
+| `send`, TCP | 4.53 GB/s | 4.48 GB/s (-1.1 %) | 6.32 GB/s | 6.16 GB/s (-2.4 %) |
+| `read` and `send` of a file, TCP | 2.92 GB/s | 2.88 GB/s (-1.1 %) | 3.55 GB/s | 3.52 GB/s (-0.8 %) |
+| `sendfile` of the same file, TCP | 6.34 GB/s | 2.90 GB/s (-54 %) | 7.85 GB/s | 3.68 GB/s (-53 %) |
+| UDP | 0.356 GB/s | 0.351 GB/s (-1.4 %) | 0.366 GB/s | 0.356 GB/s (-2.7 %) |
+| UDP with GSO | 4.94 GB/s | 4.13 GB/s (-16 %) | 8.52 GB/s | 6.36 GB/s (-25 %) |
+
+`sendfile` has no copy without the program. With the program, it has about the same throughput as `read` and `send`. For the other TCP traffic, more than half of the additional time is the entry of the kernel into a program at the interface: a program with no function adds 0.5 % to the request on amd64 and 1.0 % on arm64. The runs differ by up to 5 % for TCP on arm64, so the smaller values there are not exact.
+
 ## Envelopes
 
 The wire proxy uses the Rust code, and the enforcer uses the Go code. The time contains the work on the fields of the envelope and the signature.
@@ -324,7 +340,7 @@ hack/linux.sh go test -exec sudo -run '^$' -bench Programs -count 7 ./pkg/datapa
 hack/linux.sh go test -run '^$' -bench SignAndVerify -count 7 ./pkg/lattice
 ```
 
-The tests for the times of system calls, the Geneve option, and rules from DNS answers are not in the repository.
+The tests for the times of system calls, the Geneve option, rules from DNS answers, and the copy of shared memory are not in the repository.
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 

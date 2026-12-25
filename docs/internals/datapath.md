@@ -12,7 +12,7 @@ A change of the datapath must keep these invariants:
 
 1. A label in the kernel only rises. No program and no component writes a lower label over a higher one.
 2. The label of data is complete in the label of its receiver before the receiver can read the data.
-3. A program reads the label of a sender after the data is in the packet or in the system call.
+3. A program reads the label of a sender after the data is in the packet or in the system call. After the last check, the sender cannot change the data. See [Memory that a packet shares with its sender](datapath-flows.md#memory-that-a-packet-shares-with-its-sender).
 4. If a program does not know a label or a rule, it denies the operation.
 5. A packet gets the rules of exactly one policy set.
 
@@ -353,7 +353,7 @@ The egress program does these checks for each packet. The first line that matche
 
 A packet that steps 7 to 9 would drop or report still passes if it is a [reply to a process of the node](datapath-flows.md#replies-to-the-node).
 
-The hooks for `connect` and `sendmsg` do the steps 6 to 10 before the packet exists, so that the application gets `EPERM`. The egress program is the check that decides. It also sees raw sockets, and packets of connections that were open before the label increased.
+The hooks for `connect` and `sendmsg` do the steps 6 to 10 before the packet exists, so that the application gets `EPERM`. The egress program is the check that decides. It also sees raw sockets, and packets of connections that were open before the label increased. If a packet refers to memory that the pod can change, the program `copy_pages` copies the data and then does the steps 5 to 10 again.
 
 Example: a pod has the label (192, {PII}, 0) and sends to a destination with one guard, which permits the secrecy 64. The guard has `httpMethods: [POST]`.
 

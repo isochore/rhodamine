@@ -2,6 +2,7 @@
 /* The programs of docs/internals/datapath.md. */
 #include "vmlinux.h"
 #include <linux/bpf.h>
+#include <linux/pkt_cls.h>
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
@@ -26,6 +27,9 @@
 
 char _license[] SEC("license") = "Dual BSD/GPL";
 
+extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym __weak;
+extern void *bpf_rdonly_cast(const void *p, __u32 type) __ksym __weak;
+
 /*
  * The verifier must see one constant on each path of an LSM program. Clang can
  * compute the value from the condition, and then the range is not known.
@@ -40,7 +44,7 @@ char _license[] SEC("license") = "Dual BSD/GPL";
 	} while (0)
 
 /* A pod that the agent does not know yet. */
-static __always_inline int unregistered(struct __sk_buff *skb, const struct subject *s, struct packet *p, bool egress)
+static __always_inline int unregistered(struct __sk_buff *skb, const struct subject *s, struct packet *p, enum hook at)
 {
 	struct report r = {
 		.cgroup_id = s->cgroup_id,
@@ -52,7 +56,7 @@ static __always_inline int unregistered(struct __sk_buff *skb, const struct subj
 
 	if (skb->ifindex == LOOPBACK_IFINDEX || skb_netns(skb) == host_netns)
 		return PASS;
-	parse(skb, egress, p);
+	parse(skb, at, p);
 	emit(&r);
 	return block_unregistered ? DROP : PASS;
 }
@@ -163,26 +167,36 @@ static __always_inline struct sock_state *find_state(struct bpf_sock *sk)
 	return sk ? bpf_sk_storage_get(&socks, sk, 0, 0) : NULL;
 }
 
-/* Applies the guards for the remote end of a packet. */
-static __always_inline int check_packet(struct __sk_buff *skb, const struct subject *s, const struct packet *p)
+/* The label of the data that a socket of a pod sends. Returns -1 if the slot does not exist. */
+static __always_inline int packet_label(struct __sk_buff *skb, const struct subject *s, struct label *out)
 {
 	struct pod_label *slot = slot_label(s->pod.slot);
-	struct label l = bottom;
-	struct verdict v = {};
-	struct bpf_sock *sk;
-	struct peer *peer;
 
+	*out = bottom;
 	if (!slot)
-		return DROP;
-	merge(&l, &slot->all);
+		return -1;
+	merge(out, &slot->all);
 	if (s->pod.flags & POD_TASK_SCOPE) {
 		__u64 cookie = bpf_get_socket_cookie(skb);
 		struct task_sock *t = bpf_map_lookup_elem(&task_socks, &cookie);
 
 		if (t)
-			merge(&l, &t->sent);
+			merge(out, &t->sent);
 	}
+	return 0;
+}
 
+/* Applies the guards for the remote end of a packet. */
+static __always_inline int check_packet(struct __sk_buff *skb, const struct subject *s, const struct packet *p,
+					enum hook at)
+{
+	struct verdict v = {};
+	struct bpf_sock *sk;
+	struct peer *peer;
+	struct label l;
+
+	if (packet_label(skb, s, &l))
+		return DROP;
 	peer = bpf_map_lookup_elem(&peers, &p->remote.addr);
 	if (!is_bottom(&l)) {
 		struct rule_key key = make_key(s->pod.policy, &p->remote);
@@ -194,13 +208,15 @@ static __always_inline int check_packet(struct __sk_buff *skb, const struct subj
 			v.denied = true;
 		else
 			check_rules(&key, state, &l, select_route(&p->remote, peer, false), &v);
-		if ((v.denied || v.audited) && replies_to_node(skb, sk, s, p))
+		if ((v.denied || v.audited) && replies_to_node(skb, sk, s, p, at))
 			return PASS;
 	}
 	/* The receiver sees a different source address if this is a reply from a Service. */
 	if (peer && peer->slot && p->remote.protocol != IPPROTO_TCP && !v.denied)
 		v.denied = join_peer(peer, &l) < 0;
-	report_verdict(s, &l, &p->remote, &v, 0);
+	/* In tc, the event of the audit exists already. */
+	if (at != AT_TC || v.denied)
+		report_verdict(s, &l, &p->remote, &v, 0);
 	return v.denied ? DROP : PASS;
 }
 
@@ -232,10 +248,10 @@ int egress(struct __sk_buff *skb)
 	if (!find_subject(skb, skb_ancestor, &s))
 		return PASS;
 	if (!s.registered)
-		return unregistered(skb, &s, &p, true);
+		return unregistered(skb, &s, &p, AT_EGRESS);
 	if (!s.pod.policy)
 		return PASS;
-	if (parse(skb, true, &p))
+	if (parse(skb, AT_EGRESS, &p))
 		return DROP;
 	if (skb->ifindex == LOOPBACK_IFINDEX) {
 		if (stamp_client(skb, &s, &p) == DROP)
@@ -243,7 +259,62 @@ int egress(struct __sk_buff *skb)
 		if (!find_answer(&s, &p))
 			return PASS;
 	}
-	return check_packet(skb, &s, &p);
+	return check_packet(skb, &s, &p, AT_EGRESS);
+}
+
+/*
+ * Returns false if the pod cannot change the data of the packet. Not all kernels set
+ * the flag for UDP, and a packet without a socket comes from a different namespace.
+ */
+static __always_inline bool has_shared_pages(struct __sk_buff *skb)
+{
+	struct sk_buff *b = (struct sk_buff *)skb;
+	struct skb_shared_info *info;
+	struct sock *sk;
+
+	if ((void *)(long)skb->data_end - (void *)(long)skb->data == skb->len)
+		return false;
+	/* Linux 6.2 can read this memory without a helper, which is faster. */
+	if (bpf_ksym_exists(bpf_rdonly_cast)) {
+		b = bpf_cast_to_kern_ctx(skb);
+		info = bpf_rdonly_cast(b->head + b->end, bpf_core_type_id_kernel(struct skb_shared_info));
+		sk = b->sk;
+		return !sk || sk->sk_protocol != IPPROTO_TCP || info->flags & SKBFL_SHARED_FRAG;
+	}
+	info = (struct skb_shared_info *)(BPF_CORE_READ(b, head) + BPF_CORE_READ(b, end));
+	return BPF_CORE_READ(b, sk, sk_protocol) != IPPROTO_TCP || BPF_CORE_READ(info, flags) & SKBFL_SHARED_FRAG;
+}
+
+/*
+ * With sendfile(), splice(), and MSG_ZEROCOPY, a packet refers to pages that the pod can
+ * change after egress. The receiver can read them much later. This program gives the
+ * packet its own copy and then applies the guards again.
+ */
+SEC("tc")
+int copy_pages(struct __sk_buff *skb)
+{
+	struct packet p = {};
+	__u32 barrier = 0;
+	struct subject s;
+	struct label l;
+	bool governed;
+
+	if (!has_shared_pages(skb))
+		return TC_ACT_UNSPEC;
+	governed = find_subject(skb, skb_ancestor, &s) && s.pod.policy;
+	/* A packet from an inner network namespace has no socket here. */
+	if (!governed && skb->sk)
+		return TC_ACT_UNSPEC;
+	if (bpf_skb_pull_data(skb, skb->len))
+		return TC_ACT_SHOT; /* TCP sends the data again. */
+	if (!governed)
+		return TC_ACT_UNSPEC;
+	/* A pod raises its label before it writes the new data. */
+	__sync_lock_test_and_set(&barrier, 1);
+	/* The guards need the port, which only the first fragment has. */
+	if (parse(skb, AT_TC, &p))
+		return packet_label(skb, &s, &l) || !is_bottom(&l) ? TC_ACT_SHOT : TC_ACT_UNSPEC;
+	return check_packet(skb, &s, &p, AT_TC) == DROP ? TC_ACT_SHOT : TC_ACT_UNSPEC;
 }
 
 /* An accepted connection has no state from the connect hook. */
@@ -327,7 +398,7 @@ static __always_inline int receive_local(struct __sk_buff *skb, const struct sub
 		if (!state || !state->redirected)
 			return PASS;
 	}
-	if (parse(skb, false, &p))
+	if (parse(skb, AT_INGRESS, &p))
 		return DROP;
 	if (!p.payload)
 		return PASS;
@@ -351,12 +422,12 @@ int ingress(struct __sk_buff *skb)
 	if (!find_subject(skb, skb_ancestor, &s))
 		return PASS;
 	if (!s.registered)
-		return unregistered(skb, &s, &p, false);
+		return unregistered(skb, &s, &p, AT_INGRESS);
 	if (!s.pod.policy)
 		return PASS;
 	if (skb->ifindex == LOOPBACK_IFINDEX)
 		return receive_local(skb, &s);
-	if (parse(skb, false, &p))
+	if (parse(skb, AT_INGRESS, &p))
 		return DROP;
 	if (!p.payload)
 		return PASS;

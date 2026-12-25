@@ -279,6 +279,8 @@ Smaller subjects give lower labels, and need stronger assumptions. A larger subj
 * If policies select different scopes for a pod, the scope with the weakest assumptions applies.
 * If a node cannot support `TaskScope`, the pod uses `SandboxScope`.
 
+Two pods can share memory through a packet: `sendfile` sends a reference to the memory of a file, and the receiver reads this memory later. The kernel thus copies such data before the last check of the guards. The receiver gets the data from the time of this check. See [Memory that a packet shares with its sender](../internals/datapath-flows.md#memory-that-a-packet-shares-with-its-sender).
+
 A container is not a scope. The containers of a pod share the loopback interface, IPC, and `emptyDir` volumes, so the assumption about the border would be false. A thread is also not a scope, because all threads of a process share its memory. A child process has a copy of the memory of its parent, so it starts with the label of its parent.
 
 Some data goes to the pod and not to one of its parts, for example the files of a Secret. In `TaskScope`, the label that applies to a process is the join of its own label and the label of the pod.

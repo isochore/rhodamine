@@ -321,9 +321,18 @@ func pinCopy(m *ebpf.Map, path string) error {
 }
 
 // Cleanup removes all pins. The kernel then detaches the programs, also if a
-// process has an open Datapath.
+// process has an open Datapath. On a kernel without tcx, a filter stays at the
+// interfaces of the pods. It then finds no pod and does nothing.
 func Cleanup(pinPath string) error {
-	if err := os.RemoveAll(pinPath); err != nil {
+	pods, err := ebpf.LoadPinnedMap(filepath.Join(pinPath, coreMapPods), nil)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	err = errors.Join(err, os.RemoveAll(pinPath))
+	if pods != nil {
+		err = errors.Join(err, deleteMatches(pods, func(*uint64, *corePod) bool { return true }), pods.Close())
+	}
+	if err != nil {
 		return fmt.Errorf("removing pins: %w", err)
 	}
 	return nil

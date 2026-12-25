@@ -69,7 +69,7 @@ static __always_inline bool is_stamp_valid(struct __sk_buff *skb)
 	if (stamp == STAMP_TO_PROXY)
 		return is_proxied(sk);
 	if (is_wire_port(sk->src_port) && is_proxied(sk))
-		return !parse(skb, false, &p) && !p.payload;
+		return !parse(skb, AT_INGRESS, &p) && !p.payload;
 	if (stamp == STAMP_FROM_PROXY && sk->protocol == IPPROTO_UDP) {
 		struct flow_key key = {
 			.netns = skb_netns(skb),
@@ -79,7 +79,7 @@ static __always_inline bool is_stamp_valid(struct __sk_buff *skb)
 		};
 		struct flow *f;
 
-		if (parse(skb, false, &p))
+		if (parse(skb, AT_INGRESS, &p))
 			return false;
 		key.saddr = p.local;
 		f = bpf_map_lookup_elem(&flows, &key);

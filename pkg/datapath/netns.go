@@ -19,11 +19,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const steerPrefix = "steer-"
+const (
+	steerPrefix = "steer-"
+	copyPrefix  = "copy-"
+)
 
-func steerPin(path string) string {
+// netnsPin returns the start of the name of each pin for a network namespace.
+func netnsPin(prefix, path string) string {
 	sum := sha256.Sum256([]byte(path))
-	return steerPrefix + hex.EncodeToString(sum[:16])
+	return prefix + hex.EncodeToString(sum[:16])
 }
 
 func (d *Datapath) steerProgram(allClients bool) *ebpf.Program {
@@ -35,7 +39,8 @@ func (d *Datapath) steerProgram(allClients bool) *ebpf.Program {
 
 // AttachNetns steers the inbound TCP connections of a network namespace to the
 // wire proxy: those from governed pods, or those from all clients. A second call
-// can change the clients in one atomic step.
+// can change the clients in one atomic step. It also attaches the program that copies
+// the shared pages of packets to each interface that the network namespace has now.
 func (d *Datapath) AttachNetns(path string, allClients bool) error {
 	space, err := os.Open(path)
 	if err != nil {
@@ -47,12 +52,66 @@ func (d *Datapath) AttachNetns(path string, allClients bool) error {
 		return fmt.Errorf("reading the network namespace %s: %w", path, err)
 	}
 	a := attachment{
-		name: steerPin(path), program: d.steerProgram(allClients),
+		name: netnsPin(steerPrefix, path), program: d.steerProgram(allClients),
 		inPlace: func(i *link.Info) bool { return i.NetNs() != nil && uint64(i.NetNs().NetnsInode) == stat.Ino },
 	}
 	a.attach = func() (link.Link, error) { return link.AttachNetNs(int(space.Fd()), a.program) }
-	if err := transact(d.pinPath, func(t *transaction) error { return t.apply(a) }); err != nil {
+	if err := transact(d.pinPath, func(t *transaction) error {
+		if err := t.apply(a); err != nil {
+			return err
+		}
+		return inNetns(path, func() error { return d.attachCopies(t, fmt.Sprintf("%s-%d", netnsPin(copyPrefix, path), stat.Ino)) })
+	}); err != nil {
 		return fmt.Errorf("network namespace %s: %w", path, err)
+	}
+	return nil
+}
+
+func (d *Datapath) attachCopies(t *transaction, pin string) error {
+	p := d.core.Programs[coreProgCopyPages]
+	devices, err := netlink.LinkList()
+	if err != nil {
+		return fmt.Errorf("listing the interfaces: %w", err)
+	}
+	for _, device := range devices {
+		index := device.Attrs().Index
+		switch {
+		case index == loopbackIndex:
+			continue
+		case d.caps.Tcx:
+			err = t.apply(attachment{
+				name: fmt.Sprintf("%s-%d", pin, index), program: p,
+				attach: func() (link.Link, error) {
+					return link.AttachTCX(link.TCXOptions{Interface: index, Program: p, Attach: ebpf.AttachTCXEgress, Anchor: link.Head()})
+				},
+				inPlace: func(i *link.Info) bool { return tcxDevice(i) == index },
+			})
+		default:
+			err = attachFilter(index, p)
+		}
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", device.Attrs().Name, err)
+		}
+	}
+	return nil
+}
+
+// attachFilter replaces the filter of an earlier call in one atomic step.
+func attachFilter(index int, p *ebpf.Program) error {
+	err := netlink.QdiscAdd(&netlink.GenericQdisc{
+		QdiscAttrs: netlink.QdiscAttrs{LinkIndex: index, Handle: netlink.MakeHandle(0xffff, 0), Parent: netlink.HANDLE_CLSACT},
+		QdiscType:  "clsact",
+	})
+	if err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("adding the qdisc clsact: %w", err)
+	}
+	if err := netlink.FilterReplace(&netlink.BpfFilter{
+		FilterAttrs: netlink.FilterAttrs{
+			LinkIndex: index, Parent: netlink.HANDLE_MIN_EGRESS, Handle: 1, Priority: 1, Protocol: unix.ETH_P_ALL,
+		},
+		Fd: p.FD(), Name: coreProgCopyPages, DirectAction: true,
+	}); err != nil {
+		return fmt.Errorf("attaching the filter: %w", err)
 	}
 	return nil
 }
@@ -97,10 +156,16 @@ func netnsID(of, other string) (int, error) {
 	return id, err
 }
 
-// DetachNetns stops the steering. The network namespace can be gone.
+// DetachNetns stops the programs of AttachNetns. The network namespace can be gone. A
+// filter stays on a kernel without tcx, but it does nothing for a pod without a policy set.
 func (d *Datapath) DetachNetns(path string) error {
-	err := os.Remove(filepath.Join(d.pinPath, linkDir, steerPin(path)))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	pins, err := filepath.Glob(filepath.Join(d.pinPath, linkDir, netnsPin(copyPrefix, path)+"-*"))
+	for _, pin := range append(pins, filepath.Join(d.pinPath, linkDir, netnsPin(steerPrefix, path))) {
+		if e := os.Remove(pin); !errors.Is(e, fs.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("detaching from the network namespace %s: %w", path, err)
 	}
 	return nil

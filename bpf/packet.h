@@ -27,6 +27,13 @@
 #define FRAGMENT_OFFSET6 0xfff8
 #define MAPPED_PREFIX bpf_htonl(0xffff)
 
+/* A program must know its hook as a constant, because not all hooks have the same functions. */
+enum hook {
+	AT_INGRESS,
+	AT_EGRESS,
+	AT_TC, /* also egress */
+};
+
 struct packet {
 	struct remote remote;
 	struct addr local;
@@ -89,8 +96,15 @@ static __always_inline bool is_echo(__u8 protocol, __u8 type)
 					: type == ICMPV6_ECHO_REQUEST || type == ICMPV6_ECHO_REPLY;
 }
 
+/* In tc, the packet starts at the MAC header, and copy_pages made all its data linear. */
+static __always_inline long load_bytes(struct __sk_buff *skb, int offset, void *to, __u32 size, enum hook at)
+{
+	return at == AT_TC ? bpf_skb_load_bytes_relative(skb, offset, to, size, BPF_HDR_START_NET)
+			   : bpf_skb_load_bytes(skb, offset, to, size);
+}
+
 /* Returns the offset of the transport header, or -1. */
-static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, bool egress)
+static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, enum hook at)
 {
 	int offset = sizeof(struct ipv6hdr);
 
@@ -106,7 +120,7 @@ static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, bo
 		default:
 			return offset;
 		}
-		if (bpf_skb_load_bytes(skb, offset, h, sizeof(h)))
+		if (load_bytes(skb, offset, h, sizeof(h), at))
 			return -1;
 		if (*next == IPPROTO_FRAGMENT) {
 			/* Only the first fragment has ports. */
@@ -115,7 +129,7 @@ static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, bo
 			offset += 8;
 		} else {
 			/* The final destination of a source route is not in the IP header. */
-			if (*next == IPPROTO_ROUTING && egress && h[3])
+			if (*next == IPPROTO_ROUTING && at != AT_INGRESS && h[3])
 				return -1;
 			offset += (h[1] + 1) * 8;
 		}
@@ -129,8 +143,9 @@ static __always_inline int skip_extensions(struct __sk_buff *skb, __u8 *next, bo
  * makes fragments after the egress hook and joins them before the ingress hook,
  * so a fragment without ports here is from a raw socket.
  */
-static __always_inline int parse(struct __sk_buff *skb, bool egress, struct packet *p)
+static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct packet *p)
 {
+	bool egress = at != AT_INGRESS;
 	struct addr src, dst;
 	__be16 ports[2] = {};
 	__u8 protocol;
@@ -139,7 +154,7 @@ static __always_inline int parse(struct __sk_buff *skb, bool egress, struct pack
 	if (skb->protocol == bpf_htons(ETH_P_IP)) {
 		struct iphdr ip;
 
-		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)) || ip.version != 4 || ip.ihl < 5)
+		if (load_bytes(skb, 0, &ip, sizeof(ip), at) || ip.version != 4 || ip.ihl < 5)
 			return -1;
 		if (ip.frag_off & bpf_htons(FRAGMENT_OFFSET4))
 			return -1;
@@ -153,12 +168,12 @@ static __always_inline int parse(struct __sk_buff *skb, bool egress, struct pack
 	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
 		struct ipv6hdr ip;
 
-		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)) || ip.version != 6)
+		if (load_bytes(skb, 0, &ip, sizeof(ip), at) || ip.version != 6)
 			return -1;
 		__builtin_memcpy(&src, &ip.saddr, sizeof(src));
 		__builtin_memcpy(&dst, &ip.daddr, sizeof(dst));
 		protocol = ip.nexthdr;
-		offset = skip_extensions(skb, &protocol, egress);
+		offset = skip_extensions(skb, &protocol, at);
 		if (offset < 0)
 			return -1;
 	} else {
@@ -170,18 +185,18 @@ static __always_inline int parse(struct __sk_buff *skb, bool egress, struct pack
 	if (protocol == IPPROTO_TCP) {
 		struct tcphdr tcp;
 
-		if (bpf_skb_load_bytes(skb, offset, &tcp, sizeof(tcp)))
+		if (load_bytes(skb, offset, &tcp, sizeof(tcp), at))
 			return -1;
 		ports[0] = tcp.source;
 		ports[1] = tcp.dest;
 		p->payload = skb->len > (__u32)offset + tcp.doff * 4;
 	} else if (has_ports(protocol)) {
-		if (bpf_skb_load_bytes(skb, offset, ports, sizeof(ports)))
+		if (load_bytes(skb, offset, ports, sizeof(ports), at))
 			return -1;
 	} else if (protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6) {
 		__u8 type;
 
-		if (bpf_skb_load_bytes(skb, offset, &type, sizeof(type)))
+		if (load_bytes(skb, offset, &type, sizeof(type), at))
 			return -1;
 		p->unlabeled = !is_echo(protocol, type);
 	}

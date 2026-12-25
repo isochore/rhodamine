@@ -43,7 +43,7 @@ static __always_inline bool is_node_client(struct __sk_buff *skb, const struct t
  * earlier connection of the same socket.
  */
 static __always_inline bool replies_to_node(struct __sk_buff *skb, struct bpf_sock *sk, const struct subject *s,
-					    const struct packet *p)
+					    const struct packet *p, enum hook at)
 {
 	struct tcp_ends ends = {.saddr = p->local, .daddr = p->remote.addr, .dport = p->remote.port};
 	__u64 cookie = bpf_get_socket_cookie(skb), kind;
@@ -52,11 +52,12 @@ static __always_inline bool replies_to_node(struct __sk_buff *skb, struct bpf_so
 
 	if (!sk || p->remote.protocol != IPPROTO_TCP || !s->pod.node_netns)
 		return false;
-	if (sk->state != BPF_TCP_LISTEN) {
+	if (at == AT_TC || sk->state != BPF_TCP_LISTEN) {
 		known = read_entry(&clients, &cookie, &kind, 1);
 		if (known <= 0)
 			return false;
-		if (kind != CLIENT_UNKNOWN)
+		/* tc has no bpf_sk_ancestor_cgroup_id. The packet goes through egress again. */
+		if (kind != CLIENT_UNKNOWN || at == AT_TC)
 			return kind == CLIENT_NODE;
 	}
 	ends.sport = bpf_htons(sk->src_port);

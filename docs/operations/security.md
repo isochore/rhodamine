@@ -33,8 +33,8 @@ The agent loads programs into the kernel and is equal to root on its node.
 
 | Privilege | Reason |
 | :--- | :--- |
-| `CAP_SYS_ADMIN` | Finds the programs of an earlier agent by their ID and replaces them. It also includes the permission to load programs, and to enter the network namespace of a pod to set [`net.ipv4.tcp_tw_reuse`](../limits.md#new-connections-of-a-pod). The kernel includes `CAP_BPF` and `CAP_PERFMON` in it, so these two have no effect in addition. |
-| `CAP_NET_ADMIN` | Attaches programs to cgroups, network namespaces, and the Geneve device, and makes the map of the listeners |
+| `CAP_SYS_ADMIN` | Finds the programs of an earlier agent by their ID and replaces them. It also includes the permission to load programs, and to enter the network namespace of a pod. There, the agent attaches a program to the interfaces and sets [`net.ipv4.tcp_tw_reuse`](../limits.md#new-connections-of-a-pod). The kernel includes `CAP_BPF` and `CAP_PERFMON` in it, so these two have no effect in addition. |
+| `CAP_NET_ADMIN` | Attaches programs to cgroups, network namespaces, the interfaces of pods, and the Geneve device, and makes the map of the listeners |
 | AppArmor `Unconfined` | The default profile of containerd denies all writes below `/sys/fs/bpf` |
 | `/sys/fs/bpf` | Keeps the programs and the maps when the agent stops |
 | `/sys/fs/cgroup`, read-only | Finds the pods of the node |
@@ -178,6 +178,8 @@ The kernel finds the pod of a packet from the socket of the packet. A process wi
 * It can make a tunnel device. The guards see only the inner address, and the packets leave the pod in the tunnel.
 * It can write packets to `/dev/net/tun` and let the kernel forward them.
 * It can add a NAT rule. The wire proxy opens its connections in the network namespace of the pod. The rule thus changes the destination of a plain request that a guard permitted. The tunnel to a governed pod detects this, because it checks the key of the other node.
+
+Before Linux 6.6, such a process can also remove the filter that [copies shared memory](../internals/datapath-flows.md#memory-that-a-packet-shares-with-its-sender) into a packet. It can then change data after the check of the label.
 
 Use the Pod Security level `baseline` or `restricted` for each namespace with governed pods. Both reject all of these settings:
 

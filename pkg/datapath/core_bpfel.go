@@ -248,6 +248,7 @@ const (
 	coreProgChangePod          = "change_pod"
 	coreProgConnect4           = "connect4"
 	coreProgConnect6           = "connect6"
+	coreProgCopyPages          = "copy_pages"
 	coreProgEgress             = "egress"
 	coreProgFileOpen           = "file_open"
 	coreProgGetpeername4       = "getpeername4"
@@ -340,6 +341,7 @@ type coreProgramSpecs struct {
 	ChangePod        *ebpf.ProgramSpec `ebpf:"change_pod"`
 	Connect4         *ebpf.ProgramSpec `ebpf:"connect4"`
 	Connect6         *ebpf.ProgramSpec `ebpf:"connect6"`
+	CopyPages        *ebpf.ProgramSpec `ebpf:"copy_pages"`
 	Egress           *ebpf.ProgramSpec `ebpf:"egress"`
 	FileOpen         *ebpf.ProgramSpec `ebpf:"file_open"`
 	Getpeername4     *ebpf.ProgramSpec `ebpf:"getpeername4"`
@@ -517,6 +519,7 @@ type corePrograms struct {
 	ChangePod        *ebpf.Program `ebpf:"change_pod"`
 	Connect4         *ebpf.Program `ebpf:"connect4"`
 	Connect6         *ebpf.Program `ebpf:"connect6"`
+	CopyPages        *ebpf.Program `ebpf:"copy_pages"`
 	Egress           *ebpf.Program `ebpf:"egress"`
 	FileOpen         *ebpf.Program `ebpf:"file_open"`
 	Getpeername4     *ebpf.Program `ebpf:"getpeername4"`
@@ -548,6 +551,7 @@ func (p *corePrograms) Close() error {
 		p.ChangePod,
 		p.Connect4,
 		p.Connect6,
+		p.CopyPages,
 		p.Egress,
 		p.FileOpen,
 		p.Getpeername4,

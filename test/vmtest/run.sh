@@ -31,7 +31,7 @@ digest() {
 	esac
 }
 
-# Copies the kernel, the modules for Geneve in load order, and busybox.
+# Copies the kernel, the modules for Geneve and tc in load order, and busybox.
 fetch() {
 	local ref=$image@$1 dir=$2 container modules module needed n=0
 	docker pull --quiet "$ref" >/dev/null
@@ -44,7 +44,7 @@ fetch() {
 	ln -s lib "$dir.part/root/lib64"
 	cp "$dir.part"/image/kernels/*/boot/vmlinuz-* "$dir.part/vmlinuz"
 	modules=$(echo "$dir.part"/image/kernels/*/lib/modules/*)
-	read -ra needed < <(sed -n 's/^\(.*\/geneve\.ko\):\(.*\)/\2 \1/p' "$modules/modules.dep")
+	read -r -d '' -a needed < <(sed -nE 's/^(.*\/(geneve|sch_ingress|cls_bpf)\.ko):(.*)/\3 \1/p' "$modules/modules.dep") || true
 	for module in "${needed[@]}"; do
 		cp "$modules/$module" "$dir.part/root/modules/$((n++))-${module##*/}"
 	done

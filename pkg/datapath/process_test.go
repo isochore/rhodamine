@@ -4,9 +4,11 @@ package datapath
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/rpc"
@@ -36,6 +38,7 @@ const (
 type Call struct {
 	Op                     string
 	FD                     int
+	File                   int // the source of the data
 	Family, Type, Protocol int
 	Addr                   netip.AddrPort
 	Data                   []byte
@@ -128,6 +131,22 @@ func execute(c Call, r *Result) (err error) {
 		}
 		r.N, err = unix.Write(c.FD, c.Data)
 		return err
+	case "file": // in memory
+		if r.N, err = unix.MemfdCreate("test", unix.MFD_CLOEXEC); err != nil {
+			return err
+		}
+		_, err = unix.Pwrite(r.N, c.Data, 0)
+		return err
+	case "write":
+		_, err = unix.Pwrite(c.FD, c.Data, 0)
+		return err
+	case "sendfile", "vmsplice", "zerocopy":
+		return sendPages(c)
+	case "digest": // of all data until the end of the connection
+		h := sha256.New()
+		n, err := io.Copy(h, reader(c.FD))
+		r.N, r.Data = int(n), h.Sum(nil)
+		return err
 	case "recvmsg", "read", "splice":
 		return receive(c, r)
 	case "recverr": // the data in the error queue
@@ -218,6 +237,51 @@ func execute(c Call, r *Result) (err error) {
 		return fmt.Errorf("unknown operation %q", c.Op)
 	}
 	return nil
+}
+
+type reader int
+
+func (r reader) Read(p []byte) (int, error) {
+	n, err := unix.Read(int(r), p)
+	if n == 0 && err == nil {
+		return 0, io.EOF
+	}
+	return max(n, 0), err
+}
+
+// sendPages sends the first bytes of a file without a copy. The number is in Value.
+func sendPages(c Call) error {
+	if c.Op == "sendfile" {
+		for offset := int64(0); offset < int64(c.Value); {
+			if _, err := unix.Sendfile(c.FD, c.File, &offset, c.Value-int(offset)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	pages, err := unix.Mmap(c.File, 0, c.Value, unix.PROT_READ, unix.MAP_SHARED)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(pages) }()
+	if c.Op == "zerocopy" {
+		if err := unix.SetsockoptInt(c.FD, unix.SOL_SOCKET, unix.SO_ZEROCOPY, 1); err != nil {
+			return err
+		}
+		return unix.Sendto(c.FD, pages, unix.MSG_ZEROCOPY, nil)
+	}
+	var pipe [2]int
+	if err := unix.Pipe2(pipe[:], unix.O_CLOEXEC); err != nil {
+		return err
+	}
+	defer func() { _, _ = unix.Close(pipe[0]), unix.Close(pipe[1]) }()
+	part := unix.Iovec{Base: &pages[0]}
+	part.SetLen(len(pages))
+	if _, err := unix.Vmsplice(pipe[1], []unix.Iovec{part}, 0); err != nil {
+		return err
+	}
+	_, err = unix.Splice(pipe[0], nil, c.FD, nil, len(pages), 0)
+	return err
 }
 
 // disconnect ends the connection of a socket, so that the socket can connect again.
@@ -504,6 +568,22 @@ func (s *sock) send(data string) error {
 
 func (s *sock) sendTo(data string, to netip.AddrPort) error {
 	return s.p.do(Call{Op: "send", FD: s.fd, Family: s.family, Data: []byte(data), Addr: to}).err()
+}
+
+// file returns the descriptor of a file in memory.
+func (p *process) file(t testing.TB, data string) int {
+	t.Helper()
+	return p.must(t, Call{Op: "file", Data: []byte(data)}).N
+}
+
+func (p *process) write(t testing.TB, file int, data string) {
+	t.Helper()
+	p.must(t, Call{Op: "write", FD: file, Data: []byte(data)})
+}
+
+// sendPages sends the start of a file with a method that does not copy its pages.
+func (s *sock) sendPages(method string, file, size int) error {
+	return s.p.do(Call{Op: method, FD: s.fd, File: file, Value: size}).err()
 }
 
 func (s *sock) receive() (string, netip.AddrPort, error) {

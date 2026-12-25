@@ -9,6 +9,7 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | Hook | Function | Reason for this hook |
 | :--- | :--- | :--- |
 | `cgroup_skb/egress` | Applies the guards to each packet that leaves a pod. | It is the last step that still knows the socket and thus the pod. It sees each protocol, and also raw sockets and old connections. |
+| `tcx/egress` at each interface of a pod, or a `clsact` filter before Linux 6.6 | `copy_pages` gives a packet its [own copy of the data](#memory-that-a-packet-shares-with-its-sender) and applies the guards again. | A `cgroup_skb` program cannot copy the data. |
 | `cgroup_skb/ingress` | Joins the source label before the socket gets the packet. | It runs before the data is in the queue of the socket. |
 | `cgroup/connect4`, `connect6` | Applies the guards, and redirects a connection to the wire proxy. Ends the exception for [replies to the node](#replies-to-the-node). | It can return `EPERM` to the application, and it can change the destination before the first packet. |
 | `cgroup/sendmsg4`, `sendmsg6` | The same for a UDP socket without `connect`. | Such a socket has a destination for each message. |
@@ -47,7 +48,7 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | UDP-Lite, DCCP | Only the rules for all ports apply. |
 | ICMP and other protocols | Only the rules for all ports apply. The only ICMP messages that can carry a label to a governed pod are echo requests and replies. See [Answers of the kernel](#answers-of-the-kernel). |
 | Raw IP socket | The same as each other packet. |
-| Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. |
+| Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. `copy_pages` sees the fragments of the kernel. It drops a fragment without ports only if it must copy the fragment and the pod has a label. |
 | Packet that leaves with IPv4 options, except IGMP, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. |
 | IPv6 packet with six or more extension headers, or a packet that is not IP | Dropped |
 | Loopback | It stays in the subject, and no guard applies. For a packet with the source address of a different host, see [Answers of the kernel](#answers-of-the-kernel). |
@@ -60,6 +61,31 @@ The kernel answers some packets itself, for example an ICMP echo request, or a d
 * The kernel puts the data of an ICMP error into the error queue of the socket that the error is for (`IP_RECVERR`). It does not run the ingress program of the receiver, so the label would be lost. A pod with a label thus cannot send an ICMP error to a governed pod. It also cannot send other ICMP messages that the kernel of the receiver uses itself.
 
 An error that the kernel of a pod sends to a different pod contains only data from the receiver. These errors pass, so the path MTU and closed UDP ports operate in the usual way.
+
+### Memory that a packet shares with its sender
+
+With `sendfile`, `splice`, `vmsplice`, and `MSG_ZEROCOPY`, a packet does not contain the data. It refers to the memory of the file or of the process. A `veth` device does not copy this memory, so a receiver on the same node gets the content at the time of its read. A pod could thus send an empty file, read a secret, and write the secret into the same memory. A packet that waits for the address of its neighbor also gets the new content, for each destination.
+
+The program `copy_pages` runs at each interface in the network namespace of a governed pod, immediately before the packet leaves the pod:
+
+```text
+if the packet has no shared memory: send it
+copy all data into the memory of the packet; if there is no space, drop the packet
+full memory barrier
+read the label again, and apply the guards again
+```
+
+The copy comes before the label. If the pod puts sensitive data into the memory after the copy, the packet does not have this data. If the pod did this before the copy, its label already contains the label of the new data. The second check uses the same functions as the egress program, and it reports only a packet that it drops.
+
+The kernel sets the flag `SKBFL_SHARED_FRAG` for such a packet. For TCP, the program copies only packets with this flag, so data from `send` has no second copy. Not all kernels set the flag for UDP. The program thus copies each packet that is not TCP and that has data outside its linear part, for example a UDP packet with GSO (generic segmentation offload). It does the same for a packet without a socket, which comes from a network namespace inside the pod. No guard applies to such a packet.
+
+The wire proxy reads the data of a process into its own memory before it reads the label, and it sends from that memory. The loopback interface thus does not need the program.
+
+In `TaskScope`, the check uses the labels of the processes that sent data on the socket. If a different process changes the memory, this is an exchange of data between two processes of one pod. The [limits](../limits.md#labels-and-scopes) include this case.
+
+Alternative: deny these system calls. Reason against it: web servers use `sendfile` by default and do not try a different call after an error. Before Linux 6.5, no hook sees the call.
+
+`AttachNetns` attaches the program before the pod is registered, together with the program for `sk_lookup`. It also runs at each start of the agent, and replaces an earlier program in one step. A process in the pod cannot remove a `tcx` link. With `CAP_NET_ADMIN`, it can remove a `clsact` filter.
 
 ## Connection to the wire proxy
 
@@ -307,7 +333,7 @@ An eBPF program stays in the kernel while something refers to it. The agent pins
 | The wire proxy stops | Its heartbeat ends. Rules with `FailOpenWithAlert` change after 3 seconds. Redirected connections fail. |
 | The wire proxy starts | It opens the pins, deletes the old labels of flows, and makes its listeners again. |
 | The machine starts again | The BPF file system is empty. All labels in memory are lost. See [Labels and scopes](../limits.md#labels-and-scopes). |
-| Removal | A job removes the links and the maps from each node. See [Remove Laminar](../operations/upgrade.md#remove-laminar). |
+| Removal | A job removes the links and the maps from each node. Before Linux 6.6, a `clsact` filter stays at each interface of a pod until the pod ends. It finds no pod in the map `pods`, so it applies no guard. See [Remove Laminar](../operations/upgrade.md#remove-laminar). |
 
 Labels are never reset by a restart or an update of Laminar.
 
@@ -359,7 +385,7 @@ The agent tests each function of the kernel at its start. It does not compare ve
 | LSM programs | None |
 | `fmod_ret` programs | None. This tier needs no boot parameter. |
 | No process hooks | Secrets and volumes join the pod at the registration. `AF_PACKET` sockets are not blocked, and the agent reports this. A violation on an open socket drops the packet, and `sendmsg` returns no error. `TaskScope` becomes `SandboxScope`. |
-| No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. |
+| No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. `copy_pages` is a `clsact` filter. |
 
 Without process hooks, all network guards are still in effect, because the cgroup programs apply them. The controller shows the result in the status of the `FlowNode`. [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node) has the kernel versions.
 

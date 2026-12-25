@@ -119,6 +119,10 @@ func TestReplacedEntry(t *testing.T) {
 			if err := n.core.Maps[coreMapPods].Freeze(); err != nil {
 				t.Fatal(err)
 			}
+			// Cleanup would also write to it.
+			if err := n.core.Maps[coreMapPods].Unpin(); err != nil {
+				t.Fatal(err)
+			}
 			netns := uint32(0)
 			data := packet(p.v4, remote, unix.IPPROTO_TCP, tcp(1, 443, "data"))
 			race(t, n.runner(t, p, coreProgEgress), data, func() error {

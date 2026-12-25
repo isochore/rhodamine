@@ -51,6 +51,14 @@ struct msghdr {
 struct sk_buff {
 	struct sock *sk;
 	__u32 priority;
+	__u32 end; /* offset from head */
+	unsigned char *head;
+};
+
+#define SKBFL_SHARED_FRAG (1 << 1)
+
+struct skb_shared_info {
+	__u8 flags;
 };
 
 struct bpf_sock_ops_kern {
