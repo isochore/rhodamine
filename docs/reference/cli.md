@@ -31,7 +31,7 @@ A file, a pod, a node, or the cluster can supply text that controls a terminal. 
 
 Find the capability tier of each node pool. Use this command before the installation.
 
-The command runs one pod without privileges for each group of nodes that have the same pool, kernel, and architecture. It always deletes the pods. A node that is not ready is not in the result, and the command fails if no node is ready. The result comes from the type information of the kernel. The agent does a full probe when it starts, and `rhodaminectl status` shows that result.
+The command runs one pod without privileges for each group of nodes that have the same pool, kernel, and architecture. It always deletes the pods. A node that is not ready is not in the result, and the command fails if no node is ready. The result comes from the type information and the command line of the kernel. If only the configuration of the kernel activates the BPF LSM, as on Container-Optimized OS, the command shows `FmodRet` for `LSM`. The tier is the same. The agent does a full probe when it starts, and `rhodaminectl status` shows that result.
 
 | Flag | Default | Meaning |
 | :--- | :--- | :--- |
