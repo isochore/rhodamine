@@ -100,12 +100,14 @@ func TestFullTaskSocksOnAccept(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n, p, _, _ := taskNode(t)
 			listener := p.deferred(t)
-			upstream := n.dial(t, n.wire(t, p), p, listener.addr(t), secret)
+			w := n.wire(t, p)
+			// This comes before the handshake, which waits for its data only 7 seconds.
+			socks, key := n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 }
+			fill(t, socks, key)
+			upstream := n.dial(t, w, p, listener.addr(t), secret)
 			if tt.lost {
 				n.deleteInHandshake(t, coreMapFlowLabels, coreFlowLabelKey{Cookie: upstream.cookie(t), Direction: uint32(toProcess)})
 			}
-			socks, key := n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 }
-			fill(t, socks, key)
 			if err := upstream.send("secret"); err != nil {
 				t.Fatal(err)
 			}
