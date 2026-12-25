@@ -55,7 +55,7 @@ lint-workflows: ## Look for security faults in the workflows of GitHub
 
 .PHONY: vulnerabilities
 vulnerabilities: ## Look for known vulnerabilities in the dependencies
-	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1 scan source --recursive .
+	GOTOOLCHAIN=auto go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1 scan source --recursive .
 
 .PHONY: test
 test: ## Run the tests that need no privileges
