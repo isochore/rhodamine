@@ -94,27 +94,36 @@ func TestAttest(t *testing.T) {
 	}
 	same := func(*pb.DeclassifierBinding) {}
 	pod := &pb.Pod{Namespace: "claims", ServiceAccount: "verifier"}
+	history := func(images ...[]string) *pb.ContainerHistory {
+		h := &pb.ContainerHistory{Seen: 9, Made: 9}
+		for _, digests := range images {
+			h.Images = append(h.Images, &pb.ContainerHistory_Image{Digests: digests})
+		}
+		return h
+	}
 	tests := []struct {
-		name       string
-		binding    *pb.DeclassifierBinding
-		pod        *pb.Pod
-		containers [][]string
-		ok         bool
+		name    string
+		binding *pb.DeclassifierBinding
+		pod     *pb.Pod
+		history *pb.ContainerHistory
+		ok      bool
 	}{
-		{"match", binding(same), pod, [][]string{{other, good}}, true},
-		{"spiffe_match", binding(func(b *pb.DeclassifierBinding) { b.SpiffeId = "spiffe://td/ns/claims/sa/verifier" }), pod, [][]string{{good}}, true},
-		{"spiffe_differs", binding(func(b *pb.DeclassifierBinding) { b.SpiffeId = "spiffe://td/ns/x/sa/verifier" }), pod, [][]string{{good}}, false},
-		{"no_binding", nil, pod, [][]string{{good}}, false},
-		{"other_namespace", binding(func(b *pb.DeclassifierBinding) { b.Namespace = "x" }), pod, [][]string{{good}}, false},
-		{"other_service_account", binding(same), &pb.Pod{Namespace: "claims", ServiceAccount: "default"}, [][]string{{good}}, false},
-		{"image_overridden", binding(same), &pb.Pod{Namespace: "claims", ServiceAccount: "verifier", ImageOverridden: true}, [][]string{{good}}, false},
-		{"second_image_differs", binding(same), pod, [][]string{{good}, {other}}, false},
-		{"image_without_digest", binding(same), pod, [][]string{nil}, false},
-		{"no_container", binding(same), pod, nil, false},
+		{"match", binding(same), pod, history([]string{other, good}), true},
+		{"spiffe_match", binding(func(b *pb.DeclassifierBinding) { b.SpiffeId = "spiffe://td/ns/claims/sa/verifier" }), pod, history([]string{good}), true},
+		{"spiffe_differs", binding(func(b *pb.DeclassifierBinding) { b.SpiffeId = "spiffe://td/ns/x/sa/verifier" }), pod, history([]string{good}), false},
+		{"no_binding", nil, pod, history([]string{good}), false},
+		{"other_namespace", binding(func(b *pb.DeclassifierBinding) { b.Namespace = "x" }), pod, history([]string{good}), false},
+		{"other_service_account", binding(same), &pb.Pod{Namespace: "claims", ServiceAccount: "default"}, history([]string{good}), false},
+		{"image_overridden", binding(same), &pb.Pod{Namespace: "claims", ServiceAccount: "verifier", ImageOverridden: true}, history([]string{good}), false},
+		{"second_image_differs", binding(same), pod, history([]string{good}, []string{other}), false},
+		{"image_without_digest", binding(same), pod, history(nil), false},
+		{"container_not_seen", binding(same), pod, &pb.ContainerHistory{Made: 2, Seen: 1, Images: history([]string{good}).Images}, false},
+		{"no_history", binding(same), pod, nil, false},
+		{"no_container", binding(same), pod, &pb.ContainerHistory{}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := attest(tt.binding, tt.pod, "td", tt.containers)
+			got, err := attest(tt.binding, tt.pod, "td", tt.history)
 			if (err == nil) != tt.ok {
 				t.Fatalf("attest() = %v, %v, want success %t", got, err, tt.ok)
 			}

@@ -239,7 +239,7 @@ The statement has this form:
 | `predicate.node`, `predicate.keyEpoch` | Node and epoch of the key. The signature does not cover `keyid`, so a verifier uses these two. |
 | `predicate.sourceWorkloadId` | Workload that sent the input |
 | `predicate.binding` | Namespace and name of the `DeclassifierBinding` |
-| `predicate.imageDigests` | Digests of the images that the pod of the declassifier runs |
+| `predicate.imageDigests` | Digests of the images that ran in the pod of the declassifier |
 | `predicate.input` | Digest of the input body |
 | `predicate.inputLabel`, `predicate.outputLabel` | Label before the operation, and the label after the clamp |
 

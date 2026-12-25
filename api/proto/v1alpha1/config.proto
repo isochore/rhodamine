@@ -237,6 +237,19 @@ message Pod {
   bool attested = 15; // all image digests match the binding
   repeated string image_digests = 16;
   uint64 generation = 17; // changes with each change of this resource
+  ContainerHistory history = 18; // for the next start of the agent
+}
+
+// ContainerHistory is about each container that ran in a pod. A container can leave files in
+// the pod for a later one, and the kubelet removes old containers.
+message ContainerHistory {
+  repeated string ids = 1; // containers in the last answer of the runtime
+  uint32 seen = 2; // containers whose image is in images
+  uint32 made = 3; // containers that the kubelet made
+  message Image {
+    repeated string digests = 1;
+  }
+  repeated Image images = 4; // without equal ones
 }
 
 // Peer is an address of a governed pod in the cluster.

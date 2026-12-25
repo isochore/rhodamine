@@ -40,7 +40,7 @@ The agent loads programs into the kernel and is equal to root on its node.
 | `/sys/fs/cgroup`, read-only | Finds the pods of the node |
 | Directory of the CRI socket (`agent.runtimeSocket`) | Reads the UID, the addresses, the network namespace, and the image digests of each pod. A client of this socket can also start and stop containers. |
 | `/run/netns`, read-only | Opens the network namespace of a pod |
-| `/var/lib/kubelet/pods`, read-only | Finds the file system of each volume. This directory also contains the Secrets of the pods of the node. |
+| `/var/lib/kubelet/pods`, read-only | Finds the file system of each volume, and the number of containers that the kubelet made in a pod. This directory also contains the Secrets of the pods of the node. |
 | `/run/laminar` | Keeps the last configuration, and the socket for the wire proxy |
 
 ### Wire proxy

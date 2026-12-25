@@ -74,6 +74,12 @@ func (a *Agent) recover() error {
 		}
 		r.pods[p.uid] = p
 	}
+	for _, res := range saved {
+		local := res.GetPod()
+		if p := r.pods[local.GetUid()]; p != nil && strings.HasPrefix(res.Name, localPrefix) {
+			p.history = local.History
+		}
+	}
 	return a.registerSelf(cgroups, now)
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net"
@@ -53,7 +54,8 @@ type testRuntime struct {
 	onScan     func() // runs in ListPodSandbox
 }
 
-// testImages has the digest of a container image as its name.
+// testImages has the digest of a container image as its name. The ID of a container is this
+// digest and a number.
 type testImages struct {
 	cri.UnimplementedImageServiceServer
 }
@@ -63,14 +65,16 @@ func (testImages) ImageStatus(_ context.Context, q *cri.ImageStatusRequest) (*cr
 }
 
 func (r *testRuntime) ContainerStatus(_ context.Context, q *cri.ContainerStatusRequest) (*cri.ContainerStatusResponse, error) {
-	return &cri.ContainerStatusResponse{Status: &cri.ContainerStatus{ImageRef: q.ContainerId}}, nil
+	image, _, _ := strings.Cut(q.ContainerId, "/")
+	return &cri.ContainerStatusResponse{Status: &cri.ContainerStatus{ImageRef: image}}, nil
 }
 
 func (r *testRuntime) ListContainers(_ context.Context, q *cri.ListContainersRequest) (*cri.ListContainersResponse, error) {
 	r.onList()
 	out := &cri.ListContainersResponse{}
 	for _, c := range r.containers {
-		if uid, ok := q.Filter.LabelSelector[podUIDLabel]; !ok || uid == c.Labels[podUIDLabel] {
+		if uid, ok := q.Filter.LabelSelector[podUIDLabel]; (!ok || uid == c.Labels[podUIDLabel]) &&
+			(q.Filter.PodSandboxId == "" || q.Filter.PodSandboxId == c.PodSandboxId) {
 			out.Containers = append(out.Containers, c)
 		}
 	}
@@ -311,6 +315,23 @@ func (p *testPod) status(name string, ips ...string) *cri.PodSandboxStatusRespon
 		s.Status.Network.AdditionalIps = append(s.Status.Network.AdditionalIps, &cri.PodIP{Ip: ip})
 	}
 	return s
+}
+
+// container starts a container as the kubelet does, with a file for its termination message.
+func (n *node) container(p *testPod, image string) *cri.Container {
+	n.t.Helper()
+	dir := filepath.Join(n.opts.KubeletDir, "pods", p.uid, "containers", "main")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		n.t.Fatal(err)
+	}
+	f, err := os.CreateTemp(dir, "")
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	defer f.Close() //nolint:errcheck // the file stays empty
+	c := &cri.Container{Id: image + "/" + filepath.Base(f.Name()), PodSandboxId: p.sandbox, Labels: map[string]string{podUIDLabel: p.uid}}
+	n.runtime.containers = append(n.runtime.containers, c)
+	return c
 }
 
 func (n *node) remove(p *testPod) {
@@ -1071,7 +1092,7 @@ func attestedPod(t *testing.T) (n *node, p *testPod, config *pb.Resource) {
 	)
 	n.attach()
 	p = n.pod("a", "10.0.0.2")
-	n.runtime.containers = []*cri.Container{{Id: goodImage, PodSandboxId: p.sandbox, Labels: map[string]string{podUIDLabel: p.uid}}}
+	n.container(p, goodImage)
 	return n, p, config
 }
 
@@ -1207,6 +1228,126 @@ func TestAttestationEnds(t *testing.T) {
 				t.Error("the declassifier is attested after the change")
 			}
 		})
+	}
+}
+
+// A container can leave a file in an emptyDir for the next one, so each image that ran in the pod
+// must be in the binding. The kubelet keeps only the last container that stopped.
+func TestImageHistory(t *testing.T) {
+	const other = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	see := func(n *node, p *testPod) {
+		n.step(0)
+		n.step(0)
+		n.confirm(p)
+		n.step(0)
+	}
+	replace := func(n *node, p *testPod, image string) {
+		n.container(p, image)
+		c := &n.runtime.containers
+		*c = (*c)[max(0, len(*c)-2):]
+	}
+	tests := []struct {
+		name string
+		run  func(n *node, p *testPod, config *pb.Resource)
+		want bool
+	}{
+		{"crashes", func(n *node, p *testPod, _ *pb.Resource) {
+			for range 4 {
+				replace(n, p, goodImage)
+				see(n, p)
+			}
+		}, true},
+		{"crashes_and_restarts_of_the_agent", func(n *node, p *testPod, _ *pb.Resource) {
+			for range 4 {
+				replace(n, p, goodImage)
+				n.restart()
+				n.attach()
+				see(n, p)
+			}
+		}, true},
+		{"crashes_and_restarts_of_the_agent_before_the_registration", func(n *node, p *testPod, _ *pb.Resource) {
+			for range 4 {
+				replace(n, p, goodImage)
+				n.restart()
+				n.attach()
+				n.step(0)
+				n.step(0)
+			}
+		}, true},
+		{"other_image", func(n *node, p *testPod, _ *pb.Resource) {
+			for _, image := range []string{other, goodImage, goodImage} {
+				replace(n, p, image)
+				see(n, p)
+			}
+		}, false},
+		{"other_image_and_restart_of_the_agent", func(n *node, p *testPod, _ *pb.Resource) {
+			replace(n, p, other)
+			see(n, p)
+			replace(n, p, goodImage)
+			replace(n, p, goodImage)
+			n.restart()
+			n.attach()
+		}, false},
+		{"other_image_and_lost_state", func(n *node, p *testPod, config *pb.Resource) {
+			for _, image := range []string{other, goodImage, goodImage} {
+				replace(n, p, image)
+				see(n, p)
+			}
+			if err := os.Remove(filepath.Join(n.opts.StateDir, configFile)); err != nil {
+				t.Fatal(err)
+			}
+			n.restart()
+			n.set(config)
+			n.attach()
+		}, false},
+		{"other_image_that_the_agent_did_not_see", func(n *node, p *testPod, _ *pb.Resource) {
+			for _, image := range []string{other, goodImage, goodImage} {
+				replace(n, p, image)
+			}
+		}, false},
+		{"other_image_before_the_binding", func(n *node, p *testPod, config *pb.Resource) {
+			n.set(podConfig("a", "set/1", lattice.Bottom))
+			see(n, p)
+			for _, image := range []string{other, goodImage, goodImage} {
+				replace(n, p, image)
+				see(n, p)
+			}
+			n.set(config)
+		}, false},
+		{"other_image_in_an_old_sandbox", func(n *node, p *testPod, _ *pb.Resource) {
+			n.container(p, other).PodSandboxId = "old"
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n, p, config := attestedPod(t)
+			n.step(0)
+			n.step(0)
+			if !n.attested(p) {
+				t.Fatal("the declassifier is not attested")
+			}
+			tt.run(n, p, config)
+			see(n, p)
+			if got := n.attested(p); got != tt.want {
+				t.Errorf("the pod is attested = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// A user can change the image of a container many times, and the agent saves the history.
+func TestImageHistoryLimit(t *testing.T) {
+	n, p, _ := attestedPod(t)
+	for i := range 2 * maxImages {
+		n.container(p, fmt.Sprintf("sha256:%064x", i))
+	}
+	n.step(0)
+	n.step(0)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	h := n.Agent.registry.pods[p.uid].history
+	if len(h.Images) != maxImages || h.Seen != maxImages || h.Made != 2*maxImages+1 {
+		t.Errorf("the history has %d images, %d of %d containers, want %d images", len(h.Images), h.Seen, h.Made, maxImages)
 	}
 }
 

@@ -66,9 +66,10 @@ type pod struct {
 	uid      string
 	cgroup   podCgroup
 	sandbox  sandbox
-	stopped  bool // the runtime can give the addresses of the sandbox to another pod
-	images   [][]string
-	starts   uint64 // number of the cgroups of new containers
+	stopped  bool                 // the runtime can give the addresses of the sandbox to another pod
+	history  *pb.ContainerHistory // never changes in place
+	known    bool                 // the history includes all containers
+	starts   uint64               // number of the cgroups of new containers
 	seen     time.Time
 	gone     time.Time // when the cgroup disappeared
 	released bool      // the wire proxy does not use the slot
@@ -104,6 +105,7 @@ func (p *pod) leave() {
 		p.stale = append(p.stale, p.cgroup.id)
 	}
 	p.registered, p.entry, p.volumes, p.sandbox, p.pending = false, datapath.Pod{}, nil, sandbox{}, 0
+	p.known = false
 }
 
 func (r *registry) resetEchoes() {
@@ -158,7 +160,7 @@ func (a *Agent) reconcile(ctx context.Context, now time.Time) time.Duration {
 	r := &a.registry
 	next := idleInterval
 	for _, p := range r.pods {
-		if p.images == nil {
+		if !p.known {
 			a.endAttestation(p)
 		}
 	}
@@ -426,7 +428,7 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 		return false
 	}
 	a.describe(p, want, digests)
-	known := want.Binding == "" || p.images != nil
+	known := want.Binding == "" || p.known
 	if entry.Flags == datapath.TaskScope && p.entry.Flags == joinedTasks && !a.echoed(p) {
 		entry.Flags = joinedTasks
 	}
@@ -458,10 +460,10 @@ func (a *Agent) attest(p *pod, want *pb.Pod) []string {
 			a.log.Warn("the declassifier is not attested", "namespace", p.sandbox.namespace, "pod", p.sandbox.name,
 				"reason", "the pod has no valid configuration")
 		}
-	case want.Binding != "" && p.images != nil:
+	case want.Binding != "" && p.known:
 		var err error
 		reason := ""
-		if matched, err = attest(r.config.bindings[want.Binding], want, r.config.settings.GetTrustDomain(), p.images); err != nil {
+		if matched, err = attest(r.config.bindings[want.Binding], want, r.config.settings.GetTrustDomain(), p.history); err != nil {
 			reason = err.Error()
 		}
 		if reason != "" && reason != p.attestErr {
@@ -719,7 +721,7 @@ func (a *Agent) describe(p *pod, want *pb.Pod, digests []string) {
 	if !v.HostNetwork {
 		v.Ips = p.sandbox.ips
 	}
-	v.Attested, v.ImageDigests = digests != nil, digests
+	v.Attested, v.ImageDigests, v.History = digests != nil, digests, p.history
 	if old := p.resource.GetPod(); old != nil {
 		v.Generation = old.Generation
 		if proto.Equal(old, v) {

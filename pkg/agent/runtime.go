@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
 
 const (
@@ -138,18 +141,22 @@ func (r *runtimeClient) containers(ctx context.Context, uid string) ([]*cri.Cont
 	return list.Containers, nil
 }
 
-// imageDigests returns the digests of the image of each container in a sandbox.
+// history returns the old history of a pod together with its new containers.
 // A digest is that of the manifest or, for an image that did not come from a
 // registry, that of the configuration. Each identifies the content.
-func (r *runtimeClient) imageDigests(ctx context.Context, sandboxID string) ([][]string, error) {
+func (r *runtimeClient) history(ctx context.Context, uid string, old *pb.ContainerHistory) (*pb.ContainerHistory, error) {
 	ctx, cancel := context.WithTimeout(ctx, runtimeTimeout)
 	defer cancel()
-	list, err := r.service.ListContainers(ctx, &cri.ListContainersRequest{Filter: &cri.ContainerFilter{PodSandboxId: sandboxID}})
+	containers, err := r.containers(ctx, uid)
 	if err != nil {
-		return nil, fmt.Errorf("listing containers: %w", err)
+		return nil, err
 	}
-	containers := make([][]string, 0, len(list.Containers))
-	for _, c := range list.Containers {
+	h := &pb.ContainerHistory{Seen: old.GetSeen(), Images: slices.Clone(old.GetImages())}
+	for _, c := range containers {
+		h.Ids = append(h.Ids, c.Id)
+		if slices.Contains(old.GetIds(), c.Id) {
+			continue
+		}
 		status, err := r.service.ContainerStatus(ctx, &cri.ContainerStatusRequest{ContainerId: c.Id})
 		if err != nil {
 			return nil, fmt.Errorf("reading container %s: %w", c.Id, err)
@@ -159,7 +166,26 @@ func (r *runtimeClient) imageDigests(ctx context.Context, sandboxID string) ([][
 			return nil, fmt.Errorf("reading the image of container %s: %w", c.Id, err)
 		}
 		refs := append([]string{status.GetStatus().GetImageRef(), image.GetImage().GetId()}, image.GetImage().GetRepoDigests()...)
-		containers = append(containers, digests(refs))
+		found := digests(refs)
+		if !slices.ContainsFunc(h.Images, func(i *pb.ContainerHistory_Image) bool { return slices.Equal(i.Digests, found) }) {
+			if len(h.Images) == maxImages {
+				continue // the container stays without a record, so the pod is never attested
+			}
+			h.Images = append(h.Images, &pb.ContainerHistory_Image{Digests: found})
+		}
+		h.Seen++
 	}
-	return containers, nil
+	slices.Sort(h.Ids)
+	return h, nil
+}
+
+// madeContainers returns the number of containers that the kubelet made for a pod. Directly
+// before each one, the kubelet makes a file for its termination message. The files stay as
+// long as the pod.
+func madeContainers(kubeletDir, uid string) (uint32, error) {
+	files, err := filepath.Glob(filepath.Join(kubeletDir, "pods", uid, "containers", "*", "*"))
+	if err != nil {
+		return 0, fmt.Errorf("reading the files of containers: %w", err)
+	}
+	return uint32(len(files)), nil
 }

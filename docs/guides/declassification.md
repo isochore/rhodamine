@@ -84,7 +84,7 @@ The pods have these conditions:
 * They use a ServiceAccount that no other workload uses.
 * No container or init container changes the program or its settings, see below.
 * They have no ephemeral container. `kubectl debug` on such a pod stops the declassification.
-* Each container and each init container runs an image with a digest in the binding.
+* Each image that ran in the pod has a digest in the binding, also the image of an init container and of a container that stopped.
 
 A receipt states that the digest of the image identifies the program. The image must thus contain the full command and all settings of the declassifier. Laminar refuses the declassification if a container or an init container has one of these fields:
 
@@ -94,12 +94,15 @@ A receipt states that the digest of the image identifies the program. The image 
 * `volumeDevices`
 * a volume mount. The exceptions are an `emptyDir`, and the ServiceAccount token at its usual path. An exception cannot have `subPath` or `subPathExpr`.
 
-Laminar does not examine two inputs of the program:
+The last condition applies until you delete the pod. An `emptyDir` stays when a container starts again, and a container with a different image can leave a program in it. If you change the image of a pod in place, the binding must have the old and the new digest.
+
+Laminar does not examine three inputs of the program:
 
 * Kubernetes adds environment variables with the addresses of the Services in the namespace, unless `enableServiceLinks` is `false`.
 * A user can mount a different volume at the path of the ServiceAccount token, `/var/run/secrets/kubernetes.io/serviceaccount`.
+* A user can hide a file or a directory of the image with an empty one. An `emptyDir` can have each path, and also the field `terminationMessagePath`.
 
-Do not let the program read a setting from these variables, or from a file at this path.
+Do not let the program read a setting from these variables, or from a file at the path of the token. The program must stop if a file that it needs is empty or does not exist.
 
 To change a setting, build a new image and add its digest to the binding.
 
@@ -140,6 +143,12 @@ The agent checks these conditions with the data of the container runtime. If one
 * after the start of a new container, until the agent has the digest of each image again
 * while the pod has no valid configuration, for example because a policy that selects it does not compile
 * while the agent does not operate
+
+The agent keeps a record of the images of the pod. It also refuses a pod in which the kubelet made more containers than the record has, because one of them can have a different image. The reason in the log is then `the kubelet made <number> containers in the pod, and the agent knows <number>`. Delete the pod if this reason stays. The kubelet keeps only the last container that stopped, so these conditions can cause it:
+
+* A container started again two or more times before the binding existed, or while the agent did not operate.
+* A container started again, and then the machine restarted. The record is in the memory of the machine.
+* The container runtime could not make a container.
 
 Examine the result:
 

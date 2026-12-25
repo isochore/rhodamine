@@ -140,7 +140,7 @@ A tenant writes policies, bindings, and Services in one namespace.
 
 | Attack | Defence | What remains |
 | :--- | :--- | :--- |
-| Run a different program with the identity of the declassifier | The attestation compares the digest of each image and the fields of the pod | A person with `pods/exec` in the pod, and [two inputs](../guides/declassification.md#step-2-deploy-the-declassifier) that the agent does not examine |
+| Run a different program with the identity of the declassifier | The attestation compares the digest of each image that ran in the pod, and the fields of the pod | A person with `pods/exec` in the pod, and [three inputs](../guides/declassification.md#step-2-deploy-the-declassifier) that the agent does not examine |
 | Ask for a label below the grant | Both nodes calculate the clamp from their own copy of the binding | None |
 | Send the input to a different place | The declassifier is a governed pod with the label of its input, and its guards apply | A policy without a guard for it |
 | Return data that is not correct, or data of an earlier request | None. Laminar does not examine the content. | The output has the lower label. Review the program. |

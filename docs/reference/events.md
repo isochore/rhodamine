@@ -186,7 +186,7 @@ The payload is an [in-toto Statement v1](https://github.com/in-toto/attestation/
 | `predicate.node`, `predicate.keyEpoch` | Node and epoch of the key. They must agree with `keyid`, which the signature does not include. |
 | `predicate.sourceWorkloadId` | Workload ID of the pod that sent the input |
 | `predicate.binding` | `DeclassifierBinding`, as `<namespace>/<name>` |
-| `predicate.imageDigests` | Digests of the images that the declassifier runs |
+| `predicate.imageDigests` | Digests of the images that ran in the pod of the declassifier |
 | `predicate.input.digest.sha256` | SHA-256 digest of the request body |
 | `predicate.inputLabel`, `predicate.outputLabel` | Labels before and after the operation. `compartments` is a decimal string, because JSON numbers lose the precision of 64 bits. |
 

@@ -12,6 +12,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 	"github.com/isoyuki/laminar/pkg/datapath"
 	"github.com/isoyuki/laminar/pkg/lattice"
 )
@@ -58,15 +59,21 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 		a.mu.Unlock()
 	}
 	for uid, d := range a.declassifiers() {
-		images, err := a.runtime.imageDigests(ctx, d.sandbox)
+		history, err := a.runtime.history(ctx, uid, d.history)
+		if err == nil {
+			// The files come after the list, so that they include each container in it.
+			history.Made, err = madeContainers(a.opts.KubeletDir, uid)
+		}
 		if err != nil {
 			errs = append(errs, err)
 		}
 		a.mu.Lock()
-		// After an error, images is nil and the pod is not attested. The answer can be
-		// older than a new container.
-		if p := a.registry.pods[uid]; p != nil && p.starts == d.starts {
-			p.images = images
+		if p := a.registry.pods[uid]; p != nil {
+			if err == nil {
+				p.history = history
+			}
+			// The answer can be older than a new container.
+			p.known = err == nil && p.starts == d.starts
 		}
 		a.mu.Unlock()
 	}
@@ -147,7 +154,7 @@ func (a *Agent) changedSandboxes(ready map[string]*cri.PodSandbox) []*cri.PodSan
 }
 
 type declassifier struct {
-	sandbox string
+	history *pb.ContainerHistory
 	starts  uint64
 }
 
@@ -158,7 +165,7 @@ func (a *Agent) declassifiers() map[string]declassifier {
 	out := map[string]declassifier{}
 	for uid, p := range a.registry.pods {
 		if p.resource.GetPod().GetBinding() != "" && p.sandbox.id != "" {
-			out[uid] = declassifier{sandbox: p.sandbox.id, starts: p.starts}
+			out[uid] = declassifier{history: p.history, starts: p.starts}
 		}
 	}
 	return out
@@ -166,14 +173,14 @@ func (a *Agent) declassifiers() map[string]declassifier {
 
 // newContainer ends the attestation of the pod with this cgroup until the runtime gives
 // its images again. If the path is empty, it does so for all pods. A pod without a binding
-// can get one later, so its old images must also go.
+// can get one later, so the agent must also ask for its images again.
 func (a *Agent) newContainer(ctx context.Context, cgroup string) {
 	a.mu.Lock()
 	attested := false
 	for _, p := range a.registry.pods {
 		if cgroup == "" || p.cgroup.path == cgroup {
-			attested = attested || p.images != nil
-			p.images = nil
+			attested = attested || p.known
+			p.known = false
 			p.starts++
 		}
 	}

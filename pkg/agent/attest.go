@@ -9,6 +9,9 @@ import (
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
 
+// maxImages is the largest number of digests in a binding.
+const maxImages = 64
+
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // digests returns the distinct digests in image references of the forms
@@ -24,9 +27,9 @@ func digests(refs []string) []string {
 	return out
 }
 
-// attest checks a declassifier pod against its binding. It
-// returns the digest of each container image that the binding requires.
-func attest(binding *pb.DeclassifierBinding, pod *pb.Pod, trustDomain string, containers [][]string) ([]string, error) {
+// attest checks a declassifier pod against its binding. It returns the digest
+// of each image that ran in the pod.
+func attest(binding *pb.DeclassifierBinding, pod *pb.Pod, trustDomain string, history *pb.ContainerHistory) ([]string, error) {
 	switch {
 	case binding == nil:
 		return nil, fmt.Errorf("binding %s does not exist", pod.Binding)
@@ -36,17 +39,19 @@ func attest(binding *pb.DeclassifierBinding, pod *pb.Pod, trustDomain string, co
 		return nil, fmt.Errorf("the SPIFFE ID does not match")
 	case pod.ImageOverridden:
 		return nil, fmt.Errorf("the pod changes the program or its settings, or has an ephemeral container")
-	case len(containers) == 0:
+	case history.GetMade() != history.GetSeen():
+		return nil, fmt.Errorf("the kubelet made %d containers in the pod, and the agent knows %d", history.GetMade(), history.GetSeen())
+	case len(history.GetImages()) == 0:
 		return nil, fmt.Errorf("the pod has no container")
 	}
 	var matched []string
-	for _, image := range containers {
-		i := slices.IndexFunc(image, func(d string) bool { return slices.Contains(binding.ImageDigests, d) })
+	for _, image := range history.Images {
+		i := slices.IndexFunc(image.Digests, func(d string) bool { return slices.Contains(binding.ImageDigests, d) })
 		if i < 0 {
-			return nil, fmt.Errorf("the image digests %v are not in the binding", image)
+			return nil, fmt.Errorf("an image with the digests %v ran in the pod and is not in the binding", image.Digests)
 		}
-		if !slices.Contains(matched, image[i]) {
-			matched = append(matched, image[i])
+		if !slices.Contains(matched, image.Digests[i]) {
+			matched = append(matched, image.Digests[i])
 		}
 	}
 	slices.Sort(matched)

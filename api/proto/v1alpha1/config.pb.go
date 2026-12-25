@@ -430,7 +430,7 @@ func (x Event_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Event_Kind.Descriptor instead.
 func (Event_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{23, 0}
+	return file_config_proto_rawDescGZIP(), []int{24, 0}
 }
 
 type NodeReport struct {
@@ -1778,12 +1778,13 @@ type Pod struct {
 	// and of an emptyDir without a subPath have no effect.
 	ImageOverridden bool `protobuf:"varint,11,opt,name=image_overridden,json=imageOverridden,proto3" json:"image_overridden,omitempty"`
 	// Set by the agent for the wire proxy.
-	CgroupId      uint64   `protobuf:"varint,12,opt,name=cgroup_id,json=cgroupId,proto3" json:"cgroup_id,omitempty"`
-	Slot          uint32   `protobuf:"varint,13,opt,name=slot,proto3" json:"slot,omitempty"`
-	NetnsPath     string   `protobuf:"bytes,14,opt,name=netns_path,json=netnsPath,proto3" json:"netns_path,omitempty"` // empty for a host-network pod
-	Attested      bool     `protobuf:"varint,15,opt,name=attested,proto3" json:"attested,omitempty"`                   // all image digests match the binding
-	ImageDigests  []string `protobuf:"bytes,16,rep,name=image_digests,json=imageDigests,proto3" json:"image_digests,omitempty"`
-	Generation    uint64   `protobuf:"varint,17,opt,name=generation,proto3" json:"generation,omitempty"` // changes with each change of this resource
+	CgroupId      uint64            `protobuf:"varint,12,opt,name=cgroup_id,json=cgroupId,proto3" json:"cgroup_id,omitempty"`
+	Slot          uint32            `protobuf:"varint,13,opt,name=slot,proto3" json:"slot,omitempty"`
+	NetnsPath     string            `protobuf:"bytes,14,opt,name=netns_path,json=netnsPath,proto3" json:"netns_path,omitempty"` // empty for a host-network pod
+	Attested      bool              `protobuf:"varint,15,opt,name=attested,proto3" json:"attested,omitempty"`                   // all image digests match the binding
+	ImageDigests  []string          `protobuf:"bytes,16,rep,name=image_digests,json=imageDigests,proto3" json:"image_digests,omitempty"`
+	Generation    uint64            `protobuf:"varint,17,opt,name=generation,proto3" json:"generation,omitempty"` // changes with each change of this resource
+	History       *ContainerHistory `protobuf:"bytes,18,opt,name=history,proto3" json:"history,omitempty"`        // for the next start of the agent
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1937,6 +1938,83 @@ func (x *Pod) GetGeneration() uint64 {
 	return 0
 }
 
+func (x *Pod) GetHistory() *ContainerHistory {
+	if x != nil {
+		return x.History
+	}
+	return nil
+}
+
+// ContainerHistory is about each container that ran in a pod. A container can leave files in
+// the pod for a later one, and the kubelet removes old containers.
+type ContainerHistory struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Ids           []string                  `protobuf:"bytes,1,rep,name=ids,proto3" json:"ids,omitempty"`       // containers in the last answer of the runtime
+	Seen          uint32                    `protobuf:"varint,2,opt,name=seen,proto3" json:"seen,omitempty"`    // containers whose image is in images
+	Made          uint32                    `protobuf:"varint,3,opt,name=made,proto3" json:"made,omitempty"`    // containers that the kubelet made
+	Images        []*ContainerHistory_Image `protobuf:"bytes,4,rep,name=images,proto3" json:"images,omitempty"` // without equal ones
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContainerHistory) Reset() {
+	*x = ContainerHistory{}
+	mi := &file_config_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContainerHistory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContainerHistory) ProtoMessage() {}
+
+func (x *ContainerHistory) ProtoReflect() protoreflect.Message {
+	mi := &file_config_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContainerHistory.ProtoReflect.Descriptor instead.
+func (*ContainerHistory) Descriptor() ([]byte, []int) {
+	return file_config_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ContainerHistory) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+func (x *ContainerHistory) GetSeen() uint32 {
+	if x != nil {
+		return x.Seen
+	}
+	return 0
+}
+
+func (x *ContainerHistory) GetMade() uint32 {
+	if x != nil {
+		return x.Made
+	}
+	return 0
+}
+
+func (x *ContainerHistory) GetImages() []*ContainerHistory_Image {
+	if x != nil {
+		return x.Images
+	}
+	return nil
+}
+
 // Peer is an address of a governed pod in the cluster.
 type Peer struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -1952,7 +2030,7 @@ type Peer struct {
 
 func (x *Peer) Reset() {
 	*x = Peer{}
-	mi := &file_config_proto_msgTypes[15]
+	mi := &file_config_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1964,7 +2042,7 @@ func (x *Peer) String() string {
 func (*Peer) ProtoMessage() {}
 
 func (x *Peer) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[15]
+	mi := &file_config_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1977,7 +2055,7 @@ func (x *Peer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Peer.ProtoReflect.Descriptor instead.
 func (*Peer) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{15}
+	return file_config_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Peer) GetIp() string {
@@ -2026,7 +2104,7 @@ type Service struct {
 
 func (x *Service) Reset() {
 	*x = Service{}
-	mi := &file_config_proto_msgTypes[16]
+	mi := &file_config_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2038,7 +2116,7 @@ func (x *Service) String() string {
 func (*Service) ProtoMessage() {}
 
 func (x *Service) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[16]
+	mi := &file_config_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2051,7 +2129,7 @@ func (x *Service) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Service.ProtoReflect.Descriptor instead.
 func (*Service) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{16}
+	return file_config_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Service) GetClusterIps() []string {
@@ -2091,7 +2169,7 @@ type PublicKeys struct {
 
 func (x *PublicKeys) Reset() {
 	*x = PublicKeys{}
-	mi := &file_config_proto_msgTypes[17]
+	mi := &file_config_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2103,7 +2181,7 @@ func (x *PublicKeys) String() string {
 func (*PublicKeys) ProtoMessage() {}
 
 func (x *PublicKeys) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[17]
+	mi := &file_config_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2116,7 +2194,7 @@ func (x *PublicKeys) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublicKeys.ProtoReflect.Descriptor instead.
 func (*PublicKeys) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{17}
+	return file_config_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PublicKeys) GetKeys() []*PublicKey {
@@ -2144,7 +2222,7 @@ type PublicKey struct {
 
 func (x *PublicKey) Reset() {
 	*x = PublicKey{}
-	mi := &file_config_proto_msgTypes[18]
+	mi := &file_config_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2156,7 +2234,7 @@ func (x *PublicKey) String() string {
 func (*PublicKey) ProtoMessage() {}
 
 func (x *PublicKey) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[18]
+	mi := &file_config_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2169,7 +2247,7 @@ func (x *PublicKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublicKey.ProtoReflect.Descriptor instead.
 func (*PublicKey) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{18}
+	return file_config_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *PublicKey) GetNode() string {
@@ -2239,7 +2317,7 @@ type DeclassifierBinding struct {
 
 func (x *DeclassifierBinding) Reset() {
 	*x = DeclassifierBinding{}
-	mi := &file_config_proto_msgTypes[19]
+	mi := &file_config_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2251,7 +2329,7 @@ func (x *DeclassifierBinding) String() string {
 func (*DeclassifierBinding) ProtoMessage() {}
 
 func (x *DeclassifierBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[19]
+	mi := &file_config_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2264,7 +2342,7 @@ func (x *DeclassifierBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeclassifierBinding.ProtoReflect.Descriptor instead.
 func (*DeclassifierBinding) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{19}
+	return file_config_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DeclassifierBinding) GetNamespace() string {
@@ -2343,7 +2421,7 @@ type NamespaceDefault struct {
 
 func (x *NamespaceDefault) Reset() {
 	*x = NamespaceDefault{}
-	mi := &file_config_proto_msgTypes[20]
+	mi := &file_config_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2355,7 +2433,7 @@ func (x *NamespaceDefault) String() string {
 func (*NamespaceDefault) ProtoMessage() {}
 
 func (x *NamespaceDefault) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[20]
+	mi := &file_config_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2368,7 +2446,7 @@ func (x *NamespaceDefault) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamespaceDefault.ProtoReflect.Descriptor instead.
 func (*NamespaceDefault) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{20}
+	return file_config_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *NamespaceDefault) GetNamespace() string {
@@ -2404,7 +2482,7 @@ type GeneveKey struct {
 
 func (x *GeneveKey) Reset() {
 	*x = GeneveKey{}
-	mi := &file_config_proto_msgTypes[21]
+	mi := &file_config_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2416,7 +2494,7 @@ func (x *GeneveKey) String() string {
 func (*GeneveKey) ProtoMessage() {}
 
 func (x *GeneveKey) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[21]
+	mi := &file_config_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2429,7 +2507,7 @@ func (x *GeneveKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneveKey.ProtoReflect.Descriptor instead.
 func (*GeneveKey) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{21}
+	return file_config_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GeneveKey) GetEpoch() uint32 {
@@ -2470,7 +2548,7 @@ type InterceptionCA struct {
 
 func (x *InterceptionCA) Reset() {
 	*x = InterceptionCA{}
-	mi := &file_config_proto_msgTypes[22]
+	mi := &file_config_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2482,7 +2560,7 @@ func (x *InterceptionCA) String() string {
 func (*InterceptionCA) ProtoMessage() {}
 
 func (x *InterceptionCA) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[22]
+	mi := &file_config_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2495,7 +2573,7 @@ func (x *InterceptionCA) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterceptionCA.ProtoReflect.Descriptor instead.
 func (*InterceptionCA) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{22}
+	return file_config_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *InterceptionCA) GetCertificatePem() []byte {
@@ -2537,7 +2615,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_config_proto_msgTypes[23]
+	mi := &file_config_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2549,7 +2627,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[23]
+	mi := &file_config_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2562,7 +2640,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{23}
+	return file_config_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Event) GetTime() *timestamppb.Timestamp {
@@ -2679,7 +2757,7 @@ type Receipt struct {
 
 func (x *Receipt) Reset() {
 	*x = Receipt{}
-	mi := &file_config_proto_msgTypes[24]
+	mi := &file_config_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2691,7 +2769,7 @@ func (x *Receipt) String() string {
 func (*Receipt) ProtoMessage() {}
 
 func (x *Receipt) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[24]
+	mi := &file_config_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2704,7 +2782,7 @@ func (x *Receipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Receipt.ProtoReflect.Descriptor instead.
 func (*Receipt) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{24}
+	return file_config_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *Receipt) GetDsseJson() []byte {
@@ -2726,7 +2804,7 @@ type ObserveRequest struct {
 
 func (x *ObserveRequest) Reset() {
 	*x = ObserveRequest{}
-	mi := &file_config_proto_msgTypes[25]
+	mi := &file_config_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2738,7 +2816,7 @@ func (x *ObserveRequest) String() string {
 func (*ObserveRequest) ProtoMessage() {}
 
 func (x *ObserveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[25]
+	mi := &file_config_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2751,7 +2829,7 @@ func (x *ObserveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObserveRequest.ProtoReflect.Descriptor instead.
 func (*ObserveRequest) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{25}
+	return file_config_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ObserveRequest) GetNamespace() string {
@@ -2790,7 +2868,7 @@ type ListPodsRequest struct {
 
 func (x *ListPodsRequest) Reset() {
 	*x = ListPodsRequest{}
-	mi := &file_config_proto_msgTypes[26]
+	mi := &file_config_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2802,7 +2880,7 @@ func (x *ListPodsRequest) String() string {
 func (*ListPodsRequest) ProtoMessage() {}
 
 func (x *ListPodsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[26]
+	mi := &file_config_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2815,7 +2893,7 @@ func (x *ListPodsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPodsRequest.ProtoReflect.Descriptor instead.
 func (*ListPodsRequest) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{26}
+	return file_config_proto_rawDescGZIP(), []int{27}
 }
 
 type ListPodsResponse struct {
@@ -2830,7 +2908,7 @@ type ListPodsResponse struct {
 
 func (x *ListPodsResponse) Reset() {
 	*x = ListPodsResponse{}
-	mi := &file_config_proto_msgTypes[27]
+	mi := &file_config_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2842,7 +2920,7 @@ func (x *ListPodsResponse) String() string {
 func (*ListPodsResponse) ProtoMessage() {}
 
 func (x *ListPodsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[27]
+	mi := &file_config_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2855,7 +2933,7 @@ func (x *ListPodsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPodsResponse.ProtoReflect.Descriptor instead.
 func (*ListPodsResponse) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{27}
+	return file_config_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListPodsResponse) GetPods() []*ListPodsResponse_Entry {
@@ -2886,6 +2964,50 @@ func (x *ListPodsResponse) GetWireConnected() bool {
 	return false
 }
 
+type ContainerHistory_Image struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Digests       []string               `protobuf:"bytes,1,rep,name=digests,proto3" json:"digests,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContainerHistory_Image) Reset() {
+	*x = ContainerHistory_Image{}
+	mi := &file_config_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContainerHistory_Image) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContainerHistory_Image) ProtoMessage() {}
+
+func (x *ContainerHistory_Image) ProtoReflect() protoreflect.Message {
+	mi := &file_config_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContainerHistory_Image.ProtoReflect.Descriptor instead.
+func (*ContainerHistory_Image) Descriptor() ([]byte, []int) {
+	return file_config_proto_rawDescGZIP(), []int{15, 0}
+}
+
+func (x *ContainerHistory_Image) GetDigests() []string {
+	if x != nil {
+		return x.Digests
+	}
+	return nil
+}
+
 // Endpoints with the same ports. The message does not repeat them for each port,
 // because a Service can have thousands of both.
 type Service_Endpoints struct {
@@ -2898,7 +3020,7 @@ type Service_Endpoints struct {
 
 func (x *Service_Endpoints) Reset() {
 	*x = Service_Endpoints{}
-	mi := &file_config_proto_msgTypes[31]
+	mi := &file_config_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2910,7 +3032,7 @@ func (x *Service_Endpoints) String() string {
 func (*Service_Endpoints) ProtoMessage() {}
 
 func (x *Service_Endpoints) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[31]
+	mi := &file_config_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2923,7 +3045,7 @@ func (x *Service_Endpoints) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Service_Endpoints.ProtoReflect.Descriptor instead.
 func (*Service_Endpoints) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{16, 0}
+	return file_config_proto_rawDescGZIP(), []int{17, 0}
 }
 
 func (x *Service_Endpoints) GetIps() []string {
@@ -2951,7 +3073,7 @@ type ListPodsResponse_Entry struct {
 
 func (x *ListPodsResponse_Entry) Reset() {
 	*x = ListPodsResponse_Entry{}
-	mi := &file_config_proto_msgTypes[33]
+	mi := &file_config_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2963,7 +3085,7 @@ func (x *ListPodsResponse_Entry) String() string {
 func (*ListPodsResponse_Entry) ProtoMessage() {}
 
 func (x *ListPodsResponse_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_config_proto_msgTypes[33]
+	mi := &file_config_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2976,7 +3098,7 @@ func (x *ListPodsResponse_Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPodsResponse_Entry.ProtoReflect.Descriptor instead.
 func (*ListPodsResponse_Entry) Descriptor() ([]byte, []int) {
-	return file_config_proto_rawDescGZIP(), []int{27, 0}
+	return file_config_proto_rawDescGZIP(), []int{28, 0}
 }
 
 func (x *ListPodsResponse_Entry) GetPod() *Pod {
@@ -3138,7 +3260,7 @@ const file_config_proto_rawDesc = "" +
 	"\apattern\x18\x01 \x01(\tR\apattern\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
 	"\bprotocol\x18\x03 \x01(\rR\bprotocol\x12\x12\n" +
-	"\x04rule\x18\x04 \x01(\rR\x04rule\"\x82\x05\n" +
+	"\x04rule\x18\x04 \x01(\rR\x04rule\"\xc0\x05\n" +
 	"\x03Pod\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
@@ -3161,10 +3283,18 @@ const file_config_proto_rawDesc = "" +
 	"\rimage_digests\x18\x10 \x03(\tR\fimageDigests\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x11 \x01(\x04R\n" +
-	"generation\x1aS\n" +
+	"generation\x12<\n" +
+	"\ahistory\x18\x12 \x01(\v2\".laminar.v1alpha1.ContainerHistoryR\ahistory\x1aS\n" +
 	"\fVolumesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
-	"\x05value\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x05value:\x028\x01\"c\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x05value:\x028\x01\"\xb1\x01\n" +
+	"\x10ContainerHistory\x12\x10\n" +
+	"\x03ids\x18\x01 \x03(\tR\x03ids\x12\x12\n" +
+	"\x04seen\x18\x02 \x01(\rR\x04seen\x12\x12\n" +
+	"\x04made\x18\x03 \x01(\rR\x04made\x12@\n" +
+	"\x06images\x18\x04 \x03(\v2(.laminar.v1alpha1.ContainerHistory.ImageR\x06images\x1a!\n" +
+	"\x05Image\x12\x18\n" +
+	"\adigests\x18\x01 \x03(\tR\adigests\"c\n" +
 	"\x04Peer\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x12\n" +
 	"\x04node\x18\x02 \x01(\tR\x04node\x12\x1f\n" +
@@ -3294,7 +3424,7 @@ func file_config_proto_rawDescGZIP() []byte {
 }
 
 var file_config_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_config_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_config_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_config_proto_goTypes = []any{
 	(Granularity)(0),               // 0: laminar.v1alpha1.Granularity
 	(Protocol)(0),                  // 1: laminar.v1alpha1.Protocol
@@ -3319,59 +3449,61 @@ var file_config_proto_goTypes = []any{
 	(*Prefix)(nil),                 // 20: laminar.v1alpha1.Prefix
 	(*FqdnRule)(nil),               // 21: laminar.v1alpha1.FqdnRule
 	(*Pod)(nil),                    // 22: laminar.v1alpha1.Pod
-	(*Peer)(nil),                   // 23: laminar.v1alpha1.Peer
-	(*Service)(nil),                // 24: laminar.v1alpha1.Service
-	(*PublicKeys)(nil),             // 25: laminar.v1alpha1.PublicKeys
-	(*PublicKey)(nil),              // 26: laminar.v1alpha1.PublicKey
-	(*DeclassifierBinding)(nil),    // 27: laminar.v1alpha1.DeclassifierBinding
-	(*NamespaceDefault)(nil),       // 28: laminar.v1alpha1.NamespaceDefault
-	(*GeneveKey)(nil),              // 29: laminar.v1alpha1.GeneveKey
-	(*InterceptionCA)(nil),         // 30: laminar.v1alpha1.InterceptionCA
-	(*Event)(nil),                  // 31: laminar.v1alpha1.Event
-	(*Receipt)(nil),                // 32: laminar.v1alpha1.Receipt
-	(*ObserveRequest)(nil),         // 33: laminar.v1alpha1.ObserveRequest
-	(*ListPodsRequest)(nil),        // 34: laminar.v1alpha1.ListPodsRequest
-	(*ListPodsResponse)(nil),       // 35: laminar.v1alpha1.ListPodsResponse
-	nil,                            // 36: laminar.v1alpha1.Dictionary.BitsEntry
-	nil,                            // 37: laminar.v1alpha1.Dictionary.PreviousBitsEntry
-	nil,                            // 38: laminar.v1alpha1.Pod.VolumesEntry
-	(*Service_Endpoints)(nil),      // 39: laminar.v1alpha1.Service.Endpoints
-	nil,                            // 40: laminar.v1alpha1.Service.Endpoints.PortsEntry
-	(*ListPodsResponse_Entry)(nil), // 41: laminar.v1alpha1.ListPodsResponse.Entry
-	(*timestamppb.Timestamp)(nil),  // 42: google.protobuf.Timestamp
-	(*Label)(nil),                  // 43: laminar.v1alpha1.Label
-	(Usage)(0),                     // 44: laminar.v1alpha1.Usage
+	(*ContainerHistory)(nil),       // 23: laminar.v1alpha1.ContainerHistory
+	(*Peer)(nil),                   // 24: laminar.v1alpha1.Peer
+	(*Service)(nil),                // 25: laminar.v1alpha1.Service
+	(*PublicKeys)(nil),             // 26: laminar.v1alpha1.PublicKeys
+	(*PublicKey)(nil),              // 27: laminar.v1alpha1.PublicKey
+	(*DeclassifierBinding)(nil),    // 28: laminar.v1alpha1.DeclassifierBinding
+	(*NamespaceDefault)(nil),       // 29: laminar.v1alpha1.NamespaceDefault
+	(*GeneveKey)(nil),              // 30: laminar.v1alpha1.GeneveKey
+	(*InterceptionCA)(nil),         // 31: laminar.v1alpha1.InterceptionCA
+	(*Event)(nil),                  // 32: laminar.v1alpha1.Event
+	(*Receipt)(nil),                // 33: laminar.v1alpha1.Receipt
+	(*ObserveRequest)(nil),         // 34: laminar.v1alpha1.ObserveRequest
+	(*ListPodsRequest)(nil),        // 35: laminar.v1alpha1.ListPodsRequest
+	(*ListPodsResponse)(nil),       // 36: laminar.v1alpha1.ListPodsResponse
+	nil,                            // 37: laminar.v1alpha1.Dictionary.BitsEntry
+	nil,                            // 38: laminar.v1alpha1.Dictionary.PreviousBitsEntry
+	nil,                            // 39: laminar.v1alpha1.Pod.VolumesEntry
+	(*ContainerHistory_Image)(nil), // 40: laminar.v1alpha1.ContainerHistory.Image
+	(*Service_Endpoints)(nil),      // 41: laminar.v1alpha1.Service.Endpoints
+	nil,                            // 42: laminar.v1alpha1.Service.Endpoints.PortsEntry
+	(*ListPodsResponse_Entry)(nil), // 43: laminar.v1alpha1.ListPodsResponse.Entry
+	(*timestamppb.Timestamp)(nil),  // 44: google.protobuf.Timestamp
+	(*Label)(nil),                  // 45: laminar.v1alpha1.Label
+	(Usage)(0),                     // 46: laminar.v1alpha1.Usage
 }
 var file_config_proto_depIdxs = []int32{
 	10, // 0: laminar.v1alpha1.NodeReport.hello:type_name -> laminar.v1alpha1.Hello
-	25, // 1: laminar.v1alpha1.NodeReport.keys:type_name -> laminar.v1alpha1.PublicKeys
-	31, // 2: laminar.v1alpha1.NodeReport.event:type_name -> laminar.v1alpha1.Event
-	32, // 3: laminar.v1alpha1.NodeReport.receipt:type_name -> laminar.v1alpha1.Receipt
+	26, // 1: laminar.v1alpha1.NodeReport.keys:type_name -> laminar.v1alpha1.PublicKeys
+	32, // 2: laminar.v1alpha1.NodeReport.event:type_name -> laminar.v1alpha1.Event
+	33, // 3: laminar.v1alpha1.NodeReport.receipt:type_name -> laminar.v1alpha1.Receipt
 	9,  // 4: laminar.v1alpha1.NodeReport.pod_state:type_name -> laminar.v1alpha1.PodState
 	3,  // 5: laminar.v1alpha1.PodState.state:type_name -> laminar.v1alpha1.PodState.State
 	4,  // 6: laminar.v1alpha1.Hello.role:type_name -> laminar.v1alpha1.Hello.Role
 	11, // 7: laminar.v1alpha1.Hello.capabilities:type_name -> laminar.v1alpha1.Capabilities
-	42, // 8: laminar.v1alpha1.Hello.enforced_since:type_name -> google.protobuf.Timestamp
+	44, // 8: laminar.v1alpha1.Hello.enforced_since:type_name -> google.protobuf.Timestamp
 	5,  // 9: laminar.v1alpha1.Capabilities.hooks:type_name -> laminar.v1alpha1.Capabilities.Hooks
 	13, // 10: laminar.v1alpha1.ConfigDelta.upserts:type_name -> laminar.v1alpha1.Resource
 	15, // 11: laminar.v1alpha1.Resource.dictionary:type_name -> laminar.v1alpha1.Dictionary
 	16, // 12: laminar.v1alpha1.Resource.policy_set:type_name -> laminar.v1alpha1.PolicySet
 	22, // 13: laminar.v1alpha1.Resource.pod:type_name -> laminar.v1alpha1.Pod
-	23, // 14: laminar.v1alpha1.Resource.peer:type_name -> laminar.v1alpha1.Peer
-	24, // 15: laminar.v1alpha1.Resource.service:type_name -> laminar.v1alpha1.Service
-	26, // 16: laminar.v1alpha1.Resource.public_key:type_name -> laminar.v1alpha1.PublicKey
-	27, // 17: laminar.v1alpha1.Resource.binding:type_name -> laminar.v1alpha1.DeclassifierBinding
-	28, // 18: laminar.v1alpha1.Resource.namespace_default:type_name -> laminar.v1alpha1.NamespaceDefault
-	29, // 19: laminar.v1alpha1.Resource.geneve_key:type_name -> laminar.v1alpha1.GeneveKey
-	30, // 20: laminar.v1alpha1.Resource.interception_ca:type_name -> laminar.v1alpha1.InterceptionCA
+	24, // 14: laminar.v1alpha1.Resource.peer:type_name -> laminar.v1alpha1.Peer
+	25, // 15: laminar.v1alpha1.Resource.service:type_name -> laminar.v1alpha1.Service
+	27, // 16: laminar.v1alpha1.Resource.public_key:type_name -> laminar.v1alpha1.PublicKey
+	28, // 17: laminar.v1alpha1.Resource.binding:type_name -> laminar.v1alpha1.DeclassifierBinding
+	29, // 18: laminar.v1alpha1.Resource.namespace_default:type_name -> laminar.v1alpha1.NamespaceDefault
+	30, // 19: laminar.v1alpha1.Resource.geneve_key:type_name -> laminar.v1alpha1.GeneveKey
+	31, // 20: laminar.v1alpha1.Resource.interception_ca:type_name -> laminar.v1alpha1.InterceptionCA
 	14, // 21: laminar.v1alpha1.Resource.settings:type_name -> laminar.v1alpha1.Settings
-	36, // 22: laminar.v1alpha1.Dictionary.bits:type_name -> laminar.v1alpha1.Dictionary.BitsEntry
-	37, // 23: laminar.v1alpha1.Dictionary.previous_bits:type_name -> laminar.v1alpha1.Dictionary.PreviousBitsEntry
+	37, // 22: laminar.v1alpha1.Dictionary.bits:type_name -> laminar.v1alpha1.Dictionary.BitsEntry
+	38, // 23: laminar.v1alpha1.Dictionary.previous_bits:type_name -> laminar.v1alpha1.Dictionary.PreviousBitsEntry
 	0,  // 24: laminar.v1alpha1.PolicySet.granularity:type_name -> laminar.v1alpha1.Granularity
 	18, // 25: laminar.v1alpha1.PolicySet.rules:type_name -> laminar.v1alpha1.Rule
 	20, // 26: laminar.v1alpha1.PolicySet.prefixes:type_name -> laminar.v1alpha1.Prefix
 	21, // 27: laminar.v1alpha1.PolicySet.fqdns:type_name -> laminar.v1alpha1.FqdnRule
-	43, // 28: laminar.v1alpha1.Rule.source:type_name -> laminar.v1alpha1.Label
+	45, // 28: laminar.v1alpha1.Rule.source:type_name -> laminar.v1alpha1.Label
 	17, // 29: laminar.v1alpha1.Rule.enforce:type_name -> laminar.v1alpha1.Guard
 	17, // 30: laminar.v1alpha1.Rule.audit:type_name -> laminar.v1alpha1.Guard
 	17, // 31: laminar.v1alpha1.Rule.opaque_enforce:type_name -> laminar.v1alpha1.Guard
@@ -3381,34 +3513,36 @@ var file_config_proto_depIdxs = []int32{
 	19, // 35: laminar.v1alpha1.Rule.sink_guards:type_name -> laminar.v1alpha1.SinkGuard
 	17, // 36: laminar.v1alpha1.SinkGuard.bounds:type_name -> laminar.v1alpha1.Guard
 	6,  // 37: laminar.v1alpha1.SinkGuard.action:type_name -> laminar.v1alpha1.SinkGuard.Action
-	43, // 38: laminar.v1alpha1.Pod.initial:type_name -> laminar.v1alpha1.Label
-	38, // 39: laminar.v1alpha1.Pod.volumes:type_name -> laminar.v1alpha1.Pod.VolumesEntry
-	39, // 40: laminar.v1alpha1.Service.endpoints:type_name -> laminar.v1alpha1.Service.Endpoints
-	26, // 41: laminar.v1alpha1.PublicKeys.keys:type_name -> laminar.v1alpha1.PublicKey
-	44, // 42: laminar.v1alpha1.PublicKey.usage:type_name -> laminar.v1alpha1.Usage
-	43, // 43: laminar.v1alpha1.NamespaceDefault.initial:type_name -> laminar.v1alpha1.Label
-	42, // 44: laminar.v1alpha1.Event.time:type_name -> google.protobuf.Timestamp
-	7,  // 45: laminar.v1alpha1.Event.kind:type_name -> laminar.v1alpha1.Event.Kind
-	43, // 46: laminar.v1alpha1.Event.label:type_name -> laminar.v1alpha1.Label
-	41, // 47: laminar.v1alpha1.ListPodsResponse.pods:type_name -> laminar.v1alpha1.ListPodsResponse.Entry
-	11, // 48: laminar.v1alpha1.ListPodsResponse.capabilities:type_name -> laminar.v1alpha1.Capabilities
-	43, // 49: laminar.v1alpha1.Pod.VolumesEntry.value:type_name -> laminar.v1alpha1.Label
-	40, // 50: laminar.v1alpha1.Service.Endpoints.ports:type_name -> laminar.v1alpha1.Service.Endpoints.PortsEntry
-	22, // 51: laminar.v1alpha1.ListPodsResponse.Entry.pod:type_name -> laminar.v1alpha1.Pod
-	43, // 52: laminar.v1alpha1.ListPodsResponse.Entry.label:type_name -> laminar.v1alpha1.Label
-	8,  // 53: laminar.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> laminar.v1alpha1.NodeReport
-	8,  // 54: laminar.v1alpha1.NodeLocal.Attach:input_type -> laminar.v1alpha1.NodeReport
-	33, // 55: laminar.v1alpha1.NodeLocal.Observe:input_type -> laminar.v1alpha1.ObserveRequest
-	34, // 56: laminar.v1alpha1.NodeLocal.ListPods:input_type -> laminar.v1alpha1.ListPodsRequest
-	12, // 57: laminar.v1alpha1.ControlPlane.StreamNodeConfig:output_type -> laminar.v1alpha1.ConfigDelta
-	12, // 58: laminar.v1alpha1.NodeLocal.Attach:output_type -> laminar.v1alpha1.ConfigDelta
-	31, // 59: laminar.v1alpha1.NodeLocal.Observe:output_type -> laminar.v1alpha1.Event
-	35, // 60: laminar.v1alpha1.NodeLocal.ListPods:output_type -> laminar.v1alpha1.ListPodsResponse
-	57, // [57:61] is the sub-list for method output_type
-	53, // [53:57] is the sub-list for method input_type
-	53, // [53:53] is the sub-list for extension type_name
-	53, // [53:53] is the sub-list for extension extendee
-	0,  // [0:53] is the sub-list for field type_name
+	45, // 38: laminar.v1alpha1.Pod.initial:type_name -> laminar.v1alpha1.Label
+	39, // 39: laminar.v1alpha1.Pod.volumes:type_name -> laminar.v1alpha1.Pod.VolumesEntry
+	23, // 40: laminar.v1alpha1.Pod.history:type_name -> laminar.v1alpha1.ContainerHistory
+	40, // 41: laminar.v1alpha1.ContainerHistory.images:type_name -> laminar.v1alpha1.ContainerHistory.Image
+	41, // 42: laminar.v1alpha1.Service.endpoints:type_name -> laminar.v1alpha1.Service.Endpoints
+	27, // 43: laminar.v1alpha1.PublicKeys.keys:type_name -> laminar.v1alpha1.PublicKey
+	46, // 44: laminar.v1alpha1.PublicKey.usage:type_name -> laminar.v1alpha1.Usage
+	45, // 45: laminar.v1alpha1.NamespaceDefault.initial:type_name -> laminar.v1alpha1.Label
+	44, // 46: laminar.v1alpha1.Event.time:type_name -> google.protobuf.Timestamp
+	7,  // 47: laminar.v1alpha1.Event.kind:type_name -> laminar.v1alpha1.Event.Kind
+	45, // 48: laminar.v1alpha1.Event.label:type_name -> laminar.v1alpha1.Label
+	43, // 49: laminar.v1alpha1.ListPodsResponse.pods:type_name -> laminar.v1alpha1.ListPodsResponse.Entry
+	11, // 50: laminar.v1alpha1.ListPodsResponse.capabilities:type_name -> laminar.v1alpha1.Capabilities
+	45, // 51: laminar.v1alpha1.Pod.VolumesEntry.value:type_name -> laminar.v1alpha1.Label
+	42, // 52: laminar.v1alpha1.Service.Endpoints.ports:type_name -> laminar.v1alpha1.Service.Endpoints.PortsEntry
+	22, // 53: laminar.v1alpha1.ListPodsResponse.Entry.pod:type_name -> laminar.v1alpha1.Pod
+	45, // 54: laminar.v1alpha1.ListPodsResponse.Entry.label:type_name -> laminar.v1alpha1.Label
+	8,  // 55: laminar.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> laminar.v1alpha1.NodeReport
+	8,  // 56: laminar.v1alpha1.NodeLocal.Attach:input_type -> laminar.v1alpha1.NodeReport
+	34, // 57: laminar.v1alpha1.NodeLocal.Observe:input_type -> laminar.v1alpha1.ObserveRequest
+	35, // 58: laminar.v1alpha1.NodeLocal.ListPods:input_type -> laminar.v1alpha1.ListPodsRequest
+	12, // 59: laminar.v1alpha1.ControlPlane.StreamNodeConfig:output_type -> laminar.v1alpha1.ConfigDelta
+	12, // 60: laminar.v1alpha1.NodeLocal.Attach:output_type -> laminar.v1alpha1.ConfigDelta
+	32, // 61: laminar.v1alpha1.NodeLocal.Observe:output_type -> laminar.v1alpha1.Event
+	36, // 62: laminar.v1alpha1.NodeLocal.ListPods:output_type -> laminar.v1alpha1.ListPodsResponse
+	59, // [59:63] is the sub-list for method output_type
+	55, // [55:59] is the sub-list for method input_type
+	55, // [55:55] is the sub-list for extension type_name
+	55, // [55:55] is the sub-list for extension extendee
+	0,  // [0:55] is the sub-list for field type_name
 }
 
 func init() { file_config_proto_init() }
@@ -3443,7 +3577,7 @@ func file_config_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_config_proto_rawDesc), len(file_config_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   34,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

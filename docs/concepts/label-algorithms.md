@@ -133,7 +133,7 @@ The node of the declassifier calculates the label of the output and signs it. Th
 The clamp applies to a program that the administrator examined. Before the proxy lowers a label, the agent checks that the pod runs this program:
 
 * The ServiceAccount agrees with the binding, and also the SPIFFE ID if the binding has one.
-* Each container runs an image whose digest is in the binding.
+* Each image that ran in the pod has a digest in the binding.
 * The pod specification changes neither the program of the image nor its settings.
 
 If one condition is false, the transform is the identity, and the output keeps the label of the input. The same applies if the node cannot queue the receipt. [Declassification](../guides/declassification.md) has all conditions, the receipts, and the configuration.
