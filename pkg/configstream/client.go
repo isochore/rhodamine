@@ -26,7 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/wait"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 const (

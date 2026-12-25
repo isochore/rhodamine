@@ -13,7 +13,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/isoyuki/laminar/pkg/configstream"
+	"github.com/isochore/rhodamine/pkg/configstream"
 )
 
 // ipvsDevice has the address of each Service if kube-proxy uses IPVS. It gives none of them

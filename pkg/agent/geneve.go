@@ -10,7 +10,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 
-	"github.com/isoyuki/laminar/pkg/datapath"
+	"github.com/isochore/rhodamine/pkg/datapath"
 )
 
 // watchLinks tells the loop when a Geneve device appears or disappears. The CNI can

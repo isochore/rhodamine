@@ -9,7 +9,7 @@ if [[ $(uname -s) == Linux ]]; then
   exec "$@"
 fi
 
-vm=${VM:-laminar-dev}
+vm=${VM:-rhodamine-dev}
 case $(limactl list --format '{{.Status}}' "$vm" 2>/dev/null) in
   Running) ;;
   Stopped) limactl start "$vm" >&2 ;;

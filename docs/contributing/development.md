@@ -10,9 +10,9 @@ This document describes where the code is, how to change each part, and how to e
 | `api/v1alpha1` | Kubernetes API types |
 | `api/proto/v1alpha1` | Protobuf messages between the components (`config.proto`), and the envelope of a label (`flow.proto`) |
 | `bpf` | eBPF programs in C. `abi.h` has the layouts that C, Go, and Rust share. |
-| `cmd` | Main packages of `agent`, `controller`, `enforcer`, and `laminarctl` |
+| `cmd` | Main packages of `agent`, `controller`, `enforcer`, and `rhodaminectl` |
 | `pkg/agent` | Registers pods, and connects the controller, the kernel, and the wire proxy |
-| `pkg/cli` | Commands of `laminarctl` |
+| `pkg/cli` | Commands of `rhodaminectl` |
 | `pkg/configstream` | Client for the stream of the controller. The agent and the enforcer use it. |
 | `pkg/controller` | Compiles policies for the nodes, and keeps the keys |
 | `pkg/datapath` | Loads the eBPF programs, and reads and writes their maps |
@@ -22,7 +22,7 @@ This document describes where the code is, how to change each part, and how to e
 | `crates/wire` | Wire proxy |
 | `crates/envoy-filter` | WebAssembly filter for Envoy |
 | `sdk` | Lease libraries for Go, Python, and Rust |
-| `deploy/helm/laminar` | Helm chart and CustomResourceDefinitions |
+| `deploy/helm/rhodamine` | Helm chart and CustomResourceDefinitions |
 | `Makefile`, `hack` | Targets for each check, and their scripts: the virtual machine for macOS, and the local cluster |
 | `Dockerfile`, `docker-bake.hcl` | Images of the components |
 | `.github/workflows` | Checks of a pull request, and the [release](release.md) |
@@ -47,11 +47,11 @@ hack/linux.sh cargo test -p wire
 The virtual machine uses nested virtualization, so that the [kernel matrix](testing.md#kernel-matrix) can use KVM. This needs macOS 15 and an M3 processor or later. On an older Mac, Lima doesn't start the virtual machine. Make it once without this setting:
 
 ```sh
-limactl start --name laminar-dev --set '.nestedVirtualization = false' \
+limactl start --name rhodamine-dev --set '.nestedVirtualization = false' \
   --set ".param.repo = \"$PWD\"" hack/lima.yaml
 ```
 
-To use a second virtual machine, set `VM`, for example `VM=laminar-test hack/linux.sh uname -r`. Delete one with `limactl delete --force laminar-dev`.
+To use a second virtual machine, set `VM`, for example `VM=rhodamine-test hack/linux.sh uname -r`. Delete one with `limactl delete --force rhodamine-dev`.
 
 ## Change the eBPF programs
 
@@ -153,7 +153,7 @@ The tests of `crates/envoy-filter` run on your own platform with `cargo test -p 
 
 ## Change an SDK
 
-The three SDKs do the same: they move the header `x-laminar-lease` from an inbound request to the outbound requests that belong to it. Change them together. `sdk/go` is a Go module of its own, so the commands in the root directory don't include it. `sdk/rust` is in the Cargo workspace.
+The three SDKs do the same: they move the header `x-rhodamine-lease` from an inbound request to the outbound requests that belong to it. Change them together. `sdk/go` is a Go module of its own, so the commands in the root directory don't include it. `sdk/rust` is in the Cargo workspace.
 
 ## Run the agent and the wire proxy without a cluster
 
@@ -171,7 +171,7 @@ sudo ~/bin/agent run --node-name dev --cgroup-root /sys/fs/cgroup/dev \
   --metrics-listen-address 127.0.0.1:19464 --log-level DEBUG
 ```
 
-`agent check` shows the features of the kernel that Laminar can use. The agent then writes `the datapath is active`, and tries to connect to the controller again and again.
+`agent check` shows the features of the kernel that Rhodamine can use. The agent then writes `the datapath is active`, and tries to connect to the controller again and again.
 
 Start the wire proxy in a second shell:
 
@@ -199,7 +199,7 @@ sudo rm -r /run/dev
 
 If the verifier rejects a program, the tests of `pkg/datapath` print the last 60 lines of its log. The last lines have the instruction and the reason. For the full log, change `%-60v` to `%+v` in `load` in `pkg/datapath/node_test.go`.
 
-The programs, the links, and the maps have names in the pin directory. These commands use the directory of the example before. In a cluster, it is `/sys/fs/bpf/laminar`:
+The programs, the links, and the maps have names in the pin directory. These commands use the directory of the example before. In a cluster, it is `/sys/fs/bpf/rhodamine`:
 
 ```sh
 sudo bpftool cgroup tree /sys/fs/cgroup/dev

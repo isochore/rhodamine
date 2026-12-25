@@ -7,7 +7,7 @@ A guard with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` needs the co
 Set `tls.mode` in the target of a guard, or in the match of a source:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: github
@@ -102,7 +102,7 @@ The proxy supports TLS 1.2 and TLS 1.3 on both connections. It verifies the cert
 
 ### Get the interception CA
 
-The controller makes the CA when the first policy with `Intercept` exists. It writes the certificate to the ConfigMap `laminar-interception-ca`, with the key `ca.crt`, in each namespace that has such a policy. The file can contain two certificates during a [rotation](#rotation-of-the-ca). An application must trust all of them.
+The controller makes the CA when the first policy with `Intercept` exists. It writes the certificate to the ConfigMap `rhodamine-interception-ca`, with the key `ca.crt`, in each namespace that has such a policy. The file can contain two certificates during a [rotation](#rotation-of-the-ca). An application must trust all of them.
 
 The controller deletes the ConfigMap when no policy of the namespace has the mode. Remove the volume from the pods first, or a new pod cannot start.
 
@@ -127,31 +127,31 @@ spec:
       command:
         - sh
         - -ec
-        - cat /etc/ssl/certs/ca-certificates.crt /etc/laminar/interception/ca.crt > /etc/laminar/trust/ca.crt
+        - cat /etc/ssl/certs/ca-certificates.crt /etc/rhodamine/interception/ca.crt > /etc/rhodamine/trust/ca.crt
       volumeMounts:
         - name: interception
-          mountPath: /etc/laminar/interception
+          mountPath: /etc/rhodamine/interception
           readOnly: true
         - name: trust
-          mountPath: /etc/laminar/trust
+          mountPath: /etc/rhodamine/trust
   containers:
     - name: agent
       image: agent:1.0
       env:
         - name: SSL_CERT_FILE
-          value: /etc/laminar/trust/ca.crt
+          value: /etc/rhodamine/trust/ca.crt
         - name: CURL_CA_BUNDLE
-          value: /etc/laminar/trust/ca.crt
+          value: /etc/rhodamine/trust/ca.crt
         - name: NODE_EXTRA_CA_CERTS
-          value: /etc/laminar/trust/ca.crt
+          value: /etc/rhodamine/trust/ca.crt
       volumeMounts:
         - name: trust
-          mountPath: /etc/laminar/trust
+          mountPath: /etc/rhodamine/trust
           readOnly: true
   volumes:
     - name: interception
       configMap:
-        name: laminar-interception-ca
+        name: rhodamine-interception-ca
     - name: trust
       emptyDir: {}
 ```
@@ -180,18 +180,18 @@ initContainers:
       - sh
       - -ec
       - |
-        cd /etc/laminar/trust
+        cd /etc/rhodamine/trust
         cp "$JAVA_HOME/lib/security/cacerts" cacerts
-        csplit -s -z -f interception- /etc/laminar/interception/ca.crt '/BEGIN CERTIFICATE/' '{*}'
+        csplit -s -z -f interception- /etc/rhodamine/interception/ca.crt '/BEGIN CERTIFICATE/' '{*}'
         for file in interception-*; do
           keytool -importcert -noprompt -keystore cacerts -storepass changeit -alias "$file" -file "$file"
         done
     volumeMounts:
       - name: interception
-        mountPath: /etc/laminar/interception
+        mountPath: /etc/rhodamine/interception
         readOnly: true
       - name: trust
-        mountPath: /etc/laminar/trust
+        mountPath: /etc/rhodamine/trust
 ```
 
 Use the same volumes as in the first example. Set this variable in the container of the application:
@@ -199,7 +199,7 @@ Use the same volumes as in the first example. Set this variable in the container
 ```yaml
 env:
   - name: JAVA_TOOL_OPTIONS
-    value: -Djavax.net.ssl.trustStore=/etc/laminar/trust/cacerts -Djavax.net.ssl.trustStorePassword=changeit
+    value: -Djavax.net.ssl.trustStore=/etc/rhodamine/trust/cacerts -Djavax.net.ssl.trustStorePassword=changeit
 ```
 
 This example operates with Eclipse Temurin 25. The trust store contains only public certificates, so its password is not a secret.
@@ -215,7 +215,7 @@ curl -sv -o /dev/null https://api.github.com/ 2>&1 | grep issuer
 If the proxy intercepts the connection and curl trusts the CA, the output shows this issuer:
 
 ```text
-*   issuer: O=Laminar; CN=Laminar interception CA
+*   issuer: O=Rhodamine; CN=Rhodamine interception CA
 ```
 
 ## Certificates of the servers
@@ -228,10 +228,10 @@ If the proxy does not accept the certificate, an HTTP client gets the status 502
 
 If a server has a certificate from a private CA, give this CA to the wire proxy:
 
-1. Make a ConfigMap with the PEM certificates in the namespace of Laminar:
+1. Make a ConfigMap with the PEM certificates in the namespace of Rhodamine:
 
    ```sh
-   kubectl create configmap private-roots --namespace laminar-system --from-file=company.crt
+   kubectl create configmap private-roots --namespace rhodamine-system --from-file=company.crt
    ```
 
 2. Set the name of the ConfigMap in your Helm values, and [upgrade](../operations/upgrade.md#do-the-upgrade) the release:
@@ -246,7 +246,7 @@ The proxy trusts these certificates in addition to the public root certificates.
 The proxy reads the files only at its start. After a change of the ConfigMap, start the DaemonSet again. This ends the connections through the proxy on each node, after `wire.drainSeconds` at most:
 
 ```sh
-kubectl rollout restart daemonset/node --namespace laminar-system
+kubectl rollout restart daemonset/node --namespace rhodamine-system
 ```
 
 If the proxy cannot read a file or the directory, it writes the warning `root certificates not loaded` and continues with the other certificates.
@@ -294,7 +294,7 @@ A person who has the key of the interception CA can make a certificate for each 
 
 The cluster has one interception CA. Its key is in these locations:
 
-* the Secret `interception-ca` in the namespace of Laminar
+* the Secret `interception-ca` in the namespace of Rhodamine
 * each node that has a pod with the mode `Intercept` in one of its policies
 
 Root on one of these nodes is thus sufficient to get the key for the full cluster. The proxy on the node also has the decrypted data in its memory.
@@ -304,7 +304,7 @@ These steps decrease the risk:
 * Use `Originate` or `Passthrough` where it is possible. These modes do not send the key to a node.
 * Put the CA only in the pods that need it. Do not add it to an image or to the trust store of a node.
 * Run the pods with this mode on their own nodes, and do not run code that you do not trust there.
-* Limit the access to Secrets in the namespace of Laminar.
+* Limit the access to Secrets in the namespace of Rhodamine.
 
 [Security](../operations/security.md#root-on-a-node) has the other effects of an attack on a node.
 

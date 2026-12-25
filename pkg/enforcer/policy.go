@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	regoQuery      = "data.laminar.allow"
+	regoQuery      = "data.rhodamine.allow"
 	reloadInterval = 5 * time.Second
 	// A header can have thousands of methods, and each one needs an evaluation.
 	maxMethods = 8
@@ -169,7 +169,7 @@ func (p *policies) permits(ctx context.Context, action string, in policyInput) e
 			Principal: cedar.NewEntityUID("Workload", cedar.String(in.workload)),
 			Action:    cedar.NewEntityUID("Action", cedar.String(action)),
 			Resource:  cedar.NewEntityUID("GatewayRoute", cedar.String(in.route)),
-			Context: cedar.NewRecord(cedar.RecordMap{"laminar": cedar.NewRecord(cedar.RecordMap{
+			Context: cedar.NewRecord(cedar.RecordMap{"rhodamine": cedar.NewRecord(cedar.RecordMap{
 				"secrecy_tier":       cedar.Long(in.secrecyTier),
 				"integrity_tier":     cedar.Long(in.integrityTier),
 				"compartments":       cedar.NewSet(compartments...),
@@ -196,7 +196,7 @@ func (p *policies) permits(ctx context.Context, action string, in policyInput) e
 			"principal": in.workload,
 			"action":    action,
 			"resource":  in.route,
-			"context": map[string]any{"laminar": map[string]any{
+			"context": map[string]any{"rhodamine": map[string]any{
 				"secrecy_tier":       int(in.secrecyTier),
 				"integrity_tier":     int(in.integrityTier),
 				"compartments":       in.compartments,

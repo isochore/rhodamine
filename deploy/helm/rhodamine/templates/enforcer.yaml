@@ -9,7 +9,7 @@ kind: ServiceAccount
 metadata:
   name: enforcer
   namespace: {{ $.Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 automountServiceAccountToken: false
 ---
 apiVersion: v1
@@ -17,9 +17,9 @@ kind: Service
 metadata:
   name: enforcer
   namespace: {{ $.Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 spec:
-  selector: {{- include "laminar.selector" $id | nindent 4 }}
+  selector: {{- include "rhodamine.selector" $id | nindent 4 }}
   ports:
     - {name: grpc, port: 9191, targetPort: grpc, appProtocol: grpc}
     {{- if .bundleTokenSecret }}
@@ -31,25 +31,25 @@ kind: PodDisruptionBudget
 metadata:
   name: enforcer
   namespace: {{ $.Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 spec:
   maxUnavailable: 1
   selector:
-    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+    matchLabels: {{- include "rhodamine.selector" $id | nindent 6 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: enforcer
   namespace: {{ $.Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 spec:
   replicas: {{ .replicas }}
   selector:
-    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+    matchLabels: {{- include "rhodamine.selector" $id | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "laminar.labels" $id | nindent 8 }}
+      labels: {{- include "rhodamine.labels" $id | nindent 8 }}
     spec:
       serviceAccountName: enforcer
       enableServiceLinks: false
@@ -57,13 +57,13 @@ spec:
       {{- with .tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- include "laminar.spread" $id | nindent 6 }}
-      {{- include "laminar.pullSecrets" $ | nindent 6 }}
+      {{- include "rhodamine.spread" $id | nindent 6 }}
+      {{- include "rhodamine.pullSecrets" $ | nindent 6 }}
       containers:
         - name: enforcer
-          {{- include "laminar.image" $id | nindent 10 }}
+          {{- include "rhodamine.image" $id | nindent 10 }}
           args:
-            {{- include "laminar.clientArgs" $ | nindent 12 }}
+            {{- include "rhodamine.clientArgs" $ | nindent 12 }}
             {{- if .tlsSecret }}
             - --tls-cert-file=/etc/enforcer/tls/tls.crt
             - --tls-key-file=/etc/enforcer/tls/tls.key
@@ -83,16 +83,16 @@ spec:
             - {name: bundle, containerPort: 9192}
             {{- end }}
             - {name: metrics, containerPort: 9467}
-          {{- include "laminar.preStop" $ | nindent 10 }}
+          {{- include "rhodamine.preStop" $ | nindent 10 }}
           livenessProbe:
             httpGet: {path: /healthz, port: metrics}
           readinessProbe:
             httpGet: {path: /readyz, port: metrics}
             periodSeconds: 2
-          {{- include "laminar.restricted" $ | nindent 10 }}
+          {{- include "rhodamine.restricted" $ | nindent 10 }}
           resources: {{- toYaml .resources | nindent 12 }}
           volumeMounts:
-            {{- include "laminar.clientMounts" $ | nindent 12 }}
+            {{- include "rhodamine.clientMounts" $ | nindent 12 }}
             {{- if .tlsSecret }}
             - {name: tls, mountPath: /etc/enforcer/tls, readOnly: true}
             {{- end }}
@@ -103,7 +103,7 @@ spec:
             - {name: policies, mountPath: /etc/enforcer/policies, readOnly: true}
             {{- end }}
       volumes:
-        {{- include "laminar.clientVolumes" $ | nindent 8 }}
+        {{- include "rhodamine.clientVolumes" $ | nindent 8 }}
         {{- with .tlsSecret }}
         - name: tls
           secret: {secretName: {{ . }}}

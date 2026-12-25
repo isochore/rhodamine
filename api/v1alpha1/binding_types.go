@@ -10,7 +10,7 @@ import (
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=dcb,categories=laminar
+// +kubebuilder:resource:shortName=dcb,categories=rhodamine
 // +kubebuilder:printcolumn:name="ServiceAccount",type=string,JSONPath=`.spec.workloadSelector.serviceAccountName`
 // +kubebuilder:printcolumn:name="Service",type=string,JSONPath=`.spec.endpoint.serviceName`
 // +kubebuilder:printcolumn:name="Accepted",type=string,JSONPath=`.status.conditions[?(@.type=="Accepted")].status`

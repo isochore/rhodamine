@@ -7,7 +7,7 @@ use axum::response::Response;
 use axum::{Router, routing::get};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
-use laminar_sdk::{LeaseLayer, with_lease};
+use rhodamine_sdk::{LeaseLayer, with_lease};
 
 type Prices = (Client<HttpConnector, Body>, Uri);
 

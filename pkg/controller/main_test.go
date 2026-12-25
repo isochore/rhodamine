@@ -37,12 +37,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 const (
-	systemNamespace = "laminar-system"
+	systemNamespace = "rhodamine-system"
 	timeout         = 30 * time.Second
 )
 
@@ -69,7 +69,7 @@ func run(m *testing.M) (code int, err error) {
 		return 0, err
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:           []string{"../../deploy/helm/laminar/crds"},
+		CRDDirectoryPaths:           []string{"../../deploy/helm/rhodamine/crds"},
 		ErrorIfCRDPathMissing:       true,
 		DownloadBinaryAssets:        true,
 		DownloadBinaryAssetsVersion: cmp.Or(os.Getenv("ENVTEST_K8S_VERSION"), "v1.37.0"),
@@ -149,7 +149,7 @@ func controllerConfig(ctx context.Context, env *envtest.Environment, refused *re
 // applyTemplate creates the objects of a template of the Helm chart. All its conditions
 // are true.
 func applyTemplate(ctx context.Context, name string) error {
-	chart, err := os.ReadFile("../../deploy/helm/laminar/templates/" + name)
+	chart, err := os.ReadFile("../../deploy/helm/rhodamine/templates/" + name)
 	if err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func dial(ctx context.Context, t *testing.T, replica int, token string) grpc.Bid
 		}
 		return nil
 	})
-	creds := credentials.NewTLS(&tls.Config{RootCAs: roots, ServerName: "controller.laminar-system.svc", MinVersion: tls.VersionTLS13})
+	creds := credentials.NewTLS(&tls.Config{RootCAs: roots, ServerName: "controller.rhodamine-system.svc", MinVersion: tls.VersionTLS13})
 	conn, err := grpc.NewClient(cluster.replicas[replica], grpc.WithTransportCredentials(creds))
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +416,7 @@ func startAgent(t *testing.T, replica int, node string) *receiver {
 	pod := createPod(t, systemNamespace, "agent-"+node, node, "", func(p *corev1.Pod) {
 		p.Spec.ServiceAccountName, p.Spec.HostNetwork = "agent", true
 	})
-	return start(t, replica, token(t, "agent", TokenAudience, pod), hello(pb.Hello_ROLE_NODE))
+	return start(t, replica, token(t, "agent", Audience, pod), hello(pb.Hello_ROLE_NODE))
 }
 
 func start(t *testing.T, replica int, token string, first *pb.NodeReport) *receiver {

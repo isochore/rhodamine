@@ -26,7 +26,7 @@ const (
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=flp,categories=laminar
+// +kubebuilder:resource:shortName=flp,categories=rhodamine
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.enforcementMode`
 // +kubebuilder:printcolumn:name="Granularity",type=string,JSONPath=`.spec.granularityMode`
 // +kubebuilder:printcolumn:name="Pods",type=integer,JSONPath=`.status.selectedPods`

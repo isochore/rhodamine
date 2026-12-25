@@ -11,7 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 func TestDictionaryRecord(t *testing.T) {

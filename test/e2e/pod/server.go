@@ -15,7 +15,7 @@ import (
 	"google.golang.org/grpc"
 )
 
-const leaseHeader = "x-laminar-lease"
+const leaseHeader = "x-rhodamine-lease"
 
 // received is the answer of the server to a request.
 type received struct {
@@ -133,7 +133,7 @@ func (collector) Export(_ context.Context, req *logs.ExportLogsServiceRequest) (
 	for _, resource := range req.ResourceLogs {
 		for _, scope := range resource.ScopeLogs {
 			for _, record := range scope.LogRecords {
-				if record.EventName == "laminar.declassification.receipt" {
+				if record.EventName == "rhodamine.declassification.receipt" {
 					_, _ = fmt.Fprintln(os.Stdout, record.Body.GetStringValue())
 				}
 			}

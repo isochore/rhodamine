@@ -36,8 +36,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 const (
@@ -416,9 +416,9 @@ func TestGateway(t *testing.T) {
 				if got.status != tt.want {
 					t.Errorf("status = %d %q, want %d", got.status, got.body, tt.want)
 				}
-				const uri = "/apis/laminar.yukiku.me/v1alpha1/namespaces/prod/declassifierbindings/async"
-				if header := got.headers.Get("x-laminar-declassifier-uri"); (header == uri) != (tt.want == 428) {
-					t.Errorf("x-laminar-declassifier-uri = %q", header)
+				const uri = "/apis/rhodamine.isochore.github.io/v1alpha1/namespaces/prod/declassifierbindings/async"
+				if header := got.headers.Get("x-rhodamine-declassifier-uri"); (header == uri) != (tt.want == 428) {
+					t.Errorf("x-rhodamine-declassifier-uri = %q", header)
 				}
 			})
 		}
@@ -509,21 +509,21 @@ func testReplay(t *testing.T, g *gateway) {
 
 func testHeaders(t *testing.T, g *gateway) {
 	spoofed := map[string]string{
-		"x-laminar-lease": "lease", "X-Laminar-Label-Secrecy": "0", "x-laminar-label-other": "x", "x-laminar-hop": "x", "x-other": "x",
-		"X_Laminar_Label_Workload": "x",
+		"x-rhodamine-lease": "lease", "X-Rhodamine-Label-Secrecy": "0", "x-rhodamine-label-other": "x", "x-rhodamine-hop": "x", "x-other": "x",
+		"X_Rhodamine_Label_Workload": "x",
 	}
 	for name, want := range map[string]http.Header{
 		"filter/changes": {},
 		"filter/ingress": {},
 		"enforcer/changes": {
-			"X-Laminar-Label-Secrecy": {"192"}, "X-Laminar-Label-Integrity": {"0"}, "X-Laminar-Label-Compartments": {"CustomerPII"},
-			"X-Laminar-Label-Workload": {"spiffe://cluster.local/ns/prod/sa/agent"}, "X-Laminar-Label-Declassified": {"false"},
+			"X-Rhodamine-Label-Secrecy": {"192"}, "X-Rhodamine-Label-Integrity": {"0"}, "X-Rhodamine-Label-Compartments": {"CustomerPII"},
+			"X-Rhodamine-Label-Workload": {"spiffe://cluster.local/ns/prod/sa/agent"}, "X-Rhodamine-Label-Declassified": {"false"},
 		},
-		"enforcer/ingress": {"X-Laminar-Label-Secrecy": {"0"}, "X-Laminar-Label-Integrity": {"0"}, "X-Laminar-Label-Declassified": {"false"}},
+		"enforcer/ingress": {"X-Rhodamine-Label-Secrecy": {"0"}, "X-Rhodamine-Label-Integrity": {"0"}, "X-Rhodamine-Label-Declassified": {"false"}},
 		// The upstream of a route without a check must not receive an envelope for the gateway.
 		"none/no-check": {
-			"X-Laminar-Lease": {"lease"}, "X-Laminar-Label-Secrecy": {"0"}, "X-Laminar-Label-Other": {"x"}, "X-Laminar-Hop": {"x"},
-			"X_laminar_label_workload": {"x"},
+			"X-Rhodamine-Lease": {"lease"}, "X-Rhodamine-Label-Secrecy": {"0"}, "X-Rhodamine-Label-Other": {"x"}, "X-Rhodamine-Hop": {"x"},
+			"X_rhodamine_label_workload": {"x"},
 		},
 	} {
 		got, err := g.send(t.Context(), name, request{method: "GET", flow: []string{sign(t, tainted, "GET", nil)}, headers: spoofed})
@@ -533,7 +533,7 @@ func testHeaders(t *testing.T, g *gateway) {
 		if got.status != http.StatusOK || got.upstream.Get("x-other") != "x" {
 			t.Errorf("%s: status = %d, headers = %v", name, got.status, got.upstream)
 		}
-		maps.DeleteFunc(got.upstream, func(name string, _ []string) bool { return !strings.Contains(strings.ToLower(name), "laminar") })
+		maps.DeleteFunc(got.upstream, func(name string, _ []string) bool { return !strings.Contains(strings.ToLower(name), "rhodamine") })
 		if !maps.EqualFunc(got.upstream, want, slices.Equal[[]string]) {
 			t.Errorf("%s: the upstream received %v, want %v", name, got.upstream, want)
 		}

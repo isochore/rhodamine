@@ -24,8 +24,8 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/datapath"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/datapath"
 )
 
 type request struct {

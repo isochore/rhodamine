@@ -2,14 +2,14 @@
 LINUX := hack/linux.sh
 BUF ?= go run github.com/bufbuild/buf/cmd/buf@v1.68.4
 HELM ?= helm
-REGISTRY ?= ghcr.io/isoyuki/laminar
+REGISTRY ?= ghcr.io/isochore/rhodamine
 VERSION ?= devel
 # The CNI of the kind cluster. hack/kind.sh has the names.
 CNI ?= default
 ifneq ($(filter cilium antrea ovn-kubernetes,$(CNI)),)
 HELM_ARGS ?= --set agent.geneve=true
 endif
-GENERATED := api deploy/helm/laminar/crds docs/reference pkg/datapath
+GENERATED := api deploy/helm/rhodamine/crds docs/reference pkg/datapath
 
 .PHONY: help
 help: ## Show the targets
@@ -47,7 +47,7 @@ lint: ## Run the linters
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 	$(BUF) lint
-	$(HELM) lint --strict deploy/helm/laminar
+	$(HELM) lint --strict deploy/helm/rhodamine
 
 .PHONY: test
 test: ## Run the tests that need no privileges

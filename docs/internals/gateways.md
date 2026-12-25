@@ -58,7 +58,7 @@ check(request, route):
     if result is 200, and there are Cedar or Rego policies:
         if methods is UNKNOWN, or has more than 8 items: result = 403
         if one of the policies does not permit one of the methods: result = 403
-    remove all headers x-laminar-*
+    remove all headers x-rhodamine-*
     return result
 ```
 
@@ -74,9 +74,9 @@ The filter removes the headers before the checks and keeps the envelope in its m
 
 ### Names of headers
 
-Some servers make a variable from the name of a header, as CGI does. WSGI and Rack do this too. `X_Laminar_Lease` and `x-laminar-lease` are then the same header for the application. Some servers also replace each other character that is not a letter or a digit. The enforcer, the filter, and the wire proxy thus compare names with one rule: each such character is equal to `-`. The rule applies to these headers:
+Some servers make a variable from the name of a header, as CGI does. WSGI and Rack do this too. `X_Rhodamine_Lease` and `x-rhodamine-lease` are then the same header for the application. Some servers also replace each other character that is not a letter or a digit. The enforcer, the filter, and the wire proxy thus compare names with one rule: each such character is equal to `-`. The rule applies to these headers:
 
-* the reserved headers `x-laminar-*`, which the components remove in each form
+* the reserved headers `x-rhodamine-*`, which the components remove in each form
 * the headers that replace the method, and the content type and the content coding of a body for `mcpTools`
 
 A component reads an envelope or a lease only from the name with `-`.
@@ -160,13 +160,13 @@ The enforcer changes the verified label to values that a person can write in a p
 | :--- | :--- | :--- |
 | Workload in the envelope | Principal `Workload::"<id>"` | `input.principal` |
 | Method in upper case, with one evaluation for each method of the request | Action `Action::"http:<METHOD>"` | `input.action` |
-| `laminar.route` of the route | Resource `GatewayRoute::"<name>"` | `input.resource` |
+| `rhodamine.route` of the route | Resource `GatewayRoute::"<name>"` | `input.resource` |
 | `secrecy_tier`, `integrity_tier` | Long | Number |
 | `compartments` | Set of strings | Array of strings |
 | `source_workload_id` | String | String |
 | `declassified` | Boolean | Boolean |
 
-The last four rows are members of `context.laminar`. The enforcer gives no entities to Cedar, so the operator `in` finds only the entity itself. The Rego query is `data.laminar.allow`.
+The last four rows are members of `context.rhodamine`. The enforcer gives no entities to Cedar, so the operator `in` finds only the entity itself. The Rego query is `data.rhodamine.allow`.
 
 If the directory has policies in both languages, both must permit the request. An error in the evaluation also denies it. In Cedar, a `forbid` policy that fails has no effect on the decision, so the enforcer denies the request if one policy fails. The text of an error can contain values from the request. The answer and the log thus have only the names of the policies, or the location in the Rego file.
 
@@ -231,7 +231,7 @@ The filter sends a bearer token, and the enforcer compares it in constant time. 
 
 TLS between the pod and the gateway prevents the first two. It is necessary if a person can read the traffic on this path. [Gateways](../limits.md#gateways) in the limits has the action for each row.
 
-A route of the gateway without a check must remove the header `x-laminar-flow-bin`. Its server otherwise receives an envelope that has the address of the gateway and that no component used.
+A route of the gateway without a check must remove the header `x-rhodamine-flow-bin`. Its server otherwise receives an envelope that has the address of the gateway and that no component used.
 
 ## Related documents
 

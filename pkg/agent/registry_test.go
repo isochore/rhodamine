@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/expfmt"
@@ -39,17 +39,17 @@ func TestEventMetrics(t *testing.T) {
 	if _, err := newEventLog(t.Context(), "node-a", "test", reg); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := testutil.CollectAndCount(reg, "laminar_events_total"), 2*len(pb.Event_Kind_name); got != want {
-		t.Errorf("laminar_events_total has %d combinations before the first event, want %d", got, want)
+	if got, want := testutil.CollectAndCount(reg, "rhodamine_events_total"), 2*len(pb.Event_Kind_name); got != want {
+		t.Errorf("rhodamine_events_total has %d combinations before the first event, want %d", got, want)
 	}
 	lost := func(err error) string {
-		b, collectErr := testutil.CollectAndFormat(lostEvents(func() (uint64, error) { return 3, err }), expfmt.TypeTextPlain, "laminar_events_lost_total")
+		b, collectErr := testutil.CollectAndFormat(lostEvents(func() (uint64, error) { return 3, err }), expfmt.TypeTextPlain, "rhodamine_events_lost_total")
 		if collectErr != nil {
 			return "error"
 		}
 		return string(b)
 	}
-	if got := lost(nil); !strings.Contains(got, "\nlaminar_events_lost_total 3\n") {
+	if got := lost(nil); !strings.Contains(got, "\nrhodamine_events_lost_total 3\n") {
 		t.Errorf("the lost events are %q, want 3", got)
 	}
 	if got := lost(errors.New("no map")); got != "error" {

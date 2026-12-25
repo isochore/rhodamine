@@ -24,8 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/cli"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/cli"
 )
 
 // poll calls f each second until it returns nil. The error at the timeout is the last
@@ -218,7 +218,7 @@ func namespace(t *testing.T, name, level string) string {
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
 		if t.Failed() {
-			events, err := laminarctl(ctx, "flows", "-n", name)
+			events, err := rhodaminectl(ctx, "flows", "-n", name)
 			t.Logf("events of %s: %v\n%s", name, err, events)
 		}
 		remove(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
@@ -337,7 +337,7 @@ func withVolume(source corev1.VolumeSource) func(*corev1.Pod) {
 	}
 }
 
-func laminarctl(ctx context.Context, args ...string) (string, error) {
+func rhodaminectl(ctx context.Context, args ...string) (string, error) {
 	var out, stderr bytes.Buffer
 	c := cli.New("e2e")
 	c.SetArgs(args)
@@ -355,7 +355,7 @@ type label struct {
 
 func (p pod) label(t *testing.T) label {
 	t.Helper()
-	out, err := laminarctl(t.Context(), "flows", "--labels", "-n", p.namespace, "--pod", p.name, "-o", "json")
+	out, err := rhodaminectl(t.Context(), "flows", "--labels", "-n", p.namespace, "--pod", p.name, "-o", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,10 +401,10 @@ func (p pod) remove(t *testing.T) {
 func TestCommands(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"check", "--image", strings.Replace(image, "/e2e:", "/agent:", 1), "-n", systemNamespace}, {"status"}} {
-		out, err := laminarctl(t.Context(), args...)
-		t.Logf("laminarctl %s:\n%s", args[0], out)
+		out, err := rhodaminectl(t.Context(), args...)
+		t.Logf("rhodaminectl %s:\n%s", args[0], out)
 		if err != nil {
-			t.Errorf("laminarctl %s: %v", args[0], err)
+			t.Errorf("rhodaminectl %s: %v", args[0], err)
 		}
 	}
 }

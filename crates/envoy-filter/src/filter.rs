@@ -17,7 +17,7 @@ use crate::{
     nonces,
 };
 
-const DECLASSIFIER_HEADER: &str = "x-laminar-declassifier-uri";
+const DECLASSIFIER_HEADER: &str = "x-rhodamine-declassifier-uri";
 const TOKEN_VARIABLE: &str = "ENFORCER_TOKEN";
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Interval until the first bundle arrives.

@@ -1,6 +1,6 @@
 # Design decisions
 
-This document records why Laminar has its present design. Each section has a question, the decision, and the alternatives with their faults. Read it before you propose a change of the design.
+This document records why Rhodamine has its present design. Each section has a question, the decision, and the alternatives with their faults. Read it before you propose a change of the design.
 
 A decision about a mechanism has only its reason here. These documents describe the mechanisms: [Lattice](../concepts/lattice.md), [Label algorithms](../concepts/label-algorithms.md), [Kernel datapath](datapath.md), [Wire proxy](wire-proxy.md), [Wire formats](wire-formats.md), and [Control plane](control-plane.md).
 
@@ -110,7 +110,7 @@ It checks each packet that leaves the cgroup of the pod. It also checks `connect
 | Alternative | What goes wrong |
 | :--- | :--- |
 | Only at `connect` | A connection that was open before the label increased stays usable. |
-| At the network device of the pod | The program there knows the pod, but not the process or the original destination of a packet. It would add protection for [sandboxes and tunnel devices](threat-model.md#1-application-and-node), whose packets have no socket. Laminar does not have such a program, and `PodsConfined` reports these pods. |
+| At the network device of the pod | The program there knows the pod, but not the process or the original destination of a packet. It would add protection for [sandboxes and tunnel devices](threat-model.md#1-application-and-node), whose packets have no socket. Rhodamine does not have such a program, and `PodsConfined` reports these pods. |
 | Only for IPv4 | An IPv6 socket, or an IPv4 address in an IPv6 socket, avoids the guard. All keys thus use one form for both families. |
 
 ### How does the kernel find the rule for an address?
@@ -298,7 +298,7 @@ Both ends of a tunnel use the Ed25519 keys of the nodes as raw public keys (RFC 
 | Alternative | What goes wrong |
 | :--- | :--- |
 | X.509 certificates from a CA | A certificate stays valid until its end, or it needs a system for revocation. An administrator removes a raw key immediately with the `FlowNode` object. |
-| The certificates of a service mesh | They identify a workload, and not the node that makes the label. Laminar must also operate without a mesh. |
+| The certificates of a service mesh | They identify a workload, and not the node that makes the label. Rhodamine must also operate without a mesh. |
 
 ### How does a receiver detect a copy of an envelope?
 
@@ -410,7 +410,7 @@ Only with `controller.removeNodeTaint`, which is off by default. The taint keeps
 
 The proxy reads the maps of its agent, so both must have the same version. The agent is a native sidecar: it starts before the proxy and stops after it. It can thus export the last events.
 
-### Is a container of Laminar `privileged`?
+### Is a container of Rhodamine `privileged`?
 
 No. The containers on a node have only [added capabilities](../operations/security.md). The chart mounts the network namespaces, the directories of the pods, and the directory of the runtime with `HostToContainer`. The components only read these mounts.
 

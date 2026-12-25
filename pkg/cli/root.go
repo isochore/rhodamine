@@ -1,4 +1,4 @@
-// Package cli has the commands of laminarctl.
+// Package cli has the commands of rhodaminectl.
 package cli
 
 import (
@@ -18,8 +18,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/terminal"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/terminal"
 )
 
 const (
@@ -39,7 +39,7 @@ type options struct {
 func New(version string) *cobra.Command {
 	o := &options{version: version}
 	root := &cobra.Command{
-		Use: "laminarctl", Short: "Examine and check a Laminar installation",
+		Use: "rhodaminectl", Short: "Examine and check a Rhodamine installation",
 		SilenceUsage: true, SilenceErrors: true, Args: cobra.NoArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
 			if o.output != outputTable && o.output != outputJSON {
@@ -53,14 +53,14 @@ func New(version string) *cobra.Command {
 	f := root.PersistentFlags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path of the kubeconfig file")
 	f.StringVar(&o.context, "context", "", "context in the kubeconfig file")
-	f.StringVar(&o.namespace, "system-namespace", "laminar-system", "namespace of the Laminar components")
+	f.StringVar(&o.namespace, "system-namespace", "rhodamine-system", "namespace of the Rhodamine components")
 	f.StringVarP(&o.output, "output", "o", outputTable, "output format: table or json")
 	policy := &cobra.Command{Use: "policy", Short: "Work with policies", Args: cobra.NoArgs}
 	policy.AddCommand(lintCommand(o))
 	receipt := &cobra.Command{Use: "receipt", Short: "Work with declassification receipts", Args: cobra.NoArgs}
 	receipt.AddCommand(verifyCommand(o))
 	root.AddCommand(checkCommand(o), statusCommand(o), flowsCommand(o), policy, receipt, cleanupCommand(o), &cobra.Command{
-		Use: "version", Short: "Show the version of laminarctl", Args: cobra.NoArgs,
+		Use: "version", Short: "Show the version of rhodaminectl", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return o.print(cmd.OutOrStdout(), map[string]string{"version": version}, func(w io.Writer) { _, _ = fmt.Fprintln(w, version) })
 		},

@@ -1,6 +1,6 @@
 # Wire formats
 
-This document is the reference for a program that reads or writes the labels of Laminar without its libraries. It is also for reviewers of these formats. [Wire proxy](wire-proxy.md) describes when a component sends each of them.
+This document is the reference for a program that reads or writes the labels of Rhodamine without its libraries. It is also for reviewers of these formats. [Wire proxy](wire-proxy.md) describes when a component sends each of them.
 
 | Format | Function | Reference |
 | :--- | :--- | :--- |
@@ -73,7 +73,7 @@ Two wire proxies use TLS 1.3 ([RFC 9846](https://www.rfc-editor.org/rfc/rfc9846)
 
 | Parameter | Value |
 | :--- | :--- |
-| ALPN | `laminar/1` |
+| ALPN | `rhodamine/1` |
 | Certificates of both sides | Raw public keys ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)) |
 | Signature | Ed25519, with the live key of the node |
 | Key exchange | X25519MLKEM768 |
@@ -87,8 +87,8 @@ Each side calculates two keys with the TLS exporter ([RFC 9846](https://www.rfc-
 
 | Envelopes from | Label of the exporter | Context | Length |
 | :--- | :--- | :--- | :--- |
-| The TLS client | `EXPERIMENTAL laminar/flow/v1` | `client` | 32 bytes |
-| The TLS server | `EXPERIMENTAL laminar/flow/v1` | `server` | 32 bytes |
+| The TLS client | `EXPERIMENTAL rhodamine/flow/v1` | `client` | 32 bytes |
+| The TLS server | `EXPERIMENTAL rhodamine/flow/v1` | `server` | 32 bytes |
 
 The keys belong to the TLS connection. They stay the same for all connections of applications in it. A different TLS connection and the other direction have different keys, so an envelope is not valid there. The prefix `EXPERIMENTAL` is the one that [RFC 5705](https://www.rfc-editor.org/rfc/rfc5705) section 4 permits without a registration.
 
@@ -186,7 +186,7 @@ A verifier finds a key with the node, the type of key, and the epoch. The epoch 
 A proof prevents that a node publishes the key of a different node. It is a signature of the new key over these bytes:
 
 ```text
-"laminar/node-key/v1" | 0x00 | usage (u8) | epoch (u32) | node name
+"rhodamine/node-key/v1" | 0x00 | usage (u8) | epoch (u32) | node name
 ```
 
 The usage is 0 for `LIVE` and 2 for `STORED`. The node name has no length, because it is the last value. The `FlowNode` object has the public keys, and [Life of a node key](control-plane.md#life-of-a-node-key) describes their times.
@@ -217,7 +217,7 @@ The statement has this form:
 {
   "_type": "https://in-toto.io/Statement/v1",
   "subject": [{"name": "output", "digest": {"sha256": "<hexadecimal>"}}],
-  "predicateType": "https://laminar.yukiku.me/attestation/declassification/v1",
+  "predicateType": "https://rhodamine.isochore.github.io/attestation/declassification/v1",
   "predicate": {
     "time": "2026-01-02T03:04:05Z",
     "node": "node-a",
@@ -243,7 +243,7 @@ The statement has this form:
 | `predicate.input` | Digest of the input body |
 | `predicate.inputLabel`, `predicate.outputLabel` | Label before the operation, and the label after the clamp |
 
-`compartments` is a decimal string, because many JSON parsers cannot read each 64-bit number. A receipt contains no data of the input. [Verify a receipt](../guides/declassification.md#verify-a-receipt) has the procedure with the command `laminarctl`.
+`compartments` is a decimal string, because many JSON parsers cannot read each 64-bit number. A receipt contains no data of the input. [Verify a receipt](../guides/declassification.md#verify-a-receipt) has the procedure with the command `rhodaminectl`.
 
 ## Versions
 

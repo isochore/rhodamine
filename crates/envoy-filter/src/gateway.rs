@@ -68,7 +68,7 @@ pub struct Request<'a> {
     pub authority: &'a [u8],
     /// `:path`
     pub path: &'a [u8],
-    /// Value of `x-laminar-flow-bin`.
+    /// Value of `x-rhodamine-flow-bin`.
     pub envelope: Option<&'a [u8]>,
 }
 
@@ -121,7 +121,7 @@ pub struct Denial {
     pub status: u32,
     /// Text for the body and the log.
     pub reason: String,
-    /// Value of `x-laminar-declassifier-uri`.
+    /// Value of `x-rhodamine-declassifier-uri`.
     pub declassifier: Option<String>,
 }
 

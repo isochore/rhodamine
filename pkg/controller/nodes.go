@@ -23,10 +23,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/configstream"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 const (
@@ -193,7 +193,7 @@ func (r *registry) publish(ctx context.Context, node string, keys []*pb.PublicKe
 // node could publish the key of a different node before that node, and checkOwner would
 // then reject the real owner.
 func proofMessage(node string, k *pb.PublicKey) []byte {
-	b := append([]byte("laminar/node-key/v1\x00"), byte(k.GetUsage()))
+	b := append([]byte("rhodamine/node-key/v1\x00"), byte(k.GetUsage()))
 	return append(binary.BigEndian.AppendUint32(b, k.GetEpoch()), node...)
 }
 

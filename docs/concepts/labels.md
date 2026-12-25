@@ -20,7 +20,7 @@ This document is for the author of a policy. [Information flow control](informat
 
 ## Secrecy
 
-Laminar compares only the numbers. These values are a convention:
+Rhodamine compares only the numbers. These values are a convention:
 
 | Secrecy | Data |
 | ---: | :--- |
@@ -48,7 +48,7 @@ Secrecy has one order, so it cannot keep two types of secret data apart. A compa
 The `CompartmentDictionary` with the name `default` gives each compartment a bit. It is cluster-scoped, and no other name is valid.
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: CompartmentDictionary
 metadata:
   name: default
@@ -119,7 +119,7 @@ If more than one guard applies to a destination, the label must satisfy all of t
 
 ## Why a label does not go down
 
-An application can keep each byte that it received. The data can be in its memory, in a file, or in a different container of the pod. Laminar cannot see which data a request contains, because the application can encode it. Thus only the full history of the subject gives a safe answer, and the label of a subject does not go down.
+An application can keep each byte that it received. The data can be in its memory, in a file, or in a different container of the pod. Rhodamine cannot see which data a request contains, because the application can encode it. Thus only the full history of the subject gives a safe answer, and the label of a subject does not go down.
 
 A change of the configuration also does not lower a label. If you delete a policy or remove an annotation from a Secret, the pods that run keep their labels.
 
@@ -149,12 +149,12 @@ The pod has one label. The label stays until the pod is deleted, also when a con
 
 Each process has its own label, and all threads of the process share it. A child process starts with the label of its parent. The label that applies to a process is the join of its own label and the label of the pod.
 
-If Laminar cannot assign data to one process, the label of the data goes to the pod. An example is a socket that two processes read.
+If Rhodamine cannot assign data to one process, the label of the data goes to the pod. An example is a socket that two processes read.
 
 `TaskScope` has these conditions:
 
 * The node must have process hooks and Linux 6.6 or later. On other nodes, the pod uses `SandboxScope`. The column `TaskScope` of `kubectl get flownodes` shows the result for each node.
-* Processes of one pod can still exchange data through files, shared memory, Unix sockets, and loopback connections. Laminar does not see this. Use `TaskScope` only if the processes do not exchange sensitive data in these ways.
+* Processes of one pod can still exchange data through files, shared memory, Unix sockets, and loopback connections. Rhodamine does not see this. Use `TaskScope` only if the processes do not exchange sensitive data in these ways.
 * The kernel can read the memory of a process after some calls that send data, for example `sendfile`. While this is possible, each new label of the process also goes to the pod. See [Labels and scopes](../limits.md#labels-and-scopes).
 * A process can receive UDP from a Service, or from an address that is not a governed pod. It can then also get the label of a different direct packet to the same pod. See [Addresses of a Service](../limits.md#addresses-of-a-service).
 
@@ -170,7 +170,7 @@ An outbound request without a valid lease carries the label of the pod, which is
 
 ### Direct label
 
-Laminar cannot assign some data to a lease. The direct label of the pod is the join of this input:
+Rhodamine cannot assign some data to a lease. The direct label of the pod is the join of this input:
 
 * the label of the pod at its start, from [Secrets and volumes](../guides/secrets-and-volumes.md)
 * the files of annotated Secrets and volumes
@@ -219,7 +219,7 @@ Audit mode is not a flag, because it is a property of a guard. Otherwise a messa
 ## Show the label of a pod
 
 ```sh
-laminarctl flows --labels --namespace claims-prod
+rhodaminectl flows --labels --namespace claims-prod
 ```
 
 The output has one line for each governed pod. A label has the form `S=192 C={CustomerPII} I=0`: secrecy, compartments, and integrity. The output has the label of the pod. It does not have the labels of single processes in `TaskScope`.

@@ -1,0 +1,5 @@
+Rhodamine {{ .Chart.AppVersion }} is in the namespace {{ .Release.Namespace }}.
+
+Examine the components and the nodes:
+
+  rhodaminectl status --system-namespace {{ .Release.Namespace }}

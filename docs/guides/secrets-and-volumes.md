@@ -11,8 +11,8 @@ metadata:
   name: payment-provider
   namespace: claims-prod
   annotations:
-    laminar.yukiku.me/secrecy: "192"
-    laminar.yukiku.me/compartments: PaymentCard,ProductionSecrets
+    rhodamine.isochore.github.io/secrecy: "192"
+    rhodamine.isochore.github.io/compartments: PaymentCard,ProductionSecrets
 type: Opaque
 stringData:
   token: replace-this-value
@@ -23,7 +23,7 @@ metadata:
   name: uploads
   namespace: claims-prod
   annotations:
-    laminar.yukiku.me/integrity: "0"
+    rhodamine.isochore.github.io/integrity: "0"
 spec:
   accessModes: [ReadWriteOnce]
   resources:
@@ -33,21 +33,21 @@ spec:
 
 | Annotation | Value | Default |
 | :--- | :--- | :--- |
-| `laminar.yukiku.me/secrecy` | 0 to 255 | 0 |
-| `laminar.yukiku.me/integrity` | 0 to 255 | 255 |
-| `laminar.yukiku.me/compartments` | Names from the `CompartmentDictionary`, with commas between them | No compartment |
+| `rhodamine.isochore.github.io/secrecy` | 0 to 255 | 0 |
+| `rhodamine.isochore.github.io/integrity` | 0 to 255 | 255 |
+| `rhodamine.isochore.github.io/compartments` | Names from the `CompartmentDictionary`, with commas between them | No compartment |
 
 An object without these annotations has no label. If a value is not valid, the strictest value applies: secrecy 255, integrity 0, or all 64 compartments. The controller writes a warning with the name of the object to its log.
 
 To add a label to an object that exists, use `kubectl`:
 
 ```sh
-kubectl annotate secret payment-provider --namespace claims-prod laminar.yukiku.me/secrecy=192
+kubectl annotate secret payment-provider --namespace claims-prod rhodamine.isochore.github.io/secrecy=192
 ```
 
 A person who can change the annotations can remove a label for new pods. Limit write access with Kubernetes RBAC.
 
-## Objects that Laminar reads
+## Objects that Rhodamine reads
 
 | Use in the pod | Label |
 | :--- | :--- |
@@ -57,7 +57,7 @@ A person who can change the annotations can remove a label for new pods. Limit w
 | Volume of the type `persistentVolumeClaim` | The PersistentVolumeClaim |
 | Volume of the type `ephemeral` | The PersistentVolumeClaim `<pod>-<volume>` that Kubernetes makes. Set the annotations in `volumeClaimTemplate`. |
 
-Laminar does not read these objects:
+Rhodamine does not read these objects:
 
 * ConfigMaps
 * image pull Secrets
@@ -117,7 +117,7 @@ A pod also gets the default if the controller operates but does not report the p
 
 The kubelet starts a static pod from a file on the node, and makes a mirror pod for it in the Kubernetes API. The container runtime has a UID for the static pod that is different from the UID of the mirror pod. The agent thus finds the mirror pod with the namespace and the name of the static pod. If it does not find a mirror pod in 5 seconds, the static pod gets the default of its namespace.
 
-The kubelet also writes the UID of the static pod to the annotation `kubernetes.io/config.mirror` of the mirror pod. Laminar does not use this annotation, because each user who can create pods can write it.
+The kubelet also writes the UID of the static pod to the annotation `kubernetes.io/config.mirror` of the mirror pod. Rhodamine does not use this annotation, because each user who can create pods can write it.
 
 If a different pod has the name of the static pod, the kubelet cannot make the mirror pod. The static pod then gets the policies of this pod if it is on the same node. Permit only administrators to create pods in a namespace that has static pods.
 
@@ -130,10 +130,10 @@ The controller keeps only the metadata of Secrets in memory. It reads the data o
 ## Limits
 
 * A volume has one label for all its files. Use one volume for each type of data.
-* A file system that is mounted in a volume after the registration of the pod gives no label. [Limits](../limits.md#data-that-laminar-does-not-see) has the storage types for which this occurs.
+* A file system that is mounted in a volume after the registration of the pod gives no label. [Limits](../limits.md#data-that-rhodamine-does-not-see) has the storage types for which this occurs.
 * Data that a pod writes to a volume does not change the label of the volume. If a pod with a high label writes to a shared volume, a second pod that reads the file gets only the declared label. Give the claim the highest label of the pods that write to it.
 * A volume can contain a Unix socket. If two governed pods use it, each pod gets the label of the data that it receives, and not the label of the volume.
-* Containers of one pod can exchange data through `emptyDir` volumes. In `SandboxScope` and `ContextLeaseScope`, this has no effect on the result, because the pod has the label. In `TaskScope`, Laminar does not see this exchange.
+* Containers of one pod can exchange data through `emptyDir` volumes. In `SandboxScope` and `ContextLeaseScope`, this has no effect on the result, because the pod has the label. In `TaskScope`, Rhodamine does not see this exchange.
 * A process can receive an open file from a different process. In `TaskScope`, only the process that opened the file gets the label.
 
 ## Related documents

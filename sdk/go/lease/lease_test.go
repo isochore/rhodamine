@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/isoyuki/laminar/sdk/go/lease"
+	"github.com/isochore/rhodamine/sdk/go/lease"
 )
 
 // echo answers with the leases that a request has.

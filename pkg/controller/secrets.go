@@ -30,8 +30,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 // Names of the Secrets and ConfigMaps that the controller writes.
@@ -41,13 +41,13 @@ const (
 	geneveSecret          = "geneve-key"
 	interceptionSecret    = "interception-ca"
 	dictionarySecret      = "dictionary-epochs"
-	interceptionConfigMap = "laminar-interception-ca"
+	interceptionConfigMap = "rhodamine-interception-ca"
 	authorityFile         = "ca.crt"
 	geneveFile            = "keys.json"
 	dictionaryFile        = "epochs.json"
 
 	interceptionResource = "interception-ca"
-	fieldOwner           = client.FieldOwner("laminar-controller")
+	fieldOwner           = client.FieldOwner("rhodamine-controller")
 	managedByLabel       = "app.kubernetes.io/managed-by"
 	componentLabel       = "app.kubernetes.io/component"
 )
@@ -86,7 +86,7 @@ func newAuthority(commonName string, now time.Time) (authority, error) {
 		return authority{}, fmt.Errorf("generating the key of a CA: %w", err)
 	}
 	template := &x509.Certificate{
-		Subject:               pkix.Name{CommonName: commonName, Organization: []string{"Laminar"}},
+		Subject:               pkix.Name{CommonName: commonName, Organization: []string{"Rhodamine"}},
 		NotBefore:             now.Add(-clockSkew),
 		NotAfter:              now.Add(authorityLifetime),
 		IsCA:                  true,
@@ -326,7 +326,7 @@ func (r *secretReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	now := time.Now()
 	errs := []error{r.dictionary(ctx)}
 	if r.opts.SPIFFE == nil {
-		errs = append(errs, r.authority(ctx, authoritySecret, "Laminar controller CA", now, func(ca string) error {
+		errs = append(errs, r.authority(ctx, authoritySecret, "Rhodamine controller CA", now, func(ca string) error {
 			return r.publish(ctx, r.opts.Namespace, authorityConfigMap, "controller", ca)
 		}))
 	}
@@ -404,7 +404,7 @@ func (r *secretReconciler) geneve(ctx context.Context, now time.Time) error {
 func (r *secretReconciler) interception(ctx context.Context, namespaces map[string]struct{}, now time.Time) error {
 	var errs []error
 	if len(namespaces) > 0 {
-		errs = append(errs, r.authority(ctx, interceptionSecret, "Laminar interception CA", now, func(ca string) error {
+		errs = append(errs, r.authority(ctx, interceptionSecret, "Rhodamine interception CA", now, func(ca string) error {
 			var errs []error
 			for namespace := range namespaces {
 				errs = append(errs, r.publish(ctx, namespace, interceptionConfigMap, "interception", ca))
@@ -414,7 +414,7 @@ func (r *secretReconciler) interception(ctx context.Context, namespaces map[stri
 	}
 	published := &metav1.PartialObjectMetadataList{}
 	published.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMapList"))
-	if err := r.live.List(ctx, published, client.MatchingLabels{managedByLabel: "laminar", componentLabel: "interception"}); err != nil {
+	if err := r.live.List(ctx, published, client.MatchingLabels{managedByLabel: "rhodamine", componentLabel: "interception"}); err != nil {
 		return errors.Join(append(errs, fmt.Errorf("listing the ConfigMaps of the interception CA: %w", err))...)
 	}
 	for i := range published.Items {
@@ -429,7 +429,7 @@ func (r *secretReconciler) interception(ctx context.Context, namespaces map[stri
 
 func (r *secretReconciler) publish(ctx context.Context, namespace, name, component, ca string) error {
 	config := corev1ac.ConfigMap(name, namespace).
-		WithLabels(map[string]string{managedByLabel: "laminar", componentLabel: component}).
+		WithLabels(map[string]string{managedByLabel: "rhodamine", componentLabel: component}).
 		WithData(map[string]string{authorityFile: ca})
 	if err := r.client.Apply(ctx, config, fieldOwner, client.ForceOwnership); err != nil {
 		return fmt.Errorf("writing the ConfigMap %s/%s: %w", namespace, name, err)
@@ -442,7 +442,7 @@ func (r *secretReconciler) publish(ctx context.Context, namespace, name, compone
 func (r *secretReconciler) write(ctx context.Context, secret *corev1.Secret, name string, data map[string][]byte) error {
 	if secret.ResourceVersion == "" {
 		secret = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: r.opts.Namespace, Name: name, Labels: map[string]string{managedByLabel: "laminar"}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: r.opts.Namespace, Name: name, Labels: map[string]string{managedByLabel: "rhodamine"}},
 			Data:       data,
 		}
 		if err := r.client.Create(ctx, secret); err != nil {

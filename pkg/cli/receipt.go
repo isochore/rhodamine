@@ -18,15 +18,15 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 const (
 	payloadType   = "application/vnd.in-toto+json"
 	statementType = "https://in-toto.io/Statement/v1"
-	predicateType = "https://laminar.yukiku.me/attestation/declassification/v1"
+	predicateType = "https://rhodamine.isochore.github.io/attestation/declassification/v1"
 
 	maxReceipt = 1 << 20
 	clockSkew  = 5 * time.Second

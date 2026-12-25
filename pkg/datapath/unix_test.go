@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 var unixTypes = map[string]int{"stream": unix.SOCK_STREAM, "seqpacket": unix.SOCK_SEQPACKET, "datagram": unix.SOCK_DGRAM}

@@ -19,8 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/policy"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 // codeInvalid is a policy that the controller or the API server rejects.
@@ -47,9 +47,9 @@ files and does not need a cluster. Add --from-cluster to use the dictionary and
 the Services of the cluster, and to let the API server validate the files.
 
 The exit status is 1 if there is a finding.`,
-		Example: `  laminarctl policy lint -f policy.yaml -f dictionary.yaml
-  laminarctl policy lint -f policy.yaml --from-cluster
-  laminarctl policy lint -n claims-prod`,
+		Example: `  rhodaminectl policy lint -f policy.yaml -f dictionary.yaml
+  rhodaminectl policy lint -f policy.yaml --from-cluster
+  rhodaminectl policy lint -n claims-prod`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in := policy.Input{Settings: policy.Settings{ClusterDomain: clusterDomain}}
 			for _, cidr := range internal {

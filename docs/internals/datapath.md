@@ -36,7 +36,7 @@ Alternative: find the pod from the source address. Reason against it: a process 
 
 ## Maps
 
-All maps are pinned in `/sys/fs/bpf/laminar`. Addresses in keys have 16 bytes, and IPv4 has the mapped form `::ffff:a.b.c.d`.
+All maps are pinned in `/sys/fs/bpf/rhodamine`. Addresses in keys have 16 bytes, and IPv4 has the mapped form `::ffff:a.b.c.d`.
 
 | Map | Type, entries | Key | Value |
 | :--- | :--- | :--- | :--- |

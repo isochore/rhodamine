@@ -1,4 +1,4 @@
-//! Moves flow envelopes in and out of the `laminarflow` attribute of CloudEvents over HTTP.
+//! Moves flow envelopes in and out of the `rhodamineflow` attribute of CloudEvents over HTTP.
 //!
 //! The topic of an event is its `source`, because the source and the ID together are unique. The
 //! payload digest does not change when a broker converts an event to a different mode.
@@ -16,9 +16,9 @@ use crate::jsonrpc::{MAX_ITEMS, TooMany, elements, insert, members, quote, remov
 use crate::kafka::MessageHooks;
 use crate::web;
 
-const ATTRIBUTE: &str = "laminarflow";
+const ATTRIBUTE: &str = "rhodamineflow";
 /// The attribute of an event in the binary mode.
-pub const HEADER: &str = "ce-laminarflow";
+pub const HEADER: &str = "ce-rhodamineflow";
 /// The start of the media type of each event that is not in the binary mode.
 const FORMAT: &[u8] = b"application/cloudevents";
 const FORMATS: [&str; 2] = [
@@ -305,10 +305,10 @@ mod tests {
     fn replaces_a_forged_attribute() {
         let hooks = Recorder::default();
         let mut headers = headers(&[("content-type", "application/cloudevents+json")]);
-        let body = r#"{"id":"1","laminarflow":"Zm9yZ2Vk","source":"/s"}"#;
+        let body = r#"{"id":"1","rhodamineflow":"Zm9yZ2Vk","source":"/s"}"#;
         let stamped = attach(&mut headers, body.as_bytes(), &hooks);
         let value = STANDARD.encode("envelope 0");
-        let expected = format!(r#"{{"id":"1","laminarflow":"{value}","source":"/s"}}"#);
+        let expected = format!(r#"{{"id":"1","rhodamineflow":"{value}","source":"/s"}}"#);
         assert_eq!(stamped.unwrap().unwrap(), expected.as_bytes());
     }
 
@@ -347,7 +347,7 @@ mod tests {
         for body in [
             r#"{"id":"1","id":"2","source":"/s"}"#,
             r#"{"id":"1","source":"/s","data":1,"data_base64":"AA=="}"#,
-            r#"{"id":"1","source":"/s","laminarflow":"a","laminarFlow":"b"}"#,
+            r#"{"id":"1","source":"/s","rhodamineflow":"a","rhodamineFlow":"b"}"#,
             r#"{"id":"1"}"#,
             r#"[{"id":"1","source":"/s"},{}]"#,
             r#"[{"id":"1","source":"/s"},"secret"]"#,
@@ -365,7 +365,7 @@ mod tests {
     fn rejects_events_that_receivers_read_differently() {
         let event = r#"{"id":"1","source":"/s","data":"secret"}"#;
         // With UTF-7, `+ACI-` is a quotation mark, so this event has a second attribute.
-        let utf7 = r#"{"id":"1","source":"/s","a":"+ACI-,+ACI-laminarflow+ACI-:+ACI-"}"#;
+        let utf7 = r#"{"id":"1","source":"/s","a":"+ACI-,+ACI-rhodamineflow+ACI-:+ACI-"}"#;
         for (content_type, body) in [
             ("application/cloudevents+json; charset=utf-7", utf7),
             ("application/cloudevents+json, application/json", event),
@@ -428,7 +428,7 @@ mod tests {
         binary.insert(HEADER, bad.parse().unwrap());
         assert!(detach(&mut binary, b"", &hooks).is_err());
         let mut json = headers(&[("content-type", "application/cloudevents+json")]);
-        let body = format!(r#"{{"id":"1","source":"/s","laminarflow":"{bad}"}}"#);
+        let body = format!(r#"{{"id":"1","source":"/s","rhodamineflow":"{bad}"}}"#);
         assert!(detach(&mut json, body.as_bytes(), &hooks).is_err());
     }
 

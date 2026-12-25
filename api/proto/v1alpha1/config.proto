@@ -1,11 +1,11 @@
 syntax = "proto3";
 
-package laminar.v1alpha1;
+package rhodamine.v1alpha1;
 
 import "flow.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/isoyuki/laminar/api/proto/v1alpha1;laminarv1alpha1";
+option go_package = "github.com/isochore/rhodamine/api/proto/v1alpha1;rhodaminev1alpha1";
 
 // ControlPlane is served by the controller to agents and enforcers.
 service ControlPlane {
@@ -296,7 +296,7 @@ message PublicKey {
   bytes key = 4; // Ed25519, 32 bytes
   int64 not_before_unix_ms = 5;
   int64 not_after_unix_ms = 6; // end of verification
-  // Only in a report: the signature of this key for "laminar/node-key/v1", a zero
+  // Only in a report: the signature of this key for "rhodamine/node-key/v1", a zero
   // byte, the usage in 1 byte, the epoch in 4 bytes (big endian), and the node name.
   // It shows that the node has the private key.
   bytes proof = 7;

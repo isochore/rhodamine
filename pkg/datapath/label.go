@@ -10,7 +10,7 @@ import (
 
 	"github.com/cilium/ebpf"
 
-	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 // sharedLabel is a label that the programs and the wire proxy raise at the same

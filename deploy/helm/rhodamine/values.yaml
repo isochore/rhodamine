@@ -1,6 +1,6 @@
 image:
   # Registry and path of the images `controller`, `agent`, `wire`, and `enforcer`.
-  repository: ghcr.io/isoyuki/laminar
+  repository: ghcr.io/isochore/rhodamine
   # Tag of all images. The default is the `appVersion` of the chart.
   tag: ""
   # Digests, for example `sha256:4a5e...`. A digest replaces the tag.
@@ -45,7 +45,7 @@ controller:
   # guard applies to a pod in a sandbox such as Kata Containers. The condition
   # `PodsConfined` of a policy is thus false if it selects a pod with a different class.
   nodeKernelRuntimeClasses: [nvidia, nvidia-cdi, nvidia-legacy]
-  # Remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready`
+  # Remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/rhodamine-agent-not-ready`
   # from a node after the start of the enforcement. Give this taint to the node pools, so that
   # no other pod starts before the agent. The controller then gets the permission to change all
   # Node objects.
@@ -59,7 +59,7 @@ controller:
 
 # Settings of the DaemonSet with the agent and the wire proxy.
 node:
-  # Affinity, to exclude nodes that Laminar does not support. The pods tolerate all taints.
+  # Affinity, to exclude nodes that Rhodamine does not support. The pods tolerate all taints.
   affinity: {}
   # Number or percentage of the nodes that an update changes at the same time.
   maxUnavailable: 1
@@ -77,7 +77,7 @@ agent:
   reuseTimeWaitPorts: true
   # Namespaces with pods that the controller or the pod network needs. After a restart of a
   # node, these pods get a network before the agent has its configuration. The namespace of
-  # Laminar is always in the list.
+  # Rhodamine is always in the list.
   bootstrapNamespaces: [kube-system]
   # CRI socket of the container runtime.
   runtimeSocket: /run/containerd/containerd.sock
@@ -98,7 +98,7 @@ wire:
   # Time that connections get to end when the proxy stops. For 4/5 of it at most, the proxy
   # accepts new connections. `helm uninstall` fails if a node needs more than 4 minutes, and
   # its option `--timeout` does not change this limit. Start it again, or run
-  # `laminarctl cleanup --timeout` with a longer time before it.
+  # `rhodaminectl cleanup --timeout` with a longer time before it.
   drainSeconds: 25
   # ConfigMap with the certificates of private CAs. The proxy trusts them in addition to the
   # public CAs.

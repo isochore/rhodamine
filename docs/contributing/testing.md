@@ -94,7 +94,7 @@ The last lines are the summary:
 == Linux 6.12 arm64 lsm=capability,bpf: PASS, 1 passed, 0 failed, 0 skipped
 ```
 
-The script uses KVM for the architecture of your machine, and emulates the other one. Without an architecture, Linux 5.15 runs on amd64, because Laminar needs Linux 5.18 on arm64. On an ARM machine, it is thus slow, and all other kernels use KVM. The images come from `quay.io/lvh-images/kernel-images` with fixed digests, and stay in `~/.cache/laminar-vmtest`.
+The script uses KVM for the architecture of your machine, and emulates the other one. Without an architecture, Linux 5.15 runs on amd64, because Rhodamine needs Linux 5.18 on arm64. On an ARM machine, it is thus slow, and all other kernels use KVM. The images come from `quay.io/lvh-images/kernel-images` with fixed digests, and stay in `~/.cache/rhodamine-vmtest`.
 
 Run the matrix after each change in `bpf/` or in the loader. A skipped test is correct only if the kernel doesn't have the feature. Examine the number of skipped tests if it increases.
 
@@ -109,7 +109,7 @@ make e2e          # with the same CNI as kind-up
 make kind-down
 ```
 
-The nodes use the kernel of the machine, so the cluster runs on Linux or in the virtual machine. `make e2e` needs Helm on your machine. It installs the chart in the namespace `laminar-system`, and removes the release at the end.
+The nodes use the kernel of the machine, so the cluster runs on Linux or in the virtual machine. `make e2e` needs Helm on your machine. It installs the chart in the namespace `rhodamine-system`, and removes the release at the end.
 
 The kubeconfig of the cluster is `_output/kubeconfig`. The targets don't change `~/.kube/config`. To run one test, use `go test`:
 

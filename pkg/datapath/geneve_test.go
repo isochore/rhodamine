@@ -19,8 +19,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 //go:generate go tool bpf2go -tags linux -target bpfel -output-suffix _test -no-global-types cni ../../bpf/cni_test.bpf.c -- -O2 -Wall -Wextra -Werror -mcpu=v3 -I/usr/include/aarch64-linux-gnu -I/usr/include/x86_64-linux-gnu

@@ -10,7 +10,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 func TestScanPods(t *testing.T) {
@@ -153,7 +153,7 @@ func TestResolve(t *testing.T) {
 		}}},
 		"ns/broken": {Name: "ns/broken", Kind: &pb.Resource_NamespaceDefault{NamespaceDefault: &pb.NamespaceDefault{Namespace: "broken"}}},
 	})
-	bootstrap := []string{"laminar-system", "kube-system"}
+	bootstrap := []string{"rhodamine-system", "kube-system"}
 	tests := []struct {
 		name     string
 		config   *config
@@ -174,11 +174,11 @@ func TestResolve(t *testing.T) {
 		{"namespace_can_have_a_new_policy", c, sandbox{uid: "b", namespace: "web", name: "b"}, true, nil},
 		{"static_pod_can_have_a_new_policy", c, sandbox{uid: "b", namespace: "web", name: "b", static: true}, true, nil},
 		{"namespace_without_policy", c, sandbox{uid: "b", namespace: "web", name: "b"}, false, &pb.Pod{Uid: "b", Namespace: "web", Name: "b"}},
-		{"bootstrap_namespace_without_policy", c, sandbox{uid: "b", namespace: "laminar-system", name: "b"}, true, &pb.Pod{Uid: "b", Namespace: "laminar-system", Name: "b"}},
+		{"bootstrap_namespace_without_policy", c, sandbox{uid: "b", namespace: "rhodamine-system", name: "b"}, true, &pb.Pod{Uid: "b", Namespace: "rhodamine-system", Name: "b"}},
 		{"bootstrap_namespace_with_policy", c, sandbox{uid: "b", namespace: "kube-system", name: "b"}, true, nil},
 		{"invalid_policies", c, sandbox{uid: "b", namespace: "broken", name: "b"}, false, nil},
 		{"no_configuration", nil, sandbox{uid: "b", namespace: "web", name: "b"}, false, nil},
-		{"bootstrap", nil, sandbox{uid: "b", namespace: "laminar-system", name: "b"}, false, &pb.Pod{Uid: "b", Namespace: "laminar-system", Name: "b"}},
+		{"bootstrap", nil, sandbox{uid: "b", namespace: "rhodamine-system", name: "b"}, false, &pb.Pod{Uid: "b", Namespace: "rhodamine-system", Name: "b"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

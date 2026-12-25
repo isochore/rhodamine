@@ -16,8 +16,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/configstream"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
 )
 
 // listenLocal makes the Unix socket with mode 0600.
@@ -34,7 +34,7 @@ func listenLocal(path string) (net.Listener, error) {
 	return l, nil
 }
 
-// localServer serves the wire proxy and laminarctl on the node.
+// localServer serves the wire proxy and rhodaminectl on the node.
 type localServer struct {
 	pb.UnimplementedNodeLocalServer
 	agent *Agent

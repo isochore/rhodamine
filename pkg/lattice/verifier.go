@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 // ClockSkew is the permitted clock difference between the signer and the

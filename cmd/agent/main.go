@@ -17,9 +17,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/agent"
-	"github.com/isoyuki/laminar/pkg/terminal"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/agent"
+	"github.com/isochore/rhodamine/pkg/terminal"
 )
 
 var version = "devel" // set by the linker
@@ -36,12 +36,12 @@ func main() {
 
 func command() *cobra.Command {
 	root := &cobra.Command{
-		Use: "agent", Short: "Node agent of Laminar", Version: version,
+		Use: "agent", Short: "Node agent of Rhodamine", Version: version,
 		SilenceUsage: true, SilenceErrors: true, Args: cobra.NoArgs,
 	}
 	root.SetOut(terminal.Writer{Writer: os.Stdout})
-	stateDir := root.PersistentFlags().String("state-dir", "/run/laminar", "directory of the agent socket and the saved configuration")
-	pinPath := root.PersistentFlags().String("pin-path", "/sys/fs/bpf/laminar", "directory of the pinned programs and maps")
+	stateDir := root.PersistentFlags().String("state-dir", "/run/rhodamine", "directory of the agent socket and the saved configuration")
+	pinPath := root.PersistentFlags().String("pin-path", "/sys/fs/bpf/rhodamine", "directory of the pinned programs and maps")
 	root.AddCommand(runCommand(stateDir, pinPath), observeCommand(stateDir), checkCommand(), &cobra.Command{
 		Use: "cleanup", Short: "Remove the pinned programs, which stops the enforcement", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return agent.Cleanup(*pinPath, *stateDir) },
@@ -76,9 +76,9 @@ func runCommand(stateDir, pinPath *string) *cobra.Command {
 	}
 	f := c.Flags()
 	f.StringVar(&o.Node, "node-name", os.Getenv("NODE_NAME"), "name of this node; the default is NODE_NAME")
-	f.StringVar(&o.Controller.Address, "controller-address", "controller.laminar-system.svc:9443", "address of the controller")
-	f.StringVar(&o.Controller.CAFile, "controller-ca-file", "/etc/laminar/ca/ca.crt", "CA certificate of the controller")
-	f.StringVar(&o.Controller.TokenFile, "token-file", "/var/run/secrets/laminar/token", "ServiceAccount token for the audience laminar-controller")
+	f.StringVar(&o.Controller.Address, "controller-address", "controller.rhodamine-system.svc:9443", "address of the controller")
+	f.StringVar(&o.Controller.CAFile, "controller-ca-file", "/etc/rhodamine/ca/ca.crt", "CA certificate of the controller")
+	f.StringVar(&o.Controller.TokenFile, "token-file", "/var/run/secrets/rhodamine/token", "ServiceAccount token for the audience rhodamine-controller")
 	f.StringVar(&o.Controller.SpiffeSocket, "spiffe-socket", "", "path of the SPIFFE Workload API socket; it replaces the CA and the token")
 	f.StringVar(&o.Controller.SpiffeID, "controller-spiffe-id", "", "SPIFFE ID of the controller")
 	f.StringVar(&o.CgroupRoot, "cgroup-root", "/sys/fs/cgroup", "mount point of the cgroup v2 hierarchy of the node")
@@ -86,7 +86,7 @@ func runCommand(stateDir, pinPath *string) *cobra.Command {
 	f.StringVar(&o.RuntimeSocket, "runtime-socket", "/run/containerd/containerd.sock", "CRI socket of the container runtime")
 	f.StringVar(&o.MetricsAddress, "metrics-listen-address", ":9464", "address of /metrics, /healthz, and /readyz")
 	f.StringVar(&unregistered, "unregistered-pods", "Block", "packets of a pod that is not registered yet: Block or Allow")
-	f.StringSliceVar(&o.BootstrapNamespaces, "bootstrap-namespaces", []string{"laminar-system", "kube-system"},
+	f.StringSliceVar(&o.BootstrapNamespaces, "bootstrap-namespaces", []string{"rhodamine-system", "kube-system"},
 		"namespaces with pods that get a network before the agent has a configuration")
 	f.BoolVar(&o.Geneve, "geneve", false, "add the label to the packets of the Geneve device of the CNI")
 	f.BoolVar(&o.ReuseTimeWaitPorts, "reuse-time-wait-ports", true, "set net.ipv4.tcp_tw_reuse to 1 in the network of each governed pod")

@@ -11,7 +11,7 @@ set -euo pipefail
 
 image=quay.io/lvh-images/kernel-images
 root=$(cd "$(dirname "$0")/../.." && pwd)
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/laminar-vmtest
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/rhodamine-vmtest
 host=$(go env GOHOSTARCH)
 
 digest() {

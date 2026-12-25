@@ -9,10 +9,10 @@ use crate::{
 };
 
 /// The HTTP header that carries an envelope.
-pub const FLOW_HEADER: &str = "x-laminar-flow-bin";
+pub const FLOW_HEADER: &str = "x-rhodamine-flow-bin";
 
 const VERSION: u32 = 1;
-const SIGNATURE_DOMAIN: &[u8] = b"laminar/flow/v1\0";
+const SIGNATURE_DOMAIN: &[u8] = b"rhodamine/flow/v1\0";
 const MAX_HEADER_BYTES: usize = 8 << 10;
 /// The size of an IPv6 address and a port.
 const DESTINATION_BYTES: usize = 18;

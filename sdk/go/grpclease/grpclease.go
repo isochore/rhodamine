@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/isoyuki/laminar/sdk/go/lease"
+	"github.com/isochore/rhodamine/sdk/go/lease"
 )
 
 func inbound(ctx context.Context) context.Context {

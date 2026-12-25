@@ -22,7 +22,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 const (

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 // labelView is a label with the names of its compartments.

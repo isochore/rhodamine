@@ -34,22 +34,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/agent"
-	"github.com/isoyuki/laminar/pkg/lattice"
-	"github.com/isoyuki/laminar/pkg/terminal"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/agent"
+	"github.com/isochore/rhodamine/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/terminal"
 )
 
 const (
-	testDictionary = `apiVersion: laminar.yukiku.me/v1alpha1
+	testDictionary = `apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: CompartmentDictionary
 metadata: {name: default}
 spec:
   epoch: 1
   compartments: [{name: CustomerPII, bitIndex: 0}]
 `
-	testPolicy = `apiVersion: laminar.yukiku.me/v1alpha1
+	testPolicy = `apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata: {name: p, namespace: claims}
 spec:
@@ -291,7 +291,7 @@ func TestCompartmentNames(t *testing.T) {
 }
 
 func TestCleanUp(t *testing.T) {
-	const namespace = "laminar-system"
+	const namespace = "rhodamine-system"
 	always := corev1.ContainerRestartPolicyAlways
 	mounts := []corev1.VolumeMount{{Name: "bpf", MountPath: "/sys/fs/bpf"}}
 	agent := corev1.Container{
@@ -403,11 +403,11 @@ func TestCleanUp(t *testing.T) {
 // The command continues when the API server answers again.
 func TestCleanUpRetries(t *testing.T) {
 	node := &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "laminar-system", Name: nodeDaemonSet},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "rhodamine-system", Name: nodeDaemonSet},
 		Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainer}}}}},
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "laminar-system", Name: "node-a", Labels: nodeLabels},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "rhodamine-system", Name: "node-a", Labels: nodeLabels},
 		Spec:       corev1.PodSpec{NodeName: "a", Containers: []corev1.Container{{Name: agentContainer}}},
 	}
 	// The client returns this error before the end of the context, and does not wrap
@@ -433,7 +433,7 @@ func TestCleanUpRetries(t *testing.T) {
 					return c.List(ctx, list, opts...)
 				},
 			}).Build()
-			err := cleanUp(t.Context(), kube, "laminar-system", 1500*time.Millisecond, io.Discard)
+			err := cleanUp(t.Context(), kube, "rhodamine-system", 1500*time.Millisecond, io.Discard)
 			if (err == nil) != (tt.want == nil) {
 				t.Errorf("cleanUp() = %v, want the parts %q", err, tt.want)
 			}
@@ -448,7 +448,7 @@ func TestCleanUpRetries(t *testing.T) {
 
 func TestCleanUpWithoutDaemonSet(t *testing.T) {
 	var log bytes.Buffer
-	if err := cleanUp(t.Context(), fake.NewClientBuilder().Build(), "laminar-system", time.Second, &log); err != nil || !strings.Contains(log.String(), "does not exist") {
+	if err := cleanUp(t.Context(), fake.NewClientBuilder().Build(), "rhodamine-system", time.Second, &log); err != nil || !strings.Contains(log.String(), "does not exist") {
 		t.Errorf("cleanUp() = %v with the output %q, want success and a message", err, log.String())
 	}
 }
@@ -520,7 +520,9 @@ func TestStatus(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			system := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: "laminar-system", Name: name} }
+			system := func(name string) metav1.ObjectMeta {
+				return metav1.ObjectMeta{Namespace: "rhodamine-system", Name: name}
+			}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 				&appsv1.DaemonSet{ObjectMeta: system("node"), Spec: appsv1.DaemonSetSpec{Template: template}, Status: appsv1.DaemonSetStatus{NumberReady: 1, DesiredNumberScheduled: 1}},
 				&appsv1.Deployment{
@@ -529,7 +531,7 @@ func TestStatus(t *testing.T) {
 				},
 				tt.policy, node("a", metav1.ConditionTrue, "StreamOpen"), node("b", metav1.ConditionFalse, v1alpha1.ReasonNodeDeleted),
 			).Build()
-			s, err := readInstallation(t.Context(), kube, "laminar-system")
+			s, err := readInstallation(t.Context(), kube, "rhodamine-system")
 			if err != nil {
 				t.Fatal(err)
 			}

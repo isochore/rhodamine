@@ -9,7 +9,7 @@ import (
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,shortName=fln,categories=laminar
+// +kubebuilder:resource:scope=Cluster,shortName=fln,categories=rhodamine
 // +kubebuilder:printcolumn:name="Connected",type=string,JSONPath=`.status.conditions[?(@.type=="Connected")].status`
 // +kubebuilder:printcolumn:name="Hooks",type=string,JSONPath=`.status.capabilities.hooks`
 // +kubebuilder:printcolumn:name="TaskScope",type=boolean,JSONPath=`.status.capabilities.taskScope`

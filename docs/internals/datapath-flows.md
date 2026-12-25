@@ -81,9 +81,9 @@ A connection in one pod has no entry and usually no socket cookie. The programs 
 Two governed pods cannot share memory through a Unix socket, because no hook sees later changes of it:
 
 * A message with files (`SCM_RIGHTS`) to a different governed pod fails with `EPERM`.
-* `sendfile` and `splice` to a different governed pod fail with `EINVAL`, because they give pages of the sender to the receiver. Programs then usually copy the data. Before Linux 6.5, the programs [cannot see these calls](../limits.md#data-that-laminar-does-not-see).
+* `sendfile` and `splice` to a different governed pod fail with `EINVAL`, because they give pages of the sender to the receiver. Programs then usually copy the data. Before Linux 6.5, the programs [cannot see these calls](../limits.md#data-that-rhodamine-does-not-see).
 
-A Unix socket has no address, so no guard applies to it. A pod without a policy and a process of the node have no label. Data to them and from them [has no label](../limits.md#data-that-laminar-does-not-see).
+A Unix socket has no address, so no guard applies to it. A pod without a policy and a process of the node have no label. Data to them and from them [has no label](../limits.md#data-that-rhodamine-does-not-see).
 
 ### Answers of the kernel
 
@@ -257,7 +257,7 @@ These rules apply to processes:
 | `fork` | The child starts with the label of the parent. If `tasks` has no space, the label joins the pod. |
 | `exec` | The label stays. The process keeps its open files and its environment. |
 | End of a process | Its open calls end, and the entry is deleted. The label of the pod does not get it. |
-| Files, shared memory, Unix sockets, loopback connections between processes of the pod | Laminar does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
+| Files, shared memory, Unix sockets, loopback connections between processes of the pod | Rhodamine does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
 
 If a pod changes from `TaskScope` to a different scope, the labels of its processes and of its open flows join the pod. If a pod changes to `TaskScope`, each new label joins the process and also the pod. This continues until the wire proxy confirms the new policy set, because the proxy and the kernel do not change at the same time.
 
@@ -312,7 +312,7 @@ One number does not identify these volumes:
 * A volume with the same device as the directories of the kubelet, for example a directory of the local disk.
 * A volume in which a different file system is mounted. Its files have more than one device.
 
-The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, or if the node has no process hooks. It also applies if a container of the pod runs before the entries exist. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-laminar-does-not-see).
+The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, or if the node has no process hooks. It also applies if a container of the pod runs before the entries exist. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-rhodamine-does-not-see).
 
 The agent finds a volume by the name of its directory. This is the name of the PersistentVolume for a claim, and the name in the pod for each other volume. If a claim and a different volume have the same name, the controller adds the label of the claim to the initial label. The agent cannot find this case alone, because a block device has no directory there. If the agent finds a name in the directories of two plugins, the label also joins the pod at the registration.
 
@@ -335,7 +335,7 @@ With `Allow`, the packets pass, and the agent reports them.
 
 The agent writes an entry with the flag `PENDING` as soon as the cgroup of the pod exists. The network continues to treat the pod as not registered, but its processes already get labels. A container that starts early and opens a Secret thus has the label when the network opens.
 
-A pod can have a network without the programs in three cases: the DaemonSet does not run yet on a new node, the machine starts again, or the agent cannot run. The label of such a pod does not contain the data of that time, and no later step can find it. The agent thus reports the boot ID of the machine and the start of the enforcement. The start of the enforcement is the time of the pin `enforced` in `/sys/fs/bpf/laminar`. The agent makes this pin one time, so a restart or an update does not change the time. The controller compares both values with the start of each container. [Pods without enforcement](../concepts/policies.md#pods-without-enforcement) describes the condition, and [Taint for new nodes](../installation.md#taint-for-new-nodes) prevents the first case.
+A pod can have a network without the programs in three cases: the DaemonSet does not run yet on a new node, the machine starts again, or the agent cannot run. The label of such a pod does not contain the data of that time, and no later step can find it. The agent thus reports the boot ID of the machine and the start of the enforcement. The start of the enforcement is the time of the pin `enforced` in `/sys/fs/bpf/rhodamine`. The agent makes this pin one time, so a restart or an update does not change the time. The controller compares both values with the start of each container. [Pods without enforcement](../concepts/policies.md#pods-without-enforcement) describes the condition, and [Taint for new nodes](../installation.md#taint-for-new-nodes) prevents the first case.
 
 When the agent loads the programs for the first time, it registers all pods that have a running container, without a policy set. An installation thus does not stop the pods of a cluster. After a restart of the machine, the runtime still lists the containers of the previous boot. They do not run, so this exception does not apply to them.
 
@@ -349,7 +349,7 @@ The option is only for packets that are not TCP. The wire proxy carries the labe
 tcx/egress, packet p in a tunnel:
     if p is TCP, or its inner source is not a governed pod of this node: continue
     label = present label of the pod
-    if p already has an option of Laminar: label = label join its label
+    if p already has an option of Rhodamine: label = label join its label
     if the destination is a governed pod on a node without Geneve and label is not bottom: drop
     add the option (epoch, label, tag); if there is no space for it: drop
 
@@ -385,7 +385,7 @@ If the value `agent.geneve` changes to `false`, the node reports this and stops 
 
 ## Survival of the programs
 
-An eBPF program stays in the kernel while something refers to it. The agent pins the maps, the links, and the programs in `/sys/fs/bpf/laminar`. The guards thus continue if the agent stops, if its container restarts, and if the DaemonSet is deleted.
+An eBPF program stays in the kernel while something refers to it. The agent pins the maps, the links, and the programs in `/sys/fs/bpf/rhodamine`. The guards thus continue if the agent stops, if its container restarts, and if the DaemonSet is deleted.
 
 | Event | State in the kernel |
 | :--- | :--- |
@@ -394,9 +394,9 @@ An eBPF program stays in the kernel while something refers to it. The agent pins
 | The wire proxy stops | Its heartbeat ends. Rules with `FailOpenWithAlert` change after 3 seconds. Redirected connections fail. |
 | The wire proxy starts | It opens the pins, deletes the old labels of flows, and makes its listeners again. |
 | The machine starts again | The BPF file system is empty. All labels in memory are lost. See [Labels and scopes](../limits.md#labels-and-scopes). |
-| Removal | A job removes the links and the maps from each node. Before Linux 6.6, a `clsact` filter stays at each interface of a pod until the pod ends. It finds no pod in the map `pods`, so it applies no guard. See [Remove Laminar](../operations/upgrade.md#remove-laminar). |
+| Removal | A job removes the links and the maps from each node. Before Linux 6.6, a `clsact` filter stays at each interface of a pod until the pod ends. It finds no pod in the map `pods`, so it applies no guard. See [Remove Rhodamine](../operations/upgrade.md#remove-rhodamine). |
 
-Labels are never reset by a restart or an update of Laminar.
+Labels are never reset by a restart or an update of Rhodamine.
 
 ### Change of a memory layout
 
@@ -427,7 +427,7 @@ If the agent stops during the change, the next one finds the temporary names. It
 
 A new version can add fields only at the end of a value, and it must not change the size of a key. For each other change, the agent needs a conversion in `pkg/datapath`, or it does not start. No version needs one yet.
 
-On a kernel with full or lazy preemption, the copy can [lose one label](../limits.md#upgrade-of-laminar).
+On a kernel with full or lazy preemption, the copy can [lose one label](../limits.md#upgrade-of-rhodamine).
 
 ## Capabilities
 

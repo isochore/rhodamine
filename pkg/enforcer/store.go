@@ -1,18 +1,18 @@
 // Package enforcer is the policy decision point for gateways. It implements the
 // Envoy ext_authz API, and it serves the bundle that the Envoy filter needs.
 //
-// Envoy must send all x-laminar-* headers, and the headers that replace the
+// Envoy must send all x-rhodamine-* headers, and the headers that replace the
 // method, to the enforcer. Do not exclude them in allowed_headers or
 // disallowed_headers. A guard with an MCP tool condition also needs
 // with_request_body. These per-route context_extensions select the checks:
 //
-//   - laminar.sink: names of sink guards, <namespace>/<policy>/<guard>, with a
+//   - rhodamine.sink: names of sink guards, <namespace>/<policy>/<guard>, with a
 //     comma between them. If a request has an envelope, the target of one guard must
 //     have the address of the gateway. Otherwise a server could use the envelopes
 //     that it receives at the gateway.
-//   - laminar.route: the name of the route in Cedar and OPA. It is necessary if
+//   - rhodamine.route: the name of the route in Cedar and OPA. It is necessary if
 //     the enforcer has a policy directory.
-//   - laminar.mode: "internal" (default) denies a request without an envelope,
+//   - rhodamine.mode: "internal" (default) denies a request without an envelope,
 //     "optional" gives it the external label, and "ingress" gives the external
 //     label to each request and ignores envelopes. Use "ingress" only for traffic
 //     from outside the cluster.
@@ -35,8 +35,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 // sinkGuard is a guard and the policy set with its addresses.

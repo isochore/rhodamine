@@ -31,7 +31,7 @@ A receiver ignores a protobuf field that it does not know. The authentication do
 A protobuf message has more than one correct encoding. The authentication thus covers a separate byte string, which has exactly one form:
 
 ```text
-"laminar/flow/v1" | 0x00                   16 bytes
+"rhodamine/flow/v1" | 0x00                   16 bytes
 usage                                       1    u8
 key_epoch                                   4    u32
 label                                      16
@@ -139,13 +139,13 @@ If the cache is full, the receiver rejects the message. It does not remove an ol
 
 | Protocol | Place | Encoding of the envelope |
 | :--- | :--- | :--- |
-| HTTP/1.1, HTTP/2 | Header `x-laminar-flow-bin` | Base64 without padding |
-| gRPC | Metadata `x-laminar-flow-bin`, which is the same header | Base64 without padding |
-| MCP, A2A in the body | Member `me.yukiku.laminar/flow` | Base64 without padding |
-| CloudEvents over HTTP, binary mode | Header `ce-laminarflow` | Base64 with padding |
-| CloudEvents over HTTP, structured and batch mode | Attribute `laminarflow` | Base64 with padding |
-| Kafka | Record header `x-laminar-flow-bin` | Protobuf bytes |
-| NATS | Message header `x-laminar-flow-bin` | Base64 with padding |
+| HTTP/1.1, HTTP/2 | Header `x-rhodamine-flow-bin` | Base64 without padding |
+| gRPC | Metadata `x-rhodamine-flow-bin`, which is the same header | Base64 without padding |
+| MCP, A2A in the body | Member `io.github.isochore.rhodamine/flow` | Base64 without padding |
+| CloudEvents over HTTP, binary mode | Header `ce-rhodamineflow` | Base64 with padding |
+| CloudEvents over HTTP, structured and batch mode | Attribute `rhodamineflow` | Base64 with padding |
+| Kafka | Record header `x-rhodamine-flow-bin` | Protobuf bytes |
+| NATS | Message header `x-rhodamine-flow-bin` | Base64 with padding |
 
 Base64 has the standard alphabet with `+` and `/`. A receiver of the first three rows also accepts padding. gRPC uses the suffix `-bin` for binary metadata, so a gRPC library decodes the header itself.
 
@@ -155,15 +155,15 @@ A message with two envelopes in one place is not valid. A sender removes all ear
 
 | Header | Direction | Meaning |
 | :--- | :--- | :--- |
-| `x-laminar-lease` | Wire proxy to the application, and back in outbound requests | ID of the lease: 32 hexadecimal digits |
-| `x-laminar-declassify` | Declassifier to its proxy | Request for a smaller change of the label |
-| `x-laminar-declassifier-uri` | Gateway or proxy to the client, with status 428 | URI of the declassifier |
-| `x-laminar-label-secrecy`, `x-laminar-label-integrity` | Enforcer to the upstream | Tier as a decimal number |
-| `x-laminar-label-compartments` | Enforcer to the upstream | Names of the compartments, with a comma between them |
-| `x-laminar-label-workload` | Enforcer to the upstream | Workload ID of the source |
-| `x-laminar-label-declassified` | Enforcer to the upstream | `true` or `false` |
+| `x-rhodamine-lease` | Wire proxy to the application, and back in outbound requests | ID of the lease: 32 hexadecimal digits |
+| `x-rhodamine-declassify` | Declassifier to its proxy | Request for a smaller change of the label |
+| `x-rhodamine-declassifier-uri` | Gateway or proxy to the client, with status 428 | URI of the declassifier |
+| `x-rhodamine-label-secrecy`, `x-rhodamine-label-integrity` | Enforcer to the upstream | Tier as a decimal number |
+| `x-rhodamine-label-compartments` | Enforcer to the upstream | Names of the compartments, with a comma between them |
+| `x-rhodamine-label-workload` | Enforcer to the upstream | Workload ID of the source |
+| `x-rhodamine-label-declassified` | Enforcer to the upstream | `true` or `false` |
 
-Each proxy, the enforcer, and the Envoy filter remove all headers with the prefix `x-laminar-` that come from outside, after they read them. An application thus cannot send its own value to a different workload.
+Each proxy, the enforcer, and the Envoy filter remove all headers with the prefix `x-rhodamine-` that come from outside, after they read them. An application thus cannot send its own value to a different workload.
 
 ### Stored messages
 
@@ -238,7 +238,7 @@ The time is 1,800,000,000,000 ms, and the key epoch is 7. The authenticated byte
 
 | Offset | Bytes | Value |
 | :--- | :--- | :--- |
-| 0 | `6c616d696e61722f666c6f772f7631 00` | `laminar/flow/v1` and a zero |
+| 0 | `6c616d696e61722f666c6f772f7631 00` | `rhodamine/flow/v1` and a zero |
 | 16 | `00` | Usage `LIVE` |
 | 17 | `00000007` | Key epoch |
 | 21 | `c0400204800000018000000000000021` | Label |
@@ -273,7 +273,7 @@ HMAC-SHA2-256(message)= 606152b5a6e5971f54aad96f899202c309a1260ad6fa4e0443f7b992
 The envelope with the signature has 224 bytes in protobuf, and starts with `08 01 18 07 22 10 c0 40`. The usage is 0, so the protobuf encoding does not contain field 2. The header is thus:
 
 ```text
-x-laminar-flow-bin: CAEYByIQwEACBIAAAAGAAAAAAAAAISiAoPHCsTQyEBAREhMUFRYXGBkaGxwdHh86IC7S...
+x-rhodamine-flow-bin: CAEYByIQwEACBIAAAAGAAAAAAAAAISiAoPHCsTQyEBAREhMUFRYXGBkaGxwdHh86IC7S...
 ```
 
 The first live envelope in the list `verify` of the file has the full value. With the MAC in place of the signature, the envelope has 192 bytes.

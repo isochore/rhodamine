@@ -62,16 +62,16 @@
     {"name": "not_ascii_in_a_different_header", "method": "GET", "headers": {"x-other": "\u00e9"}, "want": ["GET"]}
   ],
   "is_reserved": [
-    {"name": "x-laminar-lease", "want": true},
-    {"name": "x_laminar_label_workload", "want": true},
-    {"name": "x-laminar_lease", "want": true},
-    {"name": "x.laminar~lease", "want": true},
-    {"name": "x-laminar-", "want": true},
-    {"name": "x-laminar", "want": false},
-    {"name": "x-laminarxlease", "want": false},
+    {"name": "x-rhodamine-lease", "want": true},
+    {"name": "x_rhodamine_label_workload", "want": true},
+    {"name": "x-rhodamine_lease", "want": true},
+    {"name": "x.rhodamine~lease", "want": true},
+    {"name": "x-rhodamine-", "want": true},
+    {"name": "x-rhodamine", "want": false},
+    {"name": "x-rhodaminexlease", "want": false},
     {"name": "x-lamina_-lease", "want": false},
-    {"name": "x0laminar-lease", "want": false},
-    {"name": "my-x-laminar-lease", "want": false}
+    {"name": "x0rhodamine-lease", "want": false},
+    {"name": "my-x-rhodamine-lease", "want": false}
   ],
   "guard_applies": [
     {"name": "no_condition", "http_methods": [], "mcp_tools": [], "methods": ["GET"], "tools": [], "want": true},
@@ -99,6 +99,6 @@
   ],
   "declassifier_uri": [
     {"namespace": "claims-prod", "name": "validator", "endpoint": "http://validator.claims-prod.svc.cluster.local:8080/", "want": "http://validator.claims-prod.svc.cluster.local:8080/"},
-    {"namespace": "claims-prod", "name": "validator", "endpoint": "", "want": "/apis/laminar.yukiku.me/v1alpha1/namespaces/claims-prod/declassifierbindings/validator"}
+    {"namespace": "claims-prod", "name": "validator", "endpoint": "", "want": "/apis/rhodamine.isochore.github.io/v1alpha1/namespaces/claims-prod/declassifierbindings/validator"}
   ]
 }

@@ -1,4 +1,4 @@
-# Contributing to Laminar
+# Contributing to Rhodamine
 
 Don't report a vulnerability here. Follow [SECURITY.md](SECURITY.md).
 
@@ -13,13 +13,13 @@ Open an issue first if your change affects one of these:
 
 For a small correction, open a pull request directly.
 
-Laminar has one maintainer, so an answer can take time. [GOVERNANCE.md](GOVERNANCE.md) describes how decisions happen.
+Rhodamine has one maintainer, so an answer can take time. [GOVERNANCE.md](GOVERNANCE.md) describes how decisions happen.
 
 ## Set up your machine
 
 You need `make`, Go 1.26, a stable Rust toolchain, [golangci-lint](https://golangci-lint.run) 2, and [Helm](https://helm.sh). The Python SDK needs [uv](https://docs.astral.sh/uv/).
 
-The eBPF programs, the agent, and the wire proxy need Linux. On macOS, install [Lima](https://lima-vm.io) 2 and put `hack/linux.sh` before a command. The script makes the virtual machine `laminar-dev` when you first use it, and runs the command there. On Linux, it runs the command directly. The targets of `make` use the script when they need it.
+The eBPF programs, the agent, and the wire proxy need Linux. On macOS, install [Lima](https://lima-vm.io) 2 and put `hack/linux.sh` before a command. The script makes the virtual machine `rhodamine-dev` when you first use it, and runs the command there. On Linux, it runs the command directly. The targets of `make` use the script when they need it.
 
 ```sh
 hack/linux.sh uname -s

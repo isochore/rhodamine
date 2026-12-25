@@ -20,7 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 func newSVID(t *testing.T, ca authority, id string) *x509svid.SVID {
@@ -56,7 +56,7 @@ func TestSPIFFE(t *testing.T) {
 	domain := spiffeid.RequireTrustDomainFromString("example.org")
 	bundle := x509bundle.FromX509Authorities(domain, []*x509.Certificate{ca.certificate})
 	opts := testOptions(nil)
-	opts.SPIFFE = &SPIFFE{SVID: newSVID(t, ca, "spiffe://example.org/laminar/controller"), Bundle: bundle, TrustDomain: domain}
+	opts.SPIFFE = &SPIFFE{SVID: newSVID(t, ca, "spiffe://example.org/rhodamine/controller"), Bundle: bundle, TrustDomain: domain}
 	if opts.Listener, err = (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -82,13 +82,13 @@ func TestSPIFFE(t *testing.T) {
 		role pb.Hello_Role
 		want codes.Code
 	}{
-		{"node", newSVID(t, ca, "spiffe://example.org/laminar/node/spiffe-1"), pb.Hello_ROLE_NODE, codes.OK},
-		{"gateway", newSVID(t, ca, "spiffe://example.org/laminar/gateway"), pb.Hello_ROLE_GATEWAY, codes.OK},
-		{"node_as_gateway", newSVID(t, ca, "spiffe://example.org/laminar/node/spiffe-1"), pb.Hello_ROLE_GATEWAY, codes.PermissionDenied},
-		{"node_absent", newSVID(t, ca, "spiffe://example.org/laminar/node/absent"), pb.Hello_ROLE_NODE, codes.PermissionDenied},
-		{"node_with_path", newSVID(t, ca, "spiffe://example.org/laminar/node/spiffe-1/x"), pb.Hello_ROLE_NODE, codes.PermissionDenied},
+		{"node", newSVID(t, ca, "spiffe://example.org/rhodamine/node/spiffe-1"), pb.Hello_ROLE_NODE, codes.OK},
+		{"gateway", newSVID(t, ca, "spiffe://example.org/rhodamine/gateway"), pb.Hello_ROLE_GATEWAY, codes.OK},
+		{"node_as_gateway", newSVID(t, ca, "spiffe://example.org/rhodamine/node/spiffe-1"), pb.Hello_ROLE_GATEWAY, codes.PermissionDenied},
+		{"node_absent", newSVID(t, ca, "spiffe://example.org/rhodamine/node/absent"), pb.Hello_ROLE_NODE, codes.PermissionDenied},
+		{"node_with_path", newSVID(t, ca, "spiffe://example.org/rhodamine/node/spiffe-1/x"), pb.Hello_ROLE_NODE, codes.PermissionDenied},
 		{"workload", newSVID(t, ca, "spiffe://example.org/ns/default/sa/app"), pb.Hello_ROLE_NODE, codes.PermissionDenied},
-		{"other_ca", newSVID(t, other, "spiffe://example.org/laminar/node/spiffe-1"), pb.Hello_ROLE_NODE, codes.Unavailable},
+		{"other_ca", newSVID(t, other, "spiffe://example.org/rhodamine/node/spiffe-1"), pb.Hello_ROLE_NODE, codes.Unavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

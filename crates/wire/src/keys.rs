@@ -86,7 +86,7 @@ impl NodeKey {
     /// The public key with the proof that `node` has the private key.
     fn report(&self, node: &str) -> PublicKey {
         let mut key = self.public.clone();
-        let mut message = b"laminar/node-key/v1\0".to_vec();
+        let mut message = b"rhodamine/node-key/v1\0".to_vec();
         message.push(key.usage as u8);
         message.extend(key.epoch.to_be_bytes());
         message.extend(node.as_bytes());

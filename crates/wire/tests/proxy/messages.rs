@@ -83,7 +83,7 @@ async fn guard_on_a_tool_selects_calls() {
     let (status, body) = text(send(&mut http, rpc("read")).await).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        !body.contains("laminar"),
+        !body.contains("rhodamine"),
         "an external host gets no label: {body}"
     );
     assert_eq!(
@@ -128,7 +128,7 @@ async fn copy_in_a_body_has_no_destination() {
         assert_eq!(answer.status(), StatusCode::OK);
         let (header, body) = requests.recv().await.unwrap();
         let mut body: Value = serde_json::from_slice(&body).unwrap();
-        let value = &mut body["params"]["_meta"]["me.yukiku.laminar/flow"];
+        let value = &mut body["params"]["_meta"]["io.github.isochore.rhodamine/flow"];
         let mut copy = lattice::decode_header(value.as_str().unwrap().as_bytes()).unwrap();
         let sent = lattice::decode_header(header.as_bytes()).unwrap();
         assert_eq!((copy.destination.len(), sent.destination.len()), (0, 18));
@@ -910,7 +910,7 @@ async fn declassifier_lowers_the_label() {
                 .send((head.headers.clone(), output.clone()))
                 .unwrap();
             Response::builder()
-                .header("x-laminar-declassify", "secrecy=32")
+                .header("x-rhodamine-declassify", "secrecy=32")
                 .header("content-type", kind)
                 .body(web::full(output))
                 .unwrap()
@@ -961,7 +961,7 @@ async fn declassifier_lowers_the_label() {
             ("ce-specversion", "1.0"),
             ("ce-source", "/a"),
             ("ce-id", "1"),
-            ("ce-laminarflow", &envelope),
+            ("ce-rhodamineflow", &envelope),
             ("content-type", "text/plain"),
         ];
         if is_reversed {
@@ -1023,7 +1023,8 @@ async fn declassifier_lowers_the_label() {
     let envelope = host
         .node
         .sign(&pod, Usage::Live, Label::BOTTOM, binding, None);
-    let flow = json!({"me.yukiku.laminar/flow": lattice::encode_header(&envelope.unwrap())});
+    let flow =
+        json!({"io.github.isochore.rhodamine/flow": lattice::encode_header(&envelope.unwrap())});
     let mut call = rpc("read");
     let body = call.body_mut().collect().await.unwrap().to_bytes();
     let mut body: Value = serde_json::from_slice(&body).unwrap();
@@ -1094,7 +1095,7 @@ async fn declassifier_lowers_the_label() {
     assert!(
         response
             .headers()
-            .contains_key("x-laminar-declassifier-uri")
+            .contains_key("x-rhodamine-declassifier-uri")
     );
     assert_eq!(text(response).await.0, StatusCode::PRECONDITION_REQUIRED);
 }
@@ -1130,7 +1131,7 @@ async fn declassifier_gets_the_label_at_the_end_of_its_input() {
     let request = request.body(body).unwrap();
     let answer = tokio::spawn(async move { text(send(&mut http, request).await).await });
     sender.send(Frame::data("a ".into())).await.unwrap();
-    let both = "laminar_wire_http_requests_total 2\n";
+    let both = "rhodamine_wire_http_requests_total 2\n";
     while !host.node.metrics.text().contains(both) {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
@@ -1198,11 +1199,11 @@ async fn events_in_answers_carry_labels() {
         let (head, stored) = send(&mut to_server, get("/")).await.into_parts();
         let stored = stored.collect().await.unwrap().to_bytes();
         let text = format!("{:?} {stored:?}", head.headers);
-        assert!(text.contains("laminarflow"), "{text}");
+        assert!(text.contains("rhodamineflow"), "{text}");
         *answer.lock().unwrap() = (head.headers, stored);
         let (head, got) = send(&mut to_broker, get("/")).await.into_parts();
         assert_eq!(got.collect().await.unwrap().to_bytes(), body);
-        assert!(!head.headers.contains_key("ce-laminarflow"));
+        assert!(!head.headers.contains_key("ce-rhodamineflow"));
         assert_eq!(client.label().compartments, PII.compartments);
 
         // The proxy cannot find the attribute in this format.

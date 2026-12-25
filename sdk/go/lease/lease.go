@@ -12,7 +12,7 @@ import (
 )
 
 // Header is the HTTP header and the gRPC metadata key of a lease.
-const Header = "x-laminar-lease"
+const Header = "x-rhodamine-lease"
 
 type contextKey struct{}
 

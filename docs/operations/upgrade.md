@@ -1,6 +1,6 @@
 # Upgrade
 
-This document describes the upgrade, the rollback, and the removal of Laminar, and what the pods of the cluster see at each step. The commands use the Helm release `laminar` in the namespace `laminar-system`.
+This document describes the upgrade, the rollback, and the removal of Rhodamine, and what the pods of the cluster see at each step. The commands use the Helm release `rhodamine` in the namespace `rhodamine-system`.
 
 ## Before an upgrade
 
@@ -9,7 +9,7 @@ This document describes the upgrade, the rollback, and the removal of Laminar, a
 3. Make sure that all components and nodes operate. The exit status is 0 if they do:
 
    ```sh
-   laminarctl status
+   rhodaminectl status
    ```
 
 4. Make sure that the nodes can get the images of the new version. While a pod `node` waits for its image, its node has no wire proxy.
@@ -20,7 +20,7 @@ This document describes the upgrade, the rollback, and the removal of Laminar, a
 Update the CustomResourceDefinitions first. Helm installs the files in the directory `crds` of a chart, but it does not change them in an upgrade:
 
 ```sh
-helm show crds deploy/helm/laminar | kubectl apply --server-side --force-conflicts -f -
+helm show crds deploy/helm/rhodamine | kubectl apply --server-side --force-conflicts -f -
 ```
 
 `--force-conflicts` is necessary, because the first installation made Helm the owner of the fields.
@@ -28,10 +28,10 @@ helm show crds deploy/helm/laminar | kubectl apply --server-side --force-conflic
 Then upgrade the release with your values:
 
 ```sh
-helm upgrade laminar deploy/helm/laminar --namespace laminar-system --values values.yaml
-kubectl rollout status deployment/controller --namespace laminar-system
-kubectl rollout status daemonset/node --namespace laminar-system --timeout 1h
-laminarctl status
+helm upgrade rhodamine deploy/helm/rhodamine --namespace rhodamine-system --values values.yaml
+kubectl rollout status deployment/controller --namespace rhodamine-system
+kubectl rollout status daemonset/node --namespace rhodamine-system --timeout 1h
+rhodaminectl status
 ```
 
 Kubernetes changes the DaemonSet `node` on one node after the other. `node.maxUnavailable` permits more nodes at the same time. Each node needs about 10 seconds, and up to `wire.drainSeconds` more if connections are open. In a cluster with 100 nodes, use for example `10%`. The enforcer and the controller are Deployments with two replicas, so one replica answers while the other one starts.
@@ -55,7 +55,7 @@ Helm starts the change of steps 2, 3, and 4 at the same time. This is safe, beca
 | :--- | :--- |
 | Controller to agent, controller to enforcer | The messages are protobuf messages. A component ignores a field that it does not know. A field number does not change its meaning. |
 | Agent to wire proxy | Both are in one pod, so a node has the same version of both. The agent starts first and stops last. |
-| Wire proxy to the wire proxy, the enforcer, or the Envoy filter on a different node | The tunnel has the protocol name `laminar/1`, and an envelope has the version 1. A receiver rejects a different value, and the flow fails. |
+| Wire proxy to the wire proxy, the enforcer, or the Envoy filter on a different node | The tunnel has the protocol name `rhodamine/1`, and an envelope has the version 1. A receiver rejects a different value, and the flow fails. |
 | Agent to the programs in the kernel | The new agent replaces the programs and uses their maps again. See [Labels and connections](#labels-and-connections). |
 
 A component also ignores a new field if the field is part of a guard. If a policy uses such a field before the end of the upgrade, the old nodes apply the guard without it.
@@ -99,9 +99,9 @@ The new proxy has new keys. The other nodes reject its connections until the con
 
 ### Labels and connections
 
-The programs and the maps are pinned in `/sys/fs/bpf/laminar`, so they operate without the agent. The new agent replaces each program in one step, or attaches the new program before it removes the old one. No packet passes without a check. The labels of pods are in the maps and stay.
+The programs and the maps are pinned in `/sys/fs/bpf/rhodamine`, so they operate without the agent. The new agent replaces each program in one step, or attaches the new program before it removes the old one. No packet passes without a check. The labels of pods are in the maps and stay.
 
-The agent also reads its last configuration from `/run/laminar`. It can thus register new pods before it has a connection to the controller.
+The agent also reads its last configuration from `/run/rhodamine`. It can thus register new pods before it has a connection to the controller.
 
 If the agent cannot load the new programs, it puts the earlier programs and maps back and stops. The pods that run keep their labels and guards.
 
@@ -111,7 +111,7 @@ If a new version changes the layout of a map, the agent makes a new map and copi
 
 A change of a map also ends the open connections of the node that go through the wire proxy. With the chart, each upgrade ends these connections, because the wire proxy stops too.
 
-On a kernel with full or lazy preemption, one operation can lose its label during this copy. [Limits](../limits.md#upgrade-of-laminar) describes the condition. This command on a node shows the preemption of the kernel. If it shows no line, the kernel has neither mode:
+On a kernel with full or lazy preemption, one operation can lose its label during this copy. [Limits](../limits.md#upgrade-of-rhodamine) describes the condition. This command on a node shows the preemption of the kernel. If it shows no line, the kernel has neither mode:
 
 ```sh
 grep -E '^CONFIG_PREEMPT(_LAZY|_DYNAMIC)?=' /boot/config-"$(uname -r)"
@@ -129,7 +129,7 @@ The DaemonSet stops at the first node that is not ready, so the other nodes keep
 | :--- | :--- | :--- | :--- |
 | The node cannot get the image. | The pod `node` has the status `Init:ImagePullBackOff`. | Flows that need the proxy and DNS queries of governed pods get `connection refused`. New pods have no network. | [Roll back](#roll-back), or make the image available. |
 | No controller operates. | The pod `node` runs, but is not ready. | Requests through the proxy get the HTTP status 502, and other connections through it are closed, because the new keys do not arrive. DNS operates. New pods get a network, and the policies of their namespace from the saved configuration. | Correct the controllers. The rollout then continues without an operation from you. |
-| The new agent cannot start. | The init container `agent` starts again and again. | The same as for the first cause. | Read [its error](troubleshooting.md#the-pod-node-of-laminar-does-not-start), and roll back. |
+| The new agent cannot start. | The init container `agent` starts again and again. | The same as for the first cause. | Read [its error](troubleshooting.md#the-pod-node-of-rhodamine-does-not-start), and roll back. |
 
 In a test of the first and the third cause, the node operated again 4 s after the start of `helm rollback`.
 
@@ -138,7 +138,7 @@ A node that you drain during the upgrade also gets the new version, because the 
 ## Roll back
 
 ```sh
-helm rollback laminar --namespace laminar-system
+helm rollback rhodamine --namespace rhodamine-system
 ```
 
 Obey these rules:
@@ -156,7 +156,7 @@ For the last case, install the version that you left again, or a corrected versi
 
 A change that removes a compartment, or gives it a different bit, needs a higher `spec.epoch`. [Compartments](../concepts/labels.md#compartments) describes the rules. This change does not need an upgrade.
 
-1. Make sure that all nodes are connected. `laminarctl status` shows this. A node without a connection keeps the old bits, and the other nodes reject its labels after a second change.
+1. Make sure that all nodes are connected. `rhodaminectl status` shows this. A node without a connection keeps the old bits, and the other nodes reject its labels after a second change.
 2. Make sure that the condition `Accepted` of each policy is true:
 
    ```sh
@@ -190,17 +190,17 @@ If no other bit is free, release the reserved bits:
 
 1. Delete all governed pods of the cluster, and do not start one before step 4 is complete. A label with a reserved bit is then in no memory.
 2. Save the `CompartmentDictionary` in a file, and delete the object.
-3. Delete the Secret `dictionary-epochs` in `laminar-system`.
+3. Delete the Secret `dictionary-epochs` in `rhodamine-system`.
 4. Change the compartments in the file, increase `spec.epoch` by 1, and create the object.
 
 The consumers reject the messages that your brokers have from before the change.
 
-## Remove Laminar
+## Remove Rhodamine
 
 > [!WARNING]
-> The removal stops all guards and removes all labels. If you install Laminar again, the pods that run get only the labels of their Secrets and volumes. They do not get those of their earlier network traffic. Start such pods again after the new installation.
+> The removal stops all guards and removes all labels. If you install Rhodamine again, the pods that run get only the labels of their Secrets and volumes. They do not get those of their earlier network traffic. Start such pods again after the new installation.
 
-1. Delete the policies. The guards stop, and the controller deletes the ConfigMap `laminar-interception-ca` from each namespace:
+1. Delete the policies. The guards stop, and the controller deletes the ConfigMap `rhodamine-interception-ca` from each namespace:
 
    ```sh
    kubectl delete flowlatticepolicies --all --all-namespaces
@@ -211,61 +211,61 @@ The consumers reject the messages that your brokers have from before the change.
 4. Remove the release:
 
    ```sh
-   helm uninstall laminar --namespace laminar-system
+   helm uninstall rhodamine --namespace rhodamine-system
    ```
 
-   Before Helm deletes the DaemonSet, the Job `cleanup` runs `laminarctl cleanup`. This command replaces each pod `node` with a pod that only removes the pinned programs and maps. When all nodes are clean, it deletes the DaemonSet. The enforcement on a node stops when its programs are removed. The pods keep their network. Open connections through the wire proxy get `wire.drainSeconds` to complete.
+   Before Helm deletes the DaemonSet, the Job `cleanup` runs `rhodaminectl cleanup`. This command replaces each pod `node` with a pod that only removes the pinned programs and maps. When all nodes are clean, it deletes the DaemonSet. The enforcement on a node stops when its programs are removed. The pods keep their network. Open connections through the wire proxy get `wire.drainSeconds` to complete.
 5. Delete the objects that Helm does not own:
 
    ```sh
-   kubectl delete namespace laminar-system
-   kubectl delete crd compartmentdictionaries.laminar.yukiku.me declassifierbindings.laminar.yukiku.me \
-     flowlatticepolicies.laminar.yukiku.me flownodes.laminar.yukiku.me
+   kubectl delete namespace rhodamine-system
+   kubectl delete crd compartmentdictionaries.rhodamine.isochore.github.io declassifierbindings.rhodamine.isochore.github.io \
+     flowlatticepolicies.rhodamine.isochore.github.io flownodes.rhodamine.isochore.github.io
    ```
 
 These objects stay after step 4:
 
 | Object | Content |
 | :--- | :--- |
-| Secrets `controller-ca`, `geneve-key`, `interception-ca`, `dictionary-epochs`, and the ConfigMap `ca` in `laminar-system` | Keys, the last epochs of the dictionary, and its removed compartments. The controller made them. |
+| Secrets `controller-ca`, `geneve-key`, `interception-ca`, `dictionary-epochs`, and the ConfigMap `ca` in `rhodamine-system` | Keys, the last epochs of the dictionary, and its removed compartments. The controller made them. |
 | CustomResourceDefinitions, and all objects of these types | The dictionary, the bindings, and a `FlowNode` for each node with its public keys. If you delete a CustomResourceDefinition, Kubernetes deletes its objects. |
-| Annotations of Secrets and PersistentVolumeClaims | The labels that you gave to them. They have no effect without Laminar. |
+| Annotations of Secrets and PersistentVolumeClaims | The labels that you gave to them. They have no effect without Rhodamine. |
 | Before Linux 6.6, a `clsact` filter at the interfaces of each pod that was governed | The filter has no effect. It stays until the pod ends. |
 | `net.ipv4.tcp_tw_reuse` in the network of each pod that was governed | The value 1, until the pod ends. See [New connections of a pod](../limits.md#new-connections-of-a-pod). |
 
-No object of Laminar has a finalizer, so the sequence of the deletions cannot block a namespace.
+No object of Rhodamine has a finalizer, so the sequence of the deletions cannot block a namespace.
 
-Keep the Secret `dictionary-epochs` and the `FlowNode` objects if you install Laminar again and your brokers have messages with labels. Without the `FlowNode` objects, the consumers reject these messages.
+Keep the Secret `dictionary-epochs` and the `FlowNode` objects if you install Rhodamine again and your brokers have messages with labels. Without the `FlowNode` objects, the consumers reject these messages.
 
 ### A node that is not clean
 
 If a node does not answer, the Job fails after 4 minutes. Helm then keeps the release, and the DaemonSet stays with the pods that only remove the programs. No agent runs in this condition. This command continues the work and shows the names of the nodes that are not clean:
 
 ```sh
-laminarctl cleanup
+rhodaminectl cleanup
 ```
 
 When the command completes, start `helm uninstall` again.
 
-A node also needs more than 4 minutes if `wire.drainSeconds` is long and a connection stays open. The option `--timeout` of `helm uninstall` does not change the limit of the Job. Use `laminarctl cleanup --timeout` with a longer time.
+A node also needs more than 4 minutes if `wire.drainSeconds` is long and a connection stays open. The option `--timeout` of `helm uninstall` does not change the limit of the Job. Use `rhodaminectl cleanup --timeout` with a longer time.
 
-To keep Laminar in place of the removal, wait until the command completes, and then restore the release. `helm upgrade` is not possible after a removal that failed. Use the number of the revision that has the status `uninstalling`:
+To keep Rhodamine in place of the removal, wait until the command completes, and then restore the release. `helm upgrade` is not possible after a removal that failed. Use the number of the revision that has the status `uninstalling`:
 
 ```sh
-helm history laminar --namespace laminar-system
-helm rollback laminar 2 --namespace laminar-system
+helm history rhodamine --namespace rhodamine-system
+helm rollback rhodamine 2 --namespace rhodamine-system
 ```
 
 If a node cannot run the pod, remove the release without the Job:
 
 ```sh
-helm uninstall laminar --namespace laminar-system --no-hooks
+helm uninstall rhodamine --namespace rhodamine-system --no-hooks
 ```
 
 The kernel of the node then continues to apply the last rules, and new pods have no network. Remove the programs on the node itself as root, or restart the machine:
 
 ```sh
-rm -r /sys/fs/bpf/laminar /run/laminar
+rm -r /sys/fs/bpf/rhodamine /run/rhodamine
 ```
 
 Before Linux 6.6, this command does not stop the filter at the interfaces of the governed pods, which can drop data from `sendfile` and `splice`. Delete these pods, or restart the machine.

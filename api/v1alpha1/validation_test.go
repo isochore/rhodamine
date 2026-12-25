@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 var kube client.Client
@@ -33,7 +33,7 @@ func run(m *testing.M) int {
 		version = "v1.37.0"
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:           []string{"../../deploy/helm/laminar/crds"},
+		CRDDirectoryPaths:           []string{"../../deploy/helm/rhodamine/crds"},
 		ErrorIfCRDPathMissing:       true,
 		DownloadBinaryAssets:        true,
 		DownloadBinaryAssetsVersion: version,
@@ -58,7 +58,7 @@ func run(m *testing.M) int {
 
 const (
 	dictionary = `
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: CompartmentDictionary
 metadata: {name: default}
 spec:
@@ -70,7 +70,7 @@ spec:
   - {namespace: claims-prod, maxIntegrityUpgradeTo: 128, minSecrecyFloor: 64, removableCompartments: []}
 `
 	binding = `
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: DeclassifierBinding
 metadata: {name: settlement-webhook-validator, namespace: default}
 spec:
@@ -82,7 +82,7 @@ spec:
   permittedTransforms: {maxIntegrityUpgradeTo: 128, minSecrecyFloor: 64, removableCompartments: []}
 `
 	policy = `
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata: {name: claims-agent-protection, namespace: default}
 spec:

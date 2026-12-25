@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package e2e tests Laminar in a Kubernetes cluster. It installs the chart, runs
+// Package e2e tests Rhodamine in a Kubernetes cluster. It installs the chart, runs
 // the tests, and removes the release.
 //
 // KUBECONFIG selects the cluster and is necessary. REGISTRY and VERSION select the
@@ -41,15 +41,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 const (
-	systemNamespace    = "laminar-system"
+	systemNamespace    = "rhodamine-system"
 	collectorNamespace = "e2e-collector"
 	// owned is the label of each namespace that the tests make and delete. Its value is
 	// system for the namespace of the release, and test for all others.
-	owned = "laminar.yukiku.me/e2e"
+	owned = "rhodamine.isochore.github.io/e2e"
 )
 
 var (
@@ -66,12 +66,12 @@ var (
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 	if err := install(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "installing Laminar:", err)
+		fmt.Fprintln(os.Stderr, "installing Rhodamine:", err)
 		os.Exit(1)
 	}
 	code := m.Run()
 	if err := uninstall(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "removing Laminar:", err)
+		fmt.Fprintln(os.Stderr, "removing Rhodamine:", err)
 		os.Exit(1)
 	}
 	os.Exit(code)
@@ -81,7 +81,7 @@ func install(ctx context.Context) error {
 	if os.Getenv("KUBECONFIG") == "" {
 		return errors.New("KUBECONFIG is not set")
 	}
-	registry, version := cmp.Or(os.Getenv("REGISTRY"), "ghcr.io/isoyuki/laminar"), cmp.Or(os.Getenv("VERSION"), "devel")
+	registry, version := cmp.Or(os.Getenv("REGISTRY"), "ghcr.io/isochore/rhodamine"), cmp.Or(os.Getenv("VERSION"), "devel")
 	image = registry + "/e2e:" + version
 	log.SetLogger(logr.Discard())
 
@@ -137,7 +137,7 @@ func install(ctx context.Context) error {
 	}
 	stop := traffic(ctx)
 	args := []string{
-		"upgrade", "--install", "laminar", "../../deploy/helm/laminar", "--namespace", systemNamespace, "--wait", "--timeout", "5m",
+		"upgrade", "--install", "rhodamine", "../../deploy/helm/rhodamine", "--namespace", systemNamespace, "--wait", "--timeout", "5m",
 		"--set", "image.repository=" + registry, "--set", "image.tag=" + version,
 		"--set", "agent.env[0].name=OTEL_EXPORTER_OTLP_ENDPOINT",
 		"--set", "agent.env[0].value=http://collector." + collectorNamespace + ".svc:4317",
@@ -153,7 +153,7 @@ func install(ctx context.Context) error {
 	return err
 }
 
-// traffic sends requests between two pods that started before Laminar. The result ends
+// traffic sends requests between two pods that started before Rhodamine. The result ends
 // them and returns an error if one of them failed.
 func traffic(ctx context.Context) (stop func() error) {
 	in, end := io.Pipe()
@@ -206,7 +206,7 @@ func uninstall(ctx context.Context) error {
 	if err := kube.Delete(ctx, dictionary); err != nil {
 		return err
 	}
-	if err := helm(ctx, "uninstall", "laminar", "--namespace", systemNamespace, "--wait", "--timeout", "5m"); err != nil {
+	if err := helm(ctx, "uninstall", "rhodamine", "--namespace", systemNamespace, "--wait", "--timeout", "5m"); err != nil {
 		return err
 	}
 	for _, node := range nodes {
@@ -214,7 +214,7 @@ func uninstall(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		out, err := p.run(ctx, "", steps("list", "/host/laminar"))
+		out, err := p.run(ctx, "", steps("list", "/host/rhodamine"))
 		if err == nil && out != "" {
 			err = fmt.Errorf("the node %s has these pins after the removal: %s", node, strings.Fields(out))
 		} else if err != nil && strings.Contains(err.Error(), "no such file") {

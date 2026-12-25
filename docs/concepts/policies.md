@@ -7,7 +7,7 @@ A pod that at least one policy selects is a governed pod. A pod that no policy s
 This policy protects an agent that reads insurance claims and web pages:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: claims-agent
@@ -148,7 +148,7 @@ A source replaces the default label only for addresses that it selects with `cid
 This policy gives the addresses of a partner a higher integrity than the internet:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: partner-reports
@@ -211,18 +211,18 @@ If the label violates a guard with `Deny` and a guard with `RedirectToDeclassifi
 
 | Mode | Result of a violation |
 | :--- | :--- |
-| `Enforce` (default) | Laminar stops the flow and reports it. |
-| `Audit` | Laminar reports the violation and permits the flow. |
+| `Enforce` (default) | Rhodamine stops the flow and reports it. |
+| `Audit` | Rhodamine reports the violation and permits the flow. |
 
 Sources operate in both modes, so labels also rise in `Audit`. Start a new policy in `Audit`, examine the events, and then change the mode:
 
 ```sh
-laminarctl flows --namespace claims-prod --follow
+rhodaminectl flows --namespace claims-prod --follow
 ```
 
 An event with the type `AUDIT` is a flow that `Enforce` would stop. After the change to `Enforce`, the pods that run keep the labels that they have.
 
-Add Laminar to a cluster with applications in this sequence:
+Add Rhodamine to a cluster with applications in this sequence:
 
 1. Use `Audit`. Give a label to the stores with sensitive data, and examine the events.
 2. Use `Enforce` for the traffic to external addresses, and for the internal APIs that can delete or change data.
@@ -278,7 +278,7 @@ A second policy cannot remove a source or a guard of the first one. It can make 
 This policy applies to all pods of a namespace, and the teams can add their own policies:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: baseline
@@ -310,9 +310,9 @@ A person who can change or delete a policy can remove its guards. Limit write ac
 The API server rejects a policy that is not valid. Policy lint finds policies that are valid but probably wrong. The controller writes the same findings to the status of the policy.
 
 ```sh
-laminarctl policy lint -f policy.yaml -f dictionary.yaml
-laminarctl policy lint -f policy.yaml --from-cluster
-laminarctl policy lint --namespace claims-prod
+rhodaminectl policy lint -f policy.yaml -f dictionary.yaml
+rhodaminectl policy lint -f policy.yaml --from-cluster
+rhodaminectl policy lint --namespace claims-prod
 ```
 
 The first command needs no cluster. The second command uses the dictionary and the Services of the cluster, and lets the API server validate the files. The third command reads the policies from the cluster. The exit status is 1 if there is a finding, so you can use the command in a CI job.
@@ -357,7 +357,7 @@ The error has no effect on a pod that only valid policies select while the contr
 
 If a condition has more than one fault, the reason is that of the first one, and the message has all faults.
 
-The metric `laminar_controller_rejected_policies` is the number of policies in all namespaces whose condition `Accepted` is false. Make an alert for a value above 0, because new pods can be without a network. Each replica of the controller has the same value, so use the maximum and not the sum.
+The metric `rhodamine_controller_rejected_policies` is the number of policies in all namespaces whose condition `Accepted` is false. Make an alert for a value above 0, because new pods can be without a network. Each replica of the controller has the same value, so use the maximum and not the sum.
 
 ### Pods with privileges
 
@@ -371,7 +371,7 @@ The kernel finds the pod of a packet from its socket. A process with the capabil
 
 Init containers and ephemeral containers also count. `hostNetwork: true` does not count.
 
-The runtime class selects the program that starts the containers. Some of these programs, for example Kata Containers, give the pod its own network stack. Laminar cannot apply the guards to such a pod, and some of these runtimes do not operate in a governed pod. [Sandbox runtimes](../limits.md#sandbox-runtimes) has the results for each runtime. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
+The runtime class selects the program that starts the containers. Some of these programs, for example Kata Containers, give the pod its own network stack. Rhodamine cannot apply the guards to such a pod, and some of these runtimes do not operate in a governed pod. [Sandbox runtimes](../limits.md#sandbox-runtimes) has the results for each runtime. The value `controller.nodeKernelRuntimeClasses` has the runtime classes whose containers use the kernel and the network stack of the node. The default is `nvidia`, `nvidia-cdi`, and `nvidia-legacy`. If the cluster has a different runtime class of this type, add its name.
 
 Remove the privilege, or do not use a sandbox for the pod. The Pod Security level `baseline` rejects pods with one of the other properties, but it does not examine the runtime class. Use it for the namespace:
 
@@ -399,7 +399,7 @@ If only the agent stops, the programs stay active, so the condition does not cha
 
 Delete the pod after the agent has a connection. The new pod starts with a complete label. [Nodes without the agent](../installation.md#nodes-without-the-agent) describes how to prevent this for new nodes and for a restart of a machine.
 
-The metric `laminar_controller_unconfined_pods` is the number of pods with one of these causes in all namespaces. It has no names of pods.
+The metric `rhodamine_controller_unconfined_pods` is the number of pods with one of these causes in all namespaces. It has no names of pods.
 
 [Conditions](../reference/events.md#conditions) has the conditions of the other resources.
 

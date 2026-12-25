@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/isoyuki/laminar/sdk/go/lease"
+	"github.com/isochore/rhodamine/sdk/go/lease"
 )
 
 func TestQuoteSendsTheLease(t *testing.T) {

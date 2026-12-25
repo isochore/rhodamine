@@ -4,7 +4,7 @@
 // - protoc             (unknown)
 // source: config.proto
 
-package laminarv1alpha1
+package rhodaminev1alpha1
 
 import (
 	context "context"
@@ -19,7 +19,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ControlPlane_StreamNodeConfig_FullMethodName = "/laminar.v1alpha1.ControlPlane/StreamNodeConfig"
+	ControlPlane_StreamNodeConfig_FullMethodName = "/rhodamine.v1alpha1.ControlPlane/StreamNodeConfig"
 )
 
 // ControlPlaneClient is the client API for ControlPlane service.
@@ -104,7 +104,7 @@ type ControlPlane_StreamNodeConfigServer = grpc.BidiStreamingServer[NodeReport, 
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var ControlPlane_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "laminar.v1alpha1.ControlPlane",
+	ServiceName: "rhodamine.v1alpha1.ControlPlane",
 	HandlerType: (*ControlPlaneServer)(nil),
 	Methods:     []grpc.MethodDesc{},
 	Streams: []grpc.StreamDesc{
@@ -119,9 +119,9 @@ var ControlPlane_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	NodeLocal_Attach_FullMethodName   = "/laminar.v1alpha1.NodeLocal/Attach"
-	NodeLocal_Observe_FullMethodName  = "/laminar.v1alpha1.NodeLocal/Observe"
-	NodeLocal_ListPods_FullMethodName = "/laminar.v1alpha1.NodeLocal/ListPods"
+	NodeLocal_Attach_FullMethodName   = "/rhodamine.v1alpha1.NodeLocal/Attach"
+	NodeLocal_Observe_FullMethodName  = "/rhodamine.v1alpha1.NodeLocal/Observe"
+	NodeLocal_ListPods_FullMethodName = "/rhodamine.v1alpha1.NodeLocal/ListPods"
 )
 
 // NodeLocalClient is the client API for NodeLocal service.
@@ -278,7 +278,7 @@ func _NodeLocal_ListPods_Handler(srv interface{}, ctx context.Context, dec func(
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var NodeLocal_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "laminar.v1alpha1.NodeLocal",
+	ServiceName: "rhodamine.v1alpha1.NodeLocal",
 	HandlerType: (*NodeLocalServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{

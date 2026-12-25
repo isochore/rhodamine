@@ -8,7 +8,7 @@ import (
 
 	"github.com/go-json-experiment/json"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 // This file is the same code as crates/lattice/src/sink.rs, and
@@ -32,7 +32,7 @@ func hasPrefix(name, prefix string) bool {
 	return true
 }
 
-// isReserved reports whether only Laminar can set the header with this name, in lowercase.
+// isReserved reports whether only Rhodamine can set the header with this name, in lowercase.
 func isReserved(name string) bool {
 	return hasPrefix(name, headerPrefix)
 }
@@ -184,5 +184,5 @@ func declassifierURI(b *pb.DeclassifierBinding) string {
 	if b.Endpoint != "" {
 		return b.Endpoint
 	}
-	return fmt.Sprintf("/apis/laminar.yukiku.me/v1alpha1/namespaces/%s/declassifierbindings/%s", b.Namespace, b.Name)
+	return fmt.Sprintf("/apis/rhodamine.isochore.github.io/v1alpha1/namespaces/%s/declassifierbindings/%s", b.Namespace, b.Name)
 }

@@ -1,6 +1,6 @@
 # The label lattice
 
-This document has the formal model of a label: its order, its join, and its guards. It states the invariant that Laminar keeps, what the proof assumes, and what the model gives an implementation. [Label algorithms](label-algorithms.md) has the algorithms for leases, declassification, lineage, and a change of the dictionary.
+This document has the formal model of a label: its order, its join, and its guards. It states the invariant that Rhodamine keeps, what the proof assumes, and what the model gives an implementation. [Label algorithms](label-algorithms.md) has the algorithms for leases, declassification, lineage, and a change of the dictionary.
 
 You do not need it to write a policy. [Labels](labels.md) has the description for a policy author. [Information flow control](information-flow-control.md) has the history of the model and a complete example.
 
@@ -144,7 +144,7 @@ At run time, a lookup can still find more than one entry: for the exact port and
 
 ## The invariant of a label
 
-Let $\lambda(d)$ be the true label of an item of data $d$. If $d$ comes from more than one source, $\lambda(d)$ is the join of their labels. Let $R_x(t)$ be all data that the subject $x$ received until the time $t$, and $L_x(t)$ its label. Laminar keeps this invariant:
+Let $\lambda(d)$ be the true label of an item of data $d$. If $d$ comes from more than one source, $\lambda(d)$ is the join of their labels. Let $R_x(t)$ be all data that the subject $x$ received until the time $t$, and $L_x(t)$ its label. Rhodamine keeps this invariant:
 
 ```math
 \bigsqcup_{d \,\in\, R_x(t)} \lambda(d) \;\sqsubseteq\; L_x(t) \qquad (2)
@@ -156,12 +156,12 @@ In words: the label of a subject is an upper bound of the labels of all data tha
 
 | | Assumption | Where the system does not fulfil it |
 | :--- | :--- | :--- |
-| A1 | Data enters and leaves a subject only on paths that Laminar sees. | Logs, `kubectl exec`, volumes, and pods without a policy. See [Data that Laminar does not see](../limits.md#data-that-laminar-does-not-see). |
+| A1 | Data enters and leaves a subject only on paths that Rhodamine sees. | Logs, `kubectl exec`, volumes, and pods without a policy. See [Data that Rhodamine does not see](../limits.md#data-that-rhodamine-does-not-see). |
 | A2 | The policy gives each source a label that is not below its data. | A store with more than one type of data. A wildcard name whose address the proxy did not see. |
 | A3 | The join is complete before the application gets the data. | UDP to a pod that the node of the sender does not know. See [Traffic between governed pods](../limits.md#traffic-between-governed-pods). |
 | A4 | The label for a decision is not older than the data in the message. | See [Reads that are too old](#reads-that-are-too-old), which closes this. |
 | A5 | A subject starts with $\bot$ only if it has no data. | A restart of the machine deletes the labels but not the volumes. See [Labels and scopes](../limits.md#labels-and-scopes). |
-| A6 | The kernel and the components of Laminar are correct. | See the [threat model](../internals/threat-model.md). |
+| A6 | The kernel and the components of Rhodamine are correct. | See the [threat model](../internals/threat-model.md). |
 
 ### Proof
 
@@ -262,7 +262,7 @@ sequenceDiagram
 
 The join is complete before the data arrives, so the step "receive" of the proof applies to the receiver. By transitivity, the invariant holds for a chain of any length: if A sends to B, and B sends to C, then $L_A \sqsubseteq L_B \sqsubseteq L_C$ for the labels at the time of each message. A guard at the end of the chain thus applies to the data of the first pod.
 
-A receiver can only join a label that it knows. If the path to a governed pod cannot carry a label, the receiver treats the data as $\bot$. Such a path has the guard $\bot$: Laminar permits it only for a sender with the label $\bot$.
+A receiver can only join a label that it knows. If the path to a governed pod cannot carry a label, the receiver treats the data as $\bot$. Such a path has the guard $\bot$: Rhodamine permits it only for a sender with the label $\bot$.
 
 ## Scopes
 
@@ -299,7 +299,7 @@ An unknown label must not be a low label. When a component does not know the lab
 | A path to a governed pod cannot carry a label | The path has the guard $\bot$ |
 | A pod has no entry yet | All its packets are dropped |
 
-The label $\top$ satisfies only the guard $\top$. A subject with this label can still send data to a destination without a guard. A missing guard is thus a decision of the policy author. See [Data that Laminar does not see](../limits.md#data-that-laminar-does-not-see).
+The label $\top$ satisfies only the guard $\top$. A subject with this label can still send data to a destination without a guard. A missing guard is thus a decision of the policy author. See [Data that Rhodamine does not see](../limits.md#data-that-rhodamine-does-not-see).
 
 ## Related documents
 

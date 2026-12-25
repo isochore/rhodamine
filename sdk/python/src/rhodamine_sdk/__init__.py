@@ -15,9 +15,9 @@ if TYPE_CHECKING:
 
 __all__ = ["HEADER", "ASGIMiddleware", "WSGIMiddleware", "current_lease"]
 
-HEADER = "x-laminar-lease"
+HEADER = "x-rhodamine-lease"
 
-_lease: ContextVar[str | None] = ContextVar("laminar_lease", default=None)
+_lease: ContextVar[str | None] = ContextVar("rhodamine_lease", default=None)
 
 _Message = MutableMapping[str, Any]
 _Receive = Callable[[], Awaitable[_Message]]
@@ -54,7 +54,7 @@ class WSGIMiddleware:
 
     def __call__(self, environ: WSGIEnvironment, start_response: StartResponse) -> Iterable[bytes]:
         context = copy_context()
-        context.run(_lease.set, environ.get("HTTP_X_LAMINAR_LEASE"))
+        context.run(_lease.set, environ.get("HTTP_X_RHODAMINE_LEASE"))
         return _Body(context, context.run(self._app, environ, start_response))
 
 

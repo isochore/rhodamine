@@ -49,5 +49,5 @@ pub mod web;
 /// Generated gRPC client of the agent.
 pub mod rpc {
     #![allow(clippy::all, missing_docs)]
-    tonic::include_proto!("laminar.v1alpha1");
+    tonic::include_proto!("rhodamine.v1alpha1");
 }

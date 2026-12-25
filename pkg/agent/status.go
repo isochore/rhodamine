@@ -13,9 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/datapath"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/datapath"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 type metrics struct {
@@ -26,10 +26,10 @@ type metrics struct {
 func newMetrics(reg prometheus.Registerer, a *Agent) *metrics {
 	m := &metrics{
 		errors: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "laminar_agent_errors_total", Help: "Operations that failed and that the agent does again.",
+			Name: "rhodamine_agent_errors_total", Help: "Operations that failed and that the agent does again.",
 		}, []string{"operation"}),
 		echoTimeouts: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "laminar_agent_wire_confirmation_timeouts_total",
+			Name: "rhodamine_agent_wire_confirmation_timeouts_total",
 			Help: "Pod changes that the wire proxy did not confirm in 3 seconds.",
 		}),
 	}
@@ -42,14 +42,14 @@ func newMetrics(reg prometheus.Registerer, a *Agent) *metrics {
 			return value()
 		}))
 	}
-	gauge("laminar_agent_controller_connected", "1 if the agent has a synced stream to the controller.", nil,
+	gauge("rhodamine_agent_controller_connected", "1 if the agent has a synced stream to the controller.", nil,
 		func() float64 { return float64(btoi(a.connected)) })
-	gauge("laminar_agent_wire_connected", "1 if the wire proxy is attached.", nil,
+	gauge("rhodamine_agent_wire_connected", "1 if the wire proxy is attached.", nil,
 		func() float64 { return float64(btoi(a.wire != nil)) })
-	gauge("laminar_agent_label_slots", "Label slots of the node.", nil,
+	gauge("rhodamine_agent_label_slots", "Label slots of the node.", nil,
 		func() float64 { return maxPods - 1 })
 	for _, state := range []podState{podUngoverned, podGoverned, podWaiting, podRemoved} {
-		gauge("laminar_agent_pods", "Pods of the node by registration state.", prometheus.Labels{"state": string(state)},
+		gauge("rhodamine_agent_pods", "Pods of the node by registration state.", prometheus.Labels{"state": string(state)},
 			func() float64 {
 				n := 0
 				for _, p := range a.registry.pods {
@@ -86,7 +86,7 @@ func (p *pod) state() podState {
 // lostEvents is a counter that the kernel keeps.
 type lostEvents func() (uint64, error)
 
-var lostEventsDesc = prometheus.NewDesc("laminar_events_lost_total",
+var lostEventsDesc = prometheus.NewDesc("rhodamine_events_lost_total",
 	"Events that the kernel could not give to the agent, because the buffer was full.", nil, nil)
 
 func (lostEvents) Describe(ch chan<- *prometheus.Desc) { ch <- lostEventsDesc }

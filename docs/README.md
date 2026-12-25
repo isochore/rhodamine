@@ -1,6 +1,6 @@
-# Laminar documentation
+# Rhodamine documentation
 
-Start with [Getting started](getting-started.md) if you want to see Laminar stop a flow. Read [Architecture](concepts/architecture.md) and [Labels](concepts/labels.md) before you write a policy for your own workloads. If information flow control is new to you, start with [Information flow control](concepts/information-flow-control.md).
+Start with [Getting started](getting-started.md) if you want to see Rhodamine stop a flow. Read [Architecture](concepts/architecture.md) and [Labels](concepts/labels.md) before you write a policy for your own workloads. If information flow control is new to you, start with [Information flow control](concepts/information-flow-control.md).
 
 ## Install and operate
 
@@ -23,7 +23,7 @@ Start with [Getting started](getting-started.md) if you want to see Laminar stop
 | [Policies](concepts/policies.md) | Sources, guards, modes, and the combination of policies |
 | [Lattice](concepts/lattice.md) | The formal model of labels and guards, and why a label is safe |
 | [Label algorithms](concepts/label-algorithms.md) | High-water mark of leases, declassification, lineage, and change of the dictionary |
-| [Limits](limits.md) | What Laminar does not see and does not stop |
+| [Limits](limits.md) | What Rhodamine does not see and does not stop |
 
 ## Guides
 
@@ -41,7 +41,7 @@ Start with [Getting started](getting-started.md) if you want to see Laminar stop
 | Document | Content |
 | :--- | :--- |
 | [Kubernetes API](reference/api.md) | Fields, types, and limits of each resource |
-| [`laminarctl`](reference/cli.md) | Commands and flags |
+| [`rhodaminectl`](reference/cli.md) | Commands and flags |
 | [Helm values](reference/helm-values.md) | Values of the chart |
 | [Metrics](reference/metrics.md) | Metrics of each component |
 | [Events](reference/events.md) | Types and fields of the events |
@@ -49,7 +49,7 @@ Start with [Getting started](getting-started.md) if you want to see Laminar stop
 
 ## Internals
 
-These documents are for contributors and for persons who review the security of Laminar.
+These documents are for contributors and for persons who review the security of Rhodamine.
 
 | Document | Content |
 | :--- | :--- |

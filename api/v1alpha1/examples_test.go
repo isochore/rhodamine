@@ -14,8 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	compiler "github.com/isoyuki/laminar/pkg/policy"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	compiler "github.com/isochore/rhodamine/pkg/policy"
 )
 
 var (
@@ -48,7 +48,7 @@ func TestExamples(t *testing.T) {
 			}
 			for _, text := range texts {
 				// The objects of other projects need CRDs that this test does not have.
-				if !strings.Contains(text, "laminar.yukiku.me/") || !strings.Contains(text, "kind:") {
+				if !strings.Contains(text, "rhodamine.isochore.github.io/") || !strings.Contains(text, "kind:") {
 					continue
 				}
 				o := parse(t, text, edit{})

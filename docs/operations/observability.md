@@ -1,6 +1,6 @@
 # Observability
 
-Laminar gives four types of information about its operation:
+Rhodamine gives four types of information about its operation:
 
 | Type | Source | Use |
 | :--- | :--- | :--- |
@@ -28,11 +28,11 @@ This Prometheus configuration finds the pods of all components from the names of
 
 ```yaml
 scrape_configs:
-  - job_name: laminar
+  - job_name: rhodamine
     kubernetes_sd_configs:
       - role: pod
         namespaces:
-          names: [laminar-system]
+          names: [rhodamine-system]
     relabel_configs:
       - source_labels: [__meta_kubernetes_pod_container_port_name]
         regex: metrics|wire-metrics
@@ -45,7 +45,7 @@ scrape_configs:
         target_label: container
 ```
 
-Prometheus needs the permissions `get`, `list`, and `watch` for `pods` in the namespace `laminar-system`. The Prometheus Operator can use a `PodMonitor` with the same names of the ports.
+Prometheus needs the permissions `get`, `list`, and `watch` for `pods` in the namespace `rhodamine-system`. The Prometheus Operator can use a `PodMonitor` with the same names of the ports.
 
 ### Health
 
@@ -58,7 +58,7 @@ The controller, the enforcer, and the agent serve the paths for the probes of th
 | Agent | The process answers | The agent has a configuration, from the controller or from the disk of the node |
 | Wire proxy | The process answers | The configuration and the keys are complete |
 
-An agent that loses its connection to the controller stays ready, because it continues to use its last configuration. Use the alert `LaminarNodeNotConnected` to find such a node.
+An agent that loses its connection to the controller stays ready, because it continues to use its last configuration. Use the alert `RhodamineNodeNotConnected` to find such a node.
 
 ## Alerts
 
@@ -66,126 +66,126 @@ These rules use the labels of the configuration above:
 
 ```yaml
 groups:
-  - name: laminar
+  - name: rhodamine
     rules:
-      - alert: LaminarTargetDown
-        expr: up{job="laminar"} == 0
+      - alert: RhodamineTargetDown
+        expr: up{job="rhodamine"} == 0
         for: 5m
         labels: {severity: critical}
         annotations:
           summary: "{{ $labels.container }} on {{ $labels.node }} gives no metrics"
-      - alert: LaminarNodeNotConnected
-        expr: laminar_agent_controller_connected == 0
+      - alert: RhodamineNodeNotConnected
+        expr: rhodamine_agent_controller_connected == 0
         for: 15m
         labels: {severity: warning}
         annotations:
           summary: "The agent on {{ $labels.node }} has no connection to the controller"
-      - alert: LaminarWireNotConnected
-        expr: laminar_agent_wire_connected == 0
+      - alert: RhodamineWireNotConnected
+        expr: rhodamine_agent_wire_connected == 0
         for: 2m
         labels: {severity: critical}
         annotations:
           summary: "The wire proxy on {{ $labels.node }} has no stream to the agent"
-      - alert: LaminarPodWaits
-        expr: laminar_agent_pods{state="waiting"} > 0
+      - alert: RhodaminePodWaits
+        expr: rhodamine_agent_pods{state="waiting"} > 0
         for: 5m
         labels: {severity: critical}
         annotations:
           summary: "{{ $value }} pods on {{ $labels.node }} are not registered"
-      - alert: LaminarSlotsNotReleased
-        expr: laminar_agent_pods{state="removed"} > 100
+      - alert: RhodamineSlotsNotReleased
+        expr: rhodamine_agent_pods{state="removed"} > 100
         for: 15m
         labels: {severity: warning}
         annotations:
           summary: "The wire proxy on {{ $labels.node }} does not release removed pods"
-      - alert: LaminarAgentErrors
-        expr: increase(laminar_agent_errors_total[10m]) > 0
+      - alert: RhodamineAgentErrors
+        expr: increase(rhodamine_agent_errors_total[10m]) > 0
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: "The operation {{ $labels.operation }} fails on {{ $labels.node }}"
-      - alert: LaminarViolation
-        expr: increase(laminar_events_total{kind="KIND_VIOLATION", blocked="true"}[5m]) > 0
+      - alert: RhodamineViolation
+        expr: increase(rhodamine_events_total{kind="KIND_VIOLATION", blocked="true"}[5m]) > 0
         labels: {severity: info}
         annotations:
-          summary: "Laminar stopped a flow on {{ $labels.node }}"
-      - alert: LaminarFailOpen
-        expr: increase(laminar_events_total{kind="KIND_FAIL_OPEN"}[5m]) > 0
+          summary: "Rhodamine stopped a flow on {{ $labels.node }}"
+      - alert: RhodamineFailOpen
+        expr: increase(rhodamine_events_total{kind="KIND_FAIL_OPEN"}[5m]) > 0
         labels: {severity: critical}
         annotations:
           summary: "A flow on {{ $labels.node }} did not go through the wire proxy"
-      - alert: LaminarMapFull
-        expr: increase(laminar_events_total{kind="KIND_MAP_FULL"}[5m]) > 0
+      - alert: RhodamineMapFull
+        expr: increase(rhodamine_events_total{kind="KIND_MAP_FULL"}[5m]) > 0
         labels: {severity: critical}
         annotations:
           summary: "A map in the kernel of {{ $labels.node }} is full"
-      - alert: LaminarEnvelopeRejected
-        expr: increase(laminar_events_total{kind="KIND_ENVELOPE_REJECTED"}[5m]) > 0
+      - alert: RhodamineEnvelopeRejected
+        expr: increase(rhodamine_events_total{kind="KIND_ENVELOPE_REJECTED"}[5m]) > 0
         labels: {severity: warning}
         annotations:
           summary: "The wire proxy on {{ $labels.node }} rejected a label"
-      - alert: LaminarClockDifference
+      - alert: RhodamineClockDifference
         expr: |
-          histogram_quantile(0.99, sum by (node, le) (rate(laminar_wire_clock_difference_seconds_bucket[10m]))) > 2
+          histogram_quantile(0.99, sum by (node, le) (rate(rhodamine_wire_clock_difference_seconds_bucket[10m]))) > 2
           or
-          histogram_quantile(0.99, sum by (node, pod, le) (rate(laminar_enforcer_envelope_clock_difference_seconds_bucket[10m]))) > 2
+          histogram_quantile(0.99, sum by (node, pod, le) (rate(rhodamine_enforcer_envelope_clock_difference_seconds_bucket[10m]))) > 2
         for: 5m
         labels: {severity: warning}
         annotations:
           summary: "The clock of {{ $labels.node }} or of its clients is wrong"
-      - alert: LaminarEventsLost
+      - alert: RhodamineEventsLost
         expr: |
-          increase(laminar_events_lost_total[10m]) > 0
+          increase(rhodamine_events_lost_total[10m]) > 0
           or
-          increase(laminar_wire_reports_dropped_total[10m]) > 0
+          increase(rhodamine_wire_reports_dropped_total[10m]) > 0
         labels: {severity: warning}
         annotations:
           summary: "Events of {{ $labels.node }} are lost"
-      - alert: LaminarMemoryRefused
-        expr: increase(laminar_wire_memory_refused_total[10m]) > 0
+      - alert: RhodamineMemoryRefused
+        expr: increase(rhodamine_wire_memory_refused_total[10m]) > 0
         labels: {severity: warning}
         annotations:
           summary: "A pod on {{ $labels.node }} is at its memory limit in the wire proxy"
-      - alert: LaminarPolicyRejected
-        expr: max(laminar_controller_rejected_policies) > 0
+      - alert: RhodaminePolicyRejected
+        expr: max(rhodamine_controller_rejected_policies) > 0
         for: 5m
         labels: {severity: critical}
         annotations:
           summary: "{{ $value }} policies are not in effect"
-      - alert: LaminarServiceRejected
-        expr: max(laminar_controller_rejected_services) > 0
+      - alert: RhodamineServiceRejected
+        expr: max(rhodamine_controller_rejected_services) > 0
         for: 5m
         labels: {severity: warning}
         annotations:
           summary: "{{ $value }} Services are above a limit"
-      - alert: LaminarUnconfinedPod
-        expr: max(laminar_controller_unconfined_pods) > 0
+      - alert: RhodamineUnconfinedPod
+        expr: max(rhodamine_controller_unconfined_pods) > 0
         for: 5m
         labels: {severity: warning}
         annotations:
           summary: "{{ $value }} governed pods can avoid the guards"
-      - alert: LaminarAuthenticationFailures
-        expr: sum by (code) (increase(laminar_controller_authentication_failures_total[10m])) > 5
+      - alert: RhodamineAuthenticationFailures
+        expr: sum by (code) (increase(rhodamine_controller_authentication_failures_total[10m])) > 5
         labels: {severity: warning}
         annotations:
           summary: "The controller rejects clients with the code {{ $labels.code }}"
-      - alert: LaminarNoLeader
+      - alert: RhodamineNoLeader
         expr: |
-          max(leader_election_master_status{job="laminar", name="controller"}) == 0
+          max(leader_election_master_status{job="rhodamine", name="controller"}) == 0
           or
-          absent(leader_election_master_status{job="laminar", name="controller"})
+          absent(leader_election_master_status{job="rhodamine", name="controller"})
         for: 5m
         labels: {severity: critical}
         annotations:
           summary: "No replica of the controller is the leader"
-      - alert: LaminarEnforcerNotConnected
-        expr: laminar_enforcer_controller_connected == 0
+      - alert: RhodamineEnforcerNotConnected
+        expr: rhodamine_enforcer_controller_connected == 0
         for: 15m
         labels: {severity: warning}
         annotations:
           summary: "The enforcer {{ $labels.pod }} has no connection to the controller"
-      - alert: LaminarEnforcerPoliciesInvalid
-        expr: laminar_enforcer_policies_valid == 0
+      - alert: RhodamineEnforcerPoliciesInvalid
+        expr: rhodamine_enforcer_policies_valid == 0
         for: 5m
         labels: {severity: warning}
         annotations:
@@ -194,33 +194,33 @@ groups:
 
 | Alert | Effect | Next step |
 | :--- | :--- | :--- |
-| `LaminarTargetDown` | Depends on the component, see [When a component stops](../concepts/architecture.md#when-a-component-stops) | Examine the pod and the network path from Prometheus. |
-| `LaminarNodeNotConnected` | Changes of policies do not arrive. A new pod gets the default of its namespace. | [A node is not connected](troubleshooting.md#a-node-is-not-connected) |
-| `LaminarWireNotConnected` | New governed pods have no network. If the proxy does not run, the flows that need it fail. | Examine the container `wire`. |
-| `LaminarPodWaits` | The pods have no network. | [A pod has no network](troubleshooting.md#a-pod-has-no-network) |
-| `LaminarSlotsNotReleased` | If all slots are in use, new pods have no network. | [A pod has no network](troubleshooting.md#a-pod-has-no-network) |
-| `LaminarAgentErrors` | Depends on the label [`operation`](../reference/metrics.md#agent) | Read the log of the agent. |
-| `LaminarViolation` | The flow stopped. | [An application gets `EPERM`](troubleshooting.md#an-application-gets-eperm) or [Status 403](troubleshooting.md#status-403) |
-| `LaminarFailOpen` | Data can leave without a check of the guards that need the proxy. | [Failure mode](../concepts/policies.md#failure-mode) |
-| `LaminarMapFull` | New flows of all pods on the node can fail. | [Kernel and scale](../limits.md#kernel-and-scale) |
-| `LaminarEnvelopeRejected` | The request or the message did not arrive. | [Reasons of a rejected envelope](troubleshooting.md#reasons-of-a-rejected-envelope) |
-| `LaminarClockDifference` | With a difference of more than 5 seconds, all requests with an envelope fail. | Synchronize the clocks. |
-| `LaminarEventsLost` | The guards stay in effect, but the record of the decisions has gaps. | [Wire proxy](../limits.md#wire-proxy) |
-| `LaminarMemoryRefused` | New connections of the pod fail. | [Other statuses](troubleshooting.md#other-statuses) |
-| `LaminarPolicyRejected` | A new version of a policy is not in effect, or new pods have no network. | [A policy is not accepted](troubleshooting.md#a-policy-is-not-accepted) |
-| `LaminarServiceRejected` | Governed pods cannot send a label to the Service. TCP connections to its cluster address fail. | [Policies and Services of one namespace](../limits.md#policies-and-services-of-one-namespace) |
-| `LaminarUnconfinedPod` | The guards do not stop an attacker in the pod, or the pod ran without enforcement. | [Pods with privileges](../concepts/policies.md#pods-with-privileges) |
-| `LaminarAuthenticationFailures` | A node or an enforcer gets no configuration, or a different client tries to connect. | [A node is not connected](troubleshooting.md#a-node-is-not-connected) |
-| `LaminarNoLeader` | The status of the policies does not change, and a new version of the dictionary is not in effect. The controller also does not rotate its keys. | Examine the Deployment `controller`. |
-| `LaminarEnforcerNotConnected` | The enforcer uses its last configuration, and denies the labels of new nodes. | [Behavior during a failure](../guides/gateways.md#behavior-during-a-failure) |
-| `LaminarEnforcerPoliciesInvalid` | A change of the Cedar or Rego policies is not in effect. | Read the log of the enforcer. |
+| `RhodamineTargetDown` | Depends on the component, see [When a component stops](../concepts/architecture.md#when-a-component-stops) | Examine the pod and the network path from Prometheus. |
+| `RhodamineNodeNotConnected` | Changes of policies do not arrive. A new pod gets the default of its namespace. | [A node is not connected](troubleshooting.md#a-node-is-not-connected) |
+| `RhodamineWireNotConnected` | New governed pods have no network. If the proxy does not run, the flows that need it fail. | Examine the container `wire`. |
+| `RhodaminePodWaits` | The pods have no network. | [A pod has no network](troubleshooting.md#a-pod-has-no-network) |
+| `RhodamineSlotsNotReleased` | If all slots are in use, new pods have no network. | [A pod has no network](troubleshooting.md#a-pod-has-no-network) |
+| `RhodamineAgentErrors` | Depends on the label [`operation`](../reference/metrics.md#agent) | Read the log of the agent. |
+| `RhodamineViolation` | The flow stopped. | [An application gets `EPERM`](troubleshooting.md#an-application-gets-eperm) or [Status 403](troubleshooting.md#status-403) |
+| `RhodamineFailOpen` | Data can leave without a check of the guards that need the proxy. | [Failure mode](../concepts/policies.md#failure-mode) |
+| `RhodamineMapFull` | New flows of all pods on the node can fail. | [Kernel and scale](../limits.md#kernel-and-scale) |
+| `RhodamineEnvelopeRejected` | The request or the message did not arrive. | [Reasons of a rejected envelope](troubleshooting.md#reasons-of-a-rejected-envelope) |
+| `RhodamineClockDifference` | With a difference of more than 5 seconds, all requests with an envelope fail. | Synchronize the clocks. |
+| `RhodamineEventsLost` | The guards stay in effect, but the record of the decisions has gaps. | [Wire proxy](../limits.md#wire-proxy) |
+| `RhodamineMemoryRefused` | New connections of the pod fail. | [Other statuses](troubleshooting.md#other-statuses) |
+| `RhodaminePolicyRejected` | A new version of a policy is not in effect, or new pods have no network. | [A policy is not accepted](troubleshooting.md#a-policy-is-not-accepted) |
+| `RhodamineServiceRejected` | Governed pods cannot send a label to the Service. TCP connections to its cluster address fail. | [Policies and Services of one namespace](../limits.md#policies-and-services-of-one-namespace) |
+| `RhodamineUnconfinedPod` | The guards do not stop an attacker in the pod, or the pod ran without enforcement. | [Pods with privileges](../concepts/policies.md#pods-with-privileges) |
+| `RhodamineAuthenticationFailures` | A node or an enforcer gets no configuration, or a different client tries to connect. | [A node is not connected](troubleshooting.md#a-node-is-not-connected) |
+| `RhodamineNoLeader` | The status of the policies does not change, and a new version of the dictionary is not in effect. The controller also does not rotate its keys. | Examine the Deployment `controller`. |
+| `RhodamineEnforcerNotConnected` | The enforcer uses its last configuration, and denies the labels of new nodes. | [Behavior during a failure](../guides/gateways.md#behavior-during-a-failure) |
+| `RhodamineEnforcerPoliciesInvalid` | A change of the Cedar or Rego policies is not in effect. | Read the log of the enforcer. |
 
 The rules have these properties:
 
-* `LaminarViolation` shows that a guard operates. It can be frequent, so do not page a person for it. A query in the log storage can select one guard, because an event has its name.
-* A counter with a label, such as `laminar_agent_errors_total`, does not exist before its first increase. `increase()` does not see this first value. `LaminarAgentErrors` and `LaminarAuthenticationFailures` thus start only if the failure occurs again.
-* `LaminarClockDifference` also starts on the nodes that communicate with the node with the wrong clock. That node has the highest value.
-* A pod that does not exist has no target, and `up` then has no value. `kube-state-metrics` shows a node without the pod of Laminar in `kube_daemonset_status_number_unavailable`.
+* `RhodamineViolation` shows that a guard operates. It can be frequent, so do not page a person for it. A query in the log storage can select one guard, because an event has its name.
+* A counter with a label, such as `rhodamine_agent_errors_total`, does not exist before its first increase. `increase()` does not see this first value. `RhodamineAgentErrors` and `RhodamineAuthenticationFailures` thus start only if the failure occurs again.
+* `RhodamineClockDifference` also starts on the nodes that communicate with the node with the wrong clock. That node has the highest value.
+* A pod that does not exist has no target, and `up` then has no value. `kube-state-metrics` shows a node without the pod of Rhodamine in `kube_daemonset_status_number_unavailable`.
 
 If you do not use the enforcer, the last two alerts never start.
 
@@ -229,13 +229,13 @@ If you do not use the enforcer, the last two alerts never start.
 All components write JSON to the standard error stream, one object on each line. The level comes from the value `logLevel` of the chart (`info`). The enforcer has no such setting, and always writes from the level `INFO`.
 
 ```sh
-kubectl logs --namespace laminar-system deployment/controller --all-pods
-kubectl logs --namespace laminar-system deployment/enforcer --all-pods
-kubectl logs --namespace laminar-system node-7xk2p --container agent
-kubectl logs --namespace laminar-system node-7xk2p --container wire
+kubectl logs --namespace rhodamine-system deployment/controller --all-pods
+kubectl logs --namespace rhodamine-system deployment/enforcer --all-pods
+kubectl logs --namespace rhodamine-system node-7xk2p --container agent
+kubectl logs --namespace rhodamine-system node-7xk2p --container wire
 ```
 
-`kubectl get pods --namespace laminar-system --selector app.kubernetes.io/component=node --output wide` shows the pod of each node.
+`kubectl get pods --namespace rhodamine-system --selector app.kubernetes.io/component=node --output wide` shows the pod of each node.
 
 The controller, the agent, and the enforcer write the fields at the first level:
 
@@ -269,7 +269,7 @@ These messages show a state that needs an action:
 | Agent, enforcer | `no connection to the controller` | The client tries again after the time in `retry_in`. |
 | Controller, agent, enforcer | `no SVID from the SPIFFE Workload API` | `error` has the cause. A component that has a valid SVID continues to use it. |
 | Agent | `the wire proxy did not confirm the pod` | If `registered` is `false`, the pod has no network. |
-| Agent | `the <operation> operation failed` | The same operation as in the metric `laminar_agent_errors_total` |
+| Agent | `the <operation> operation failed` | The same operation as in the metric `rhodamine_agent_errors_total` |
 | Agent | `the declassifier is not attested` | `reason` has the cause, for example an image that is not in the binding. |
 | Agent | `the kernel does not support tcx, so packets between nodes have no label` | A labeled pod cannot send UDP to a governed pod on a different node. |
 | Enforcer | `denied a request` | `reason` has the cause, and `sinks` the guards of the route. |
@@ -302,13 +302,13 @@ The agent sends the records in batches, one time in each second at least. If the
 
 | Event name of the record | Metric |
 | :--- | :--- |
-| `laminar.flow` | `laminar_events_total` |
-| `laminar.declassification.receipt` | `laminar_declassification_receipts_total` |
+| `rhodamine.flow` | `rhodamine_events_total` |
+| `rhodamine.declassification.receipt` | `rhodamine_declassification_receipts_total` |
 
-To examine the events without a collector, use `laminarctl`:
+To examine the events without a collector, use `rhodaminectl`:
 
 ```sh
-laminarctl flows --namespace claims-prod --follow
+rhodaminectl flows --namespace claims-prod --follow
 ```
 
 This command needs the permission to run a command in the pods of the agent. This is [equal to root on the nodes](security.md#local-access-to-the-agent).

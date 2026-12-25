@@ -1,6 +1,6 @@
 # Performance
 
-These are measurements of Laminar 0.4.0-beta.1. They show the cost of each part, and of the complete path between two nodes. A different CPU, network, or type of request changes the values, so [repeat the measurements](#repeat-the-measurements) on your machines before you select their size.
+These are measurements of Rhodamine 0.4.0-beta.1. They show the cost of each part, and of the complete path between two nodes. A different CPU, network, or type of request changes the values, so [repeat the measurements](#repeat-the-measurements) on your machines before you select their size.
 
 * Without a policy, the median latency of a pod increases by 0.04 ms or less. Its maximum request rate decreases by 9 % or less.
 * A request between two pods with a policy goes through two proxies. This adds 0.3 to 0.5 ms to the median latency of HTTP/1.1, and 0.5 to 0.8 ms to that of HTTP/2 and unary gRPC.
@@ -177,7 +177,7 @@ A client sends requests to a Service with one pod on a different node. The serve
 
 These are the values for HTTP/1.1. The client is on amd64:
 
-| | Without Laminar | Without a policy | With a guard |
+| | Without Rhodamine | Without a policy | With a guard |
 | :--- | ---: | ---: | ---: |
 | p50 | 0.40 ms (0.38 to 0.42) | 0.42 ms (0.39 to 0.45) | 0.85 ms (0.83 to 0.92) |
 | p99 | 0.56 ms (0.53 to 0.59) | 0.58 ms (0.56 to 0.66) | 1.20 ms (1.18 to 1.43) |
@@ -187,7 +187,7 @@ These are the values for HTTP/1.1. The client is on amd64:
 
 The client is on arm64:
 
-| | Without Laminar | Without a policy | With a guard |
+| | Without Rhodamine | Without a policy | With a guard |
 | :--- | ---: | ---: | ---: |
 | p50 | 0.25 ms (0.25 to 0.26) | 0.27 ms (0.25 to 0.28) | 0.53 ms (0.51 to 0.56) |
 | p99 | 0.37 ms (0.34 to 0.38) | 0.38 ms (0.35 to 0.41) | 0.79 ms (0.76 to 0.82) |
@@ -210,7 +210,7 @@ The policy has the scope `SandboxScope`, except where the row gives a different 
 * DNS: queries over UDP for different names. The guards contain a DNS name.
 * Two servers: the first server sends a request to a second server on the node of the client before it answers. With a lease, it sends the lease of the request on, and the scope is `ContextLeaseScope`.
 
-This table has the latency in ms, with the client on amd64. The columns "without" are without Laminar. The latency of HTTP/2 without Laminar is the median of 6 runs. In the other run, more than 1 % of the requests were late, so its values are not valid.
+This table has the latency in ms, with the client on amd64. The columns "without" are without Rhodamine. The latency of HTTP/2 without Rhodamine is the median of 6 runs. In the other run, more than 1 % of the requests were late, so its values are not valid.
 
 | | p50, without | p50, with a guard | p99, without | p99, with a guard |
 | :--- | ---: | ---: | ---: | ---: |
@@ -284,7 +284,7 @@ The table shows its effect on pods with a guard. Without the setting, these pods
 | 64 clients, connections/s | 1,169 (1,107 to 1,228) | 3,884 (3,579 to 4,072) | 1,087 (939 to 1,109) | 5,573 (5,310 to 5,892) |
 | 64 open connections, requests/s | 12,112 (11,948 to 12,754) | 12,140 (11,220 to 12,591) | 16,880 (16,387 to 17,369) | 16,326 (15,538 to 16,996) |
 
-Without Laminar, the latency at 200 connections/s was 0.94 ms (p50) from amd64 and 0.63 ms from arm64. The maximum with 64 clients was 6,086 and 2,572 connections/s. The reason for the low maximum from arm64 is not known.
+Without Rhodamine, the latency at 200 connections/s was 0.94 ms (p50) from amd64 and 0.63 ms from arm64. The maximum with 64 clients was 6,086 and 2,572 connections/s. The reason for the low maximum from arm64 is not known.
 
 A second test opened 800 connections each second for 2 minutes, in 3 runs:
 
@@ -348,7 +348,7 @@ This test shows the effect on pods that have no policy. It used 5 runs in a kind
 | Failed HTTP requests | 0 of 1,356 | 0 of 1,462 | 0 of 1,161 |
 | Longest time between two answers | 0.16 s | 0.13 s | 0.14 s |
 
-Without Laminar, the longest time between two answers was 0.12 s. The upgrade changed the settings of the DaemonSet and restarted its pods, but it did not change the images.
+Without Rhodamine, the longest time between two answers was 0.12 s. The upgrade changed the settings of the DaemonSet and restarted its pods, but it did not change the images.
 
 ### Upgrade with governed pods
 
@@ -377,11 +377,11 @@ In all these runs, and in the [upgrades that failed](operations/upgrade.md#if-an
 
 ## New nodes
 
-This test shows the time that Laminar adds to the start of a node. A Deployment with a policy had pending pods, and the cluster autoscaler of GKE made an `e2-standard-4` spot node for them. The node pool had the [taint for new nodes](installation.md#taint-for-new-nodes). The node pulled all images from a registry in the same region.
+This test shows the time that Rhodamine adds to the start of a node. A Deployment with a policy had pending pods, and the cluster autoscaler of GKE made an `e2-standard-4` spot node for them. The node pool had the [taint for new nodes](installation.md#taint-for-new-nodes). The node pulled all images from a registry in the same region.
 
-The times start when the `Node` object appears. They are the median of 3 runs without Laminar and of 5 runs with it.
+The times start when the `Node` object appears. They are the median of 3 runs without Rhodamine and of 5 runs with it.
 
-| | Without Laminar | With Laminar |
+| | Without Rhodamine | With Rhodamine |
 | :--- | ---: | ---: |
 | The node is ready | 5 s (4 to 7) | 5 s (4 to 6) |
 | The agent runs | | 9 s (8 to 10) |
@@ -389,7 +389,7 @@ The times start when the `Node` object appears. They are the median of 3 runs wi
 | The wire proxy runs | | 23 s (22 to 27) |
 | All processes of the pods run | 21 s (19 to 26) | 29 s (27 to 30) |
 
-A pod on a new node thus starts about 7 seconds later. The agent has a connection only after two slow steps: the download of its image, and the start of the DNS on the new node. From the creation of the pods to their start, the time was 58 s without Laminar and 66 s with it.
+A pod on a new node thus starts about 7 seconds later. The agent has a connection only after two slow steps: the download of its image, and the start of the DNS on the new node. From the creation of the pods to their start, the time was 58 s without Rhodamine and 66 s with it.
 
 In all runs, no packet of a pod went to the destination that its guard denies, and the pods had the correct labels. This also applies after a second scale-up, and after GKE replaced a deleted spot node with a node of the same name.
 
@@ -482,4 +482,4 @@ Some tests are not in the repository: the times of system calls, the Geneve opti
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 
-[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The programs for [new connections](#new-connections) and for the path between two nodes are not in the repository. For the path, use an HTTP load generator that sends at a constant rate. Examine `laminar_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.
+[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The programs for [new connections](#new-connections) and for the path between two nodes are not in the repository. For the path, use an HTTP load generator that sends at a constant rate. Examine `rhodamine_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.

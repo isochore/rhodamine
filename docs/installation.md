@@ -1,8 +1,8 @@
 # Installation
 
-This document describes the requirements of Laminar, the installation with Helm, and the settings that depend on your cluster. [Getting started](getting-started.md) has the shorter steps for a local cluster.
+This document describes the requirements of Rhodamine, the installation with Helm, and the settings that depend on your cluster. [Getting started](getting-started.md) has the shorter steps for a local cluster.
 
-The commands use the Helm release `laminar` in the namespace `laminar-system`. Do the steps in the root directory of the repository.
+The commands use the Helm release `rhodamine` in the namespace `rhodamine-system`. Do the steps in the root directory of the repository.
 
 ## Requirements
 
@@ -24,11 +24,11 @@ The chart needs no other project. It has no admission webhook, so cert-manager i
 
 ### Permissions
 
-The person who installs Laminar must be an administrator of the cluster, because the chart has cluster roles and pods with privileges. [Security](operations/security.md#privileges-of-the-components) describes each privilege.
+The person who installs Rhodamine must be an administrator of the cluster, because the chart has cluster roles and pods with privileges. [Security](operations/security.md#privileges-of-the-components) describes each privilege.
 
 The pods `node` use the network of the node, `hostPath` volumes, and added capabilities. The namespace must thus have the Pod Security level `privileged`. GKE permits the priority class of these pods outside `kube-system` only with a `ResourceQuota`, which the chart makes.
 
-## Step 1: Get the images and laminarctl
+## Step 1: Get the images and rhodaminectl
 
 There are two sources of the images and the chart: the repository and a release.
 
@@ -37,40 +37,40 @@ There are two sources of the images and the chart: the repository and a release.
 Build the images, and push them to a registry that your nodes can read. Use the version of the chart as the tag. `docker-bake.hcl` selects the names of the images:
 
 ```sh
-export REGISTRY=registry.example/laminar VERSION=0.4.0-beta.1
+export REGISTRY=registry.example/rhodamine VERSION=0.4.0-beta.1
 docker buildx bake --push --set '*.platform=linux/amd64,linux/arm64'
 ```
 
-Then build `laminarctl`:
+Then build `rhodaminectl`:
 
 ```sh
-go build -ldflags "-X main.version=$VERSION" -o bin/ ./cmd/laminarctl
+go build -ldflags "-X main.version=$VERSION" -o bin/ ./cmd/rhodaminectl
 ```
 
 Write the address of the registry in a file `values.yaml`. The later steps add more values to this file:
 
 ```yaml
 image:
-  repository: registry.example/laminar
+  repository: registry.example/rhodamine
 ```
 
-If the registry is private, make a Secret of the type `kubernetes.io/dockerconfigjson` in the namespace `laminar-system`, and set `imagePullSecrets`.
+If the registry is private, make a Secret of the type `kubernetes.io/dockerconfigjson` in the namespace `rhodamine-system`, and set `imagePullSecrets`.
 
 ### From a release
 
-A release publishes the images in `ghcr.io/isoyuki/laminar` and the chart in `oci://ghcr.io/isoyuki/laminar/charts/laminar`. The chart selects the images of its own version, so you need no value for them.
+A release publishes the images in `ghcr.io/isochore/rhodamine` and the chart in `oci://ghcr.io/isochore/rhodamine/charts/rhodamine`. The chart selects the images of its own version, so you need no value for them.
 
-`laminarctl` is a file of the GitHub release, for example `laminarctl-linux-amd64`. There are files for Linux and macOS on amd64 and arm64. The file `checksums.txt` has their SHA-256 values. Save the program as `bin/laminarctl` for the commands of this document. It selects the image of its own version for `laminarctl check`, so `--image` is not necessary.
+`rhodaminectl` is a file of the GitHub release, for example `rhodaminectl-linux-amd64`. There are files for Linux and macOS on amd64 and arm64. The file `checksums.txt` has their SHA-256 values. Save the program as `bin/rhodaminectl` for the commands of this document. It selects the image of its own version for `rhodaminectl check`, so `--image` is not necessary.
 
 The images, the chart, and the files have signatures of [cosign](https://docs.sigstore.dev/cosign/). [After a release](contributing/release.md#after-a-release) has a command that verifies the signature of an image.
 
 ## Step 2: Examine the nodes
 
 ```sh
-bin/laminarctl check --image registry.example/laminar/agent:0.4.0-beta.1
+bin/rhodaminectl check --image registry.example/rhodamine/agent:0.4.0-beta.1
 ```
 
-The command runs one pod without privileges on each type of node, and deletes it. It shows a tier for each node pool, and the exit status is 1 if a tier is `Unsupported`. [`laminarctl check`](reference/cli.md#laminarctl-check) describes the output.
+The command runs one pod without privileges on each type of node, and deletes it. It shows a tier for each node pool, and the exit status is 1 if a tier is `Unsupported`. [`rhodaminectl check`](reference/cli.md#rhodaminectl-check) describes the output.
 
 The pods run in the namespace `default` and have no `imagePullSecrets`. For a private registry, add the Secret to the ServiceAccount `default` of the namespace that you select with `--namespace`.
 
@@ -97,21 +97,21 @@ The defaults are correct for a cluster with private addresses, containerd, and t
 1. Make the namespace:
 
    ```sh
-   kubectl create namespace laminar-system
-   kubectl label namespace laminar-system pod-security.kubernetes.io/enforce=privileged
+   kubectl create namespace rhodamine-system
+   kubectl label namespace rhodamine-system pod-security.kubernetes.io/enforce=privileged
    ```
 
 2. Install the chart from the repository:
 
    ```sh
-   helm install laminar deploy/helm/laminar --namespace laminar-system --values values.yaml --wait --timeout 10m
+   helm install rhodamine deploy/helm/rhodamine --namespace rhodamine-system --values values.yaml --wait --timeout 10m
    ```
 
    For a published release, use its version:
 
    ```sh
-   helm install laminar oci://ghcr.io/isoyuki/laminar/charts/laminar --version 0.4.0-beta.1 \
-     --namespace laminar-system --values values.yaml --wait --timeout 10m
+   helm install rhodamine oci://ghcr.io/isochore/rhodamine/charts/rhodamine --version 0.4.0-beta.1 \
+     --namespace rhodamine-system --values values.yaml --wait --timeout 10m
    ```
 
 Helm installs the CustomResourceDefinitions first. A pod `node` waits until the controller makes the ConfigMap `ca`.
@@ -127,10 +127,10 @@ The installation adds no guard. A pod has a label and guards only if a [policy](
 ## Step 5: Verify the installation
 
 ```sh
-bin/laminarctl status
+bin/rhodaminectl status
 ```
 
-The exit status is 0 if each component is ready and each node has a connection to the controller. The columns `HOOKS`, `TASKSCOPE`, and `GENEVE` show what each node can do. [`laminarctl status`](reference/cli.md#laminarctl-status) describes the output, and [The pod `node` of Laminar does not start](operations/troubleshooting.md#the-pod-node-of-laminar-does-not-start) has the corrections.
+The exit status is 0 if each component is ready and each node has a connection to the controller. The columns `HOOKS`, `TASKSCOPE`, and `GENEVE` show what each node can do. [`rhodaminectl status`](reference/cli.md#rhodaminectl-status) describes the output, and [The pod `node` of Rhodamine does not start](operations/troubleshooting.md#the-pod-node-of-rhodamine-does-not-start) has the corrections.
 
 Before you write the first policy, start the pods again that it will select. A pod that started before the agent gets the labels of its Secrets and volumes, but not those of its earlier network traffic.
 
@@ -150,7 +150,7 @@ The condition [`PodsConfined`](concepts/policies.md#pods-without-enforcement) of
 
 ### Taint for new nodes
 
-The controller can remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready` from a node. It does this when the agent has a connection and the node has enforcement in this boot of the machine:
+The controller can remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/rhodamine-agent-not-ready` from a node. It does this when the agent has a connection and the node has enforcement in this boot of the machine:
 
 1. Set this value. It gives the controller the permission `patch` for nodes, so it is off by default:
 
@@ -184,7 +184,7 @@ The programs are only in the memory of the kernel, and the kubelet can start oth
    kubectl get flownode node-a -o jsonpath='{.status.enforcedSince}'
    ```
 
-   Do not use the column `CONNECTED` of `laminarctl status` for this. It can stay `true` for 40 seconds after the machine stopped.
+   Do not use the column `CONNECTED` of `rhodaminectl status` for this. It can stay `true` for 40 seconds after the machine stopped.
 4. Permit new pods:
 
    ```sh
@@ -195,7 +195,7 @@ The programs are only in the memory of the kernel, and the kubelet can start oth
 
 ### CNI
 
-Laminar operates at the sockets of a pod, so it does not replace the CNI and needs no change in it. Only [Geneve](#geneve) depends on the CNI.
+Rhodamine operates at the sockets of a pod, so it does not replace the CNI and needs no change in it. Only [Geneve](#geneve) depends on the CNI.
 
 The repository has test environments for these networks:
 
@@ -213,17 +213,17 @@ Do not write a policy that selects the pods of the CNI. [Namespaces without gove
 
 ### SELinux
 
-SELinux can stay in the mode `Enforcing`, and no value is necessary. The chart gives the SELinux type `spc_t` to the agent and the wire proxy. The other pods of Laminar and the governed pods keep the type `container_t`. On a node without SELinux, the setting has no effect. [Privileges of the components](operations/security.md#privileges-of-the-components) has the reason for this type.
+SELinux can stay in the mode `Enforcing`, and no value is necessary. The chart gives the SELinux type `spc_t` to the agent and the wire proxy. The other pods of Rhodamine and the governed pods keep the type `container_t`. On a node without SELinux, the setting has no effect. [Privileges of the components](operations/security.md#privileges-of-the-components) has the reason for this type.
 
 The end-to-end tests passed on one node with CentOS Stream 10, Linux 6.12, container-selinux 2.251.0, CRI-O 1.37.5, and Kubernetes 1.37.4. They passed with the two values of the CRI-O option `hostnetwork_disable_selinux`. OpenShift is not tested.
 
-`laminarctl check` causes one denial in the audit log: `{ map }` for `/sys/kernel/btf/vmlinux`. It has no effect on the result of the command.
+`rhodaminectl check` causes one denial in the audit log: `{ map }` for `/sys/kernel/btf/vmlinux`. It has no effect on the result of the command.
 
 ### Geneve
 
 Without Geneve, a pod with a label cannot send UDP to a governed pod. TCP needs no setting. The function has these requirements:
 
-* Each node has Linux 6.6 or later. The column `TCX` of `laminarctl check` is then `true`.
+* Each node has Linux 6.6 or later. The column `TCX` of `rhodaminectl check` is then `true`.
 * The CNI uses Geneve tunnels, with one device for all peers.
 * The packets have 32 bytes of free space for the label option. Add the MTU of the pods, the headers of the tunnel, and these 32 bytes. The sum must not be larger than the MTU of the network between the nodes. [Traffic between governed pods](limits.md#traffic-between-governed-pods) describes the effect of a larger value.
 
@@ -237,14 +237,14 @@ The headers of the tunnel have 50 bytes if the nodes use IPv4, and 70 bytes if t
 
 A pod gets the MTU at its start. After you change the setting, start the pods again.
 
-Then set this value of Laminar:
+Then set this value of Rhodamine:
 
 ```yaml
 agent:
   geneve: true
 ```
 
-The column `GENEVE` of `laminarctl status` must then be `true` for each node.
+The column `GENEVE` of `rhodaminectl status` must then be `true` for each node.
 
 ### Internal addresses
 
@@ -270,7 +270,7 @@ internalCIDRs:
   - 169.254.0.0/16
 ```
 
-Give the same list to `laminarctl policy lint --internal-cidrs`.
+Give the same list to `rhodaminectl policy lint --internal-cidrs`.
 
 ## Certificates
 
@@ -294,13 +294,13 @@ With `spiffe.enabled: true`, the controller, the agents, and the enforcers authe
 * The namespaces of the SPIRE server and of the CSI driver are in `agent.bootstrapNamespaces`.
 * SPIRE has an entry for each of these SPIFFE IDs:
 
-| Pods | ServiceAccount in `laminar-system` | Path of the SPIFFE ID |
+| Pods | ServiceAccount in `rhodamine-system` | Path of the SPIFFE ID |
 | :--- | :--- | :--- |
-| `controller` | `controller` | `/laminar/controller` |
-| `node` | `agent` | `/laminar/node/<name of the Kubernetes node>` |
-| `enforcer` | `enforcer` | `/laminar/gateway` |
+| `controller` | `controller` | `/rhodamine/controller` |
+| `node` | `agent` | `/rhodamine/node/<name of the Kubernetes node>` |
+| `enforcer` | `enforcer` | `/rhodamine/gateway` |
 
-The controller finds the node only from its ID, so each node must have its own entry. An entry with the name of a different node gives one node the identity of the other one. Laminar uses the first SVID that SPIRE gives, so no other entry must select these pods. The default entry of the SPIRE chart is only for pods without a different entry.
+The controller finds the node only from its ID, so each node must have its own entry. An entry with the name of a different node gives one node the identity of the other one. Rhodamine uses the first SVID that SPIRE gives, so no other entry must select these pods. The default entry of the SPIRE chart is only for pods without a different entry.
 
 These steps install SPIRE and make the entries. They are tested with version 0.31.2 of the chart, which has SPIRE 1.16.1:
 
@@ -334,35 +334,35 @@ These steps install SPIRE and make the entries. They are tested with version 0.3
    apiVersion: spire.spiffe.io/v1alpha1
    kind: ClusterSPIFFEID
    metadata:
-     name: laminar-controller
+     name: rhodamine-controller
    spec:
      className: spire-mgmt-spire
-     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/controller"
-     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: laminar-system}}
+     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/rhodamine/controller"
+     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rhodamine-system}}
      podSelector: {matchLabels: {app.kubernetes.io/component: controller}}
    ---
    apiVersion: spire.spiffe.io/v1alpha1
    kind: ClusterSPIFFEID
    metadata:
-     name: laminar-node
+     name: rhodamine-node
    spec:
      className: spire-mgmt-spire
-     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/node/{{ .PodSpec.NodeName }}"
-     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: laminar-system}}
+     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/rhodamine/node/{{ .PodSpec.NodeName }}"
+     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rhodamine-system}}
      podSelector: {matchLabels: {app.kubernetes.io/component: node}}
    ---
    apiVersion: spire.spiffe.io/v1alpha1
    kind: ClusterSPIFFEID
    metadata:
-     name: laminar-enforcer
+     name: rhodamine-enforcer
    spec:
      className: spire-mgmt-spire
-     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/laminar/gateway"
-     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: laminar-system}}
+     spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/rhodamine/gateway"
+     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rhodamine-system}}
      podSelector: {matchLabels: {app.kubernetes.io/component: enforcer}}
    ```
 
-4. Set these values of Laminar. With the values of step 1, the SPIRE server is in `spire-server`, and the CSI driver is in `spire-system`:
+4. Set these values of Rhodamine. With the values of step 1, the SPIRE server is in `spire-server`, and the CSI driver is in `spire-system`:
 
    ```yaml
    spiffe:
@@ -378,22 +378,22 @@ The components read each new SVID without a restart. If SPIRE stops, open stream
 * After a restart of the machine, the node has no saved configuration. New pods outside the bootstrap namespaces have no network.
 * A pod of the controller restarts until it has an SVID. Kubernetes waits up to 5 minutes between two restarts. If SPIRE operates again and you cannot wait, delete the pod.
 
-`spiffe.trustDomain` is also the trust domain in the [IDs of the workloads](guides/declassification.md), which Laminar writes in each label that it signs. Laminar makes these IDs from the namespace and the ServiceAccount of the pod, and does not read them from SPIRE.
+`spiffe.trustDomain` is also the trust domain in the [IDs of the workloads](guides/declassification.md), which Rhodamine writes in each label that it signs. Rhodamine makes these IDs from the namespace and the ServiceAccount of the pod, and does not read them from SPIRE.
 
 ## Enforcer
 
 The enforcer is an `ext_authz` service that verifies the labels of requests at a gateway. [Gateways](guides/gateways.md) describes the configuration of Envoy.
 
-1. Make a server certificate with the DNS name `enforcer.laminar-system.svc`, and store it in a Secret:
+1. Make a server certificate with the DNS name `enforcer.rhodamine-system.svc`, and store it in a Secret:
 
    ```sh
-   kubectl create secret tls enforcer-tls --namespace laminar-system --cert=tls.crt --key=tls.key
+   kubectl create secret tls enforcer-tls --namespace rhodamine-system --cert=tls.crt --key=tls.key
    ```
 
 2. Only for the Envoy filter: make a bearer token in the key `token` of a Secret:
 
    ```sh
-   kubectl create secret generic enforcer-token --namespace laminar-system \
+   kubectl create secret generic enforcer-token --namespace rhodamine-system \
      --from-literal=token="$(openssl rand -hex 32)"
    ```
 
@@ -408,12 +408,12 @@ The enforcer is an `ext_authz` service that verifies the labels of requests at a
 
 The Service `enforcer` has the port 9191 for Envoy. With a token, it also has the port 9192 for the filter. Without `enforcer.tlsSecret`, Helm rejects the values unless `enforcer.plainText` is `true`.
 
-## Remove Laminar
+## Remove Rhodamine
 
 > [!WARNING]
 > Do not delete the DaemonSet `node` or the namespace before `helm uninstall`. The kernel of each node continues to enforce the last rules until a job of the chart removes the programs.
 
-[Remove Laminar](operations/upgrade.md#remove-laminar) has the steps.
+[Remove Rhodamine](operations/upgrade.md#remove-rhodamine) has the steps.
 
 ## Related documents
 

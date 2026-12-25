@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 
 use crate::web;
 
-const KEY: &str = "me.yukiku.laminar/flow";
+const KEY: &str = "io.github.isochore.rhodamine/flow";
 const MAX_EVENT: usize = 16 << 20;
 /// The most envelopes in one message. Each one needs a signature.
 pub const MAX_ITEMS: usize = 4096;
@@ -425,8 +425,8 @@ mod tests {
 
     #[test]
     fn attaches_and_detaches() {
-        let meta = r#""_meta":{"me.yukiku.laminar/flow":"ZW52"}"#;
-        let metadata = r#""metadata":{"me.yukiku.laminar/flow":"ZW52"}"#;
+        let meta = r#""_meta":{"io.github.isochore.rhodamine/flow":"ZW52"}"#;
+        let metadata = r#""metadata":{"io.github.isochore.rhodamine/flow":"ZW52"}"#;
         for (before, after) in [
             (
                 r#"{ "id":1.0, "method":"tools/call", "params":{ "name":"a", "arguments":{"n":1e400,"n":2} } }"#,
@@ -434,7 +434,7 @@ mod tests {
             ),
             (
                 r#"{"method":"tools/call","params":{"name":"a","_meta":{"progressToken":7}}}"#,
-                r#"{"method":"tools/call","params":{"name":"a","_meta":{"me.yukiku.laminar/flow":"ZW52","progressToken":7}}}"#.to_owned(),
+                r#"{"method":"tools/call","params":{"name":"a","_meta":{"io.github.isochore.rhodamine/flow":"ZW52","progressToken":7}}}"#.to_owned(),
             ),
             (
                 r#"[{"method":"message/send","params":{}},{"method":"tools/list","params":{}},{"method":"SendMessage","params":{"message":{}}}]"#,
@@ -463,11 +463,11 @@ mod tests {
 
     #[test]
     fn replaces_a_forged_envelope() {
-        let forged = r#"{"method":"tools/call","params":{"name":"a","metadata":{"me.yukiku.laminar/flow":"Zm9y"},"_meta":{"x":1,"me.yukiku.laminar\/flow":"Zm9y"}}}"#;
+        let forged = r#"{"method":"tools/call","params":{"name":"a","metadata":{"io.github.isochore.rhodamine/flow":"Zm9y"},"_meta":{"x":1,"io.github.isochore.rhodamine\/flow":"Zm9y"}}}"#;
         let attached = attach(forged.as_bytes(), "ZW52").unwrap().unwrap();
         assert_eq!(
             String::from_utf8(attached).unwrap(),
-            r#"{"method":"tools/call","params":{"name":"a","_meta":{"me.yukiku.laminar/flow":"ZW52","x":1}}}"#
+            r#"{"method":"tools/call","params":{"name":"a","_meta":{"io.github.isochore.rhodamine/flow":"ZW52","x":1}}}"#
         );
         let null = br#"{"method":"message/send","params":{"metadata":null}}"#;
         let attached = attach(null, "ZW52").unwrap().unwrap();
@@ -480,9 +480,9 @@ mod tests {
             ": hello\n\n",
             "event: endpoint\r\ndata: /messages?session=1\r\n\r\n",
             "id: 7\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"result\":\r\n",
-            "data: {\"_meta\":{\"me.yukiku.laminar/flow\":\"b25l\"},\"a\":1}}\r\n\r\n",
+            "data: {\"_meta\":{\"io.github.isochore.rhodamine/flow\":\"b25l\"},\"a\":1}}\r\n\r\n",
             "data:{\"method\":\"notifications/progress\",\"params\":",
-            "{\"_meta\":{\"me.yukiku.laminar/flow\":\"dHdv\"}}}\n\n",
+            "{\"_meta\":{\"io.github.isochore.rhodamine/flow\":\"dHdv\"}}}\n\n",
             "data: [DONE]\n",
         );
         let expected = concat!(
@@ -552,7 +552,7 @@ mod tests {
             "\"task\"",
             "null",
             "1",
-            "\"me.yukiku.laminar/flow\"",
+            "\"io.github.isochore.rhodamine/flow\"",
             "\"\u{e9}\"",
             "\"jsonrpc\"",
         ]);

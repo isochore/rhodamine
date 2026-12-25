@@ -4,12 +4,12 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: compartmentdictionaries.laminar.yukiku.me
+  name: compartmentdictionaries.rhodamine.isochore.github.io
 spec:
-  group: laminar.yukiku.me
+  group: rhodamine.isochore.github.io
   names:
     categories:
-    - laminar
+    - rhodamine
     kind: CompartmentDictionary
     listKind: CompartmentDictionaryList
     plural: compartmentdictionaries

@@ -50,7 +50,7 @@ jobs:
       packages: write # the images and the chart
       id-token: write # the signatures
     env:
-      REGISTRY: ghcr.io/isoyuki/laminar
+      REGISTRY: ghcr.io/isochore/rhodamine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,14 +77,14 @@ jobs:
           filter=$RUNNER_TEMP/filter/envoy_filter.wasm
           [[ -f $filter && ! -L $filter ]]
           cp "$filter" .
-      - name: Build laminarctl
+      - name: Build rhodaminectl
         # Without buildvcs=false, the files of this job in the checkout mark the version as modified.
         run: |
           for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} go build -trimpath -buildvcs=false \
-              -ldflags "-s -w -X main.version=$VERSION" -o "laminarctl-${platform/\//-}" ./cmd/laminarctl
+              -ldflags "-s -w -X main.version=$VERSION" -o "rhodaminectl-${platform/\//-}" ./cmd/rhodaminectl
           done
-          sha256sum laminarctl-* envoy_filter.wasm > checksums.txt
+          sha256sum rhodaminectl-* envoy_filter.wasm > checksums.txt
           go clean -cache # 4.5 GB, and the images need the space
       - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
         env:
@@ -98,14 +98,14 @@ jobs:
             images.json | tee digests
       - name: Push the chart
         run: |
-          helm package deploy/helm/laminar
-          helm push "laminar-$VERSION.tgz" "oci://$REGISTRY/charts" 2>&1 | tee chart
-          sed -n "s|^Digest: |$REGISTRY/charts/laminar@|p" chart >> digests
+          helm package deploy/helm/rhodamine
+          helm push "rhodamine-$VERSION.tgz" "oci://$REGISTRY/charts" 2>&1 | tee chart
+          sed -n "s|^Digest: |$REGISTRY/charts/rhodamine@|p" chart >> digests
       - name: Sign
         run: |
           [ "$(wc -l < digests)" -eq 5 ]
           xargs -n 1 cosign sign --yes < digests
-          for file in laminarctl-* envoy_filter.wasm checksums.txt; do
+          for file in rhodaminectl-* envoy_filter.wasm checksums.txt; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
           done
       - name: Make a draft of the release
@@ -114,4 +114,4 @@ jobs:
         run: |
           case $VERSION in *-*) set -- --prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" "$@" --verify-tag --draft --generate-notes \
-            laminarctl-* envoy_filter.wasm* checksums.txt*
+            rhodaminectl-* envoy_filter.wasm* checksums.txt*

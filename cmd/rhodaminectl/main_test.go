@@ -10,7 +10,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("LAMINARCTL") != "" {
+	if os.Getenv("RHODAMINECTL") != "" {
 		main()
 		os.Exit(0)
 	}
@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 
 // A policy file controls the text of each result.
 func TestOutputDoesNotControlTheTerminal(t *testing.T) {
-	const policy = `apiVersion: laminar.yukiku.me/v1alpha1
+	const policy = `apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata: {name: "a\e[2K\x9b2K\u202e", namespace: default}
 spec: {workloadSelector: {}, sources: [{name: "b\e[2K\x9b2K", match: {cidrBlocks: [invalid]}, applyLabel: {integrityTier: 0, secrecyTier: 0}}]}
@@ -39,7 +39,7 @@ spec: {workloadSelector: {}, sources: [{name: "b\e[2K\x9b2K", match: {cidrBlocks
 				t.Fatal(err)
 			}
 			c := exec.CommandContext(t.Context(), os.Args[0], append([]string{"policy", "lint", "-f", file}, tt.args...)...)
-			c.Env = append(os.Environ(), "LAMINARCTL=1")
+			c.Env = append(os.Environ(), "RHODAMINECTL=1")
 			b, err := c.CombinedOutput()
 			out := string(b)
 			if err == nil {

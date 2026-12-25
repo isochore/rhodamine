@@ -1,6 +1,6 @@
 # Declassification
 
-The label of a pod does not go down. Declassification is the only method to send data of a governed pod with a lower label. A declassifier is a service that changes the data. For example, it removes customer data from a request, or it validates a payment against a schema. Laminar checks which program does this, limits the change of the label, and signs a receipt for each operation.
+The label of a pod does not go down. Declassification is the only method to send data of a governed pod with a lower label. A declassifier is a service that changes the data. For example, it removes customer data from a request, or it validates a payment against a schema. Rhodamine checks which program does this, limits the change of the label, and signs a receipt for each operation.
 
 Two persons usually do this work:
 
@@ -8,7 +8,7 @@ Two persons usually do this work:
 * The team of the namespace makes the declassifier and its `DeclassifierBinding`. The binding has an effect only within the grant.
 
 > [!WARNING]
-> Laminar limits what a declassifier can lower. It cannot check that the transform is correct. Examine the code of a declassifier with the same care as an access control list.
+> Rhodamine limits what a declassifier can lower. It cannot check that the transform is correct. Examine the code of a declassifier with the same care as an access control list.
 
 ## Sequence
 
@@ -29,7 +29,7 @@ In this example, the agent in `claims-prod` makes payouts through the Service `l
 The grant is the largest change that the bindings of a namespace can make. Only an administrator must be able to change the dictionary.
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: CompartmentDictionary
 metadata:
   name: default
@@ -57,10 +57,10 @@ A namespace has one grant. The dictionary has 1024 grants at most.
 
 ### Step 2. Deploy the declassifier
 
-A policy must select the pods of the declassifier. Without a policy, Laminar does not know the source of a response, and the proxy of the application does not use the declassifier. This policy also prevents that the declassifier sends its input to the internet:
+A policy must select the pods of the declassifier. Without a policy, Rhodamine does not know the source of a response, and the proxy of the application does not use the declassifier. This policy also prevents that the declassifier sends its input to the internet:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: payout-validator
@@ -86,7 +86,7 @@ The pods have these conditions:
 * They have no ephemeral container. `kubectl debug` on such a pod stops the declassification.
 * Each image that ran in the pod has a digest in the binding. This includes init containers and containers that stopped.
 
-A receipt states that the digest of the image identifies the program. The image must thus contain the full command and all settings of the declassifier. Laminar refuses the declassification if a container or an init container has one of these fields:
+A receipt states that the digest of the image identifies the program. The image must thus contain the full command and all settings of the declassifier. Rhodamine refuses the declassification if a container or an init container has one of these fields:
 
 * `command`, `args`, or `workingDir`
 * `env` or `envFrom`
@@ -96,7 +96,7 @@ A receipt states that the digest of the image identifies the program. The image 
 
 The last condition applies until you delete the pod. An `emptyDir` stays when a container starts again, and a container with a different image can leave a program in it. If you change the image of a pod in place, the binding must have the old and the new digest.
 
-Laminar does not examine three inputs of the program:
+Rhodamine does not examine three inputs of the program:
 
 * Kubernetes adds environment variables with the addresses of the Services in the namespace, unless `enableServiceLinks` is `false`.
 * A user can mount a different volume at the path of the ServiceAccount token, `/var/run/secrets/kubernetes.io/serviceaccount`.
@@ -109,7 +109,7 @@ To change a setting, build a new image and add its digest to the binding.
 ### Step 3. Add the binding
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: DeclassifierBinding
 metadata:
   name: payout-validator
@@ -167,7 +167,7 @@ kubectl get declassifierbinding payout-validator --namespace claims-prod --outpu
 ### Step 4. Add the action to the guard
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: claims-agent-payouts
@@ -225,7 +225,7 @@ The proxy sends `POST` to `http://<serviceName>.<namespace>.svc.<cluster domain>
 | `x-forwarded-host` | The host of the original request, with the port if the request has one |
 | `x-forwarded-uri` | The path and the query of the original request |
 
-If the application sends one of these three headers or the header `ce-laminarflow`, the proxy removes it. It also removes the spaces and tabs around the value of each header. The declassifier and the destination do not get these parts.
+If the application sends one of these three headers or the header `ce-rhodamineflow`, the proxy removes it. It also removes the spaces and tabs around the value of each header. The declassifier and the destination do not get these parts.
 
 The destination gets the headers in the order of their names, because many HTTP libraries do not show the original order to the declassifier. Headers with the same name keep their order.
 
@@ -256,7 +256,7 @@ The application also gets HTTP 403 in these conditions:
 A declassifier can ask for a smaller change with a response header:
 
 ```text
-x-laminar-declassify: secrecy=128, integrity=64, compartments=CustomerPII PaymentCard
+x-rhodamine-declassify: secrecy=128, integrity=64, compartments=CustomerPII PaymentCard
 ```
 
 All three parts are optional, and a part that is absent asks for the full change. A space separates two compartments. If a value is not valid or a compartment is not in the dictionary, the output is not declassified.
@@ -309,7 +309,7 @@ The program writes the output from its own structure and does not copy the input
 If the binding has no `endpoint`, the proxy does not send the request to a declassifier. The application gets this response, and a person or a separate process continues the work:
 
 * the status 428 (Precondition Required)
-* the header `x-laminar-declassifier-uri` with the API path of the binding, for example `/apis/laminar.yukiku.me/v1alpha1/namespaces/claims-prod/declassifierbindings/payout-validator`
+* the header `x-rhodamine-declassifier-uri` with the API path of the binding, for example `/apis/rhodamine.isochore.github.io/v1alpha1/namespaces/claims-prod/declassifierbindings/payout-validator`
 * a problem document with the names of the guards
 
 A process that has the approval can send the data to an attested declassifier in an HTTP request. The response has the label of the output, and this label joins the label of the pod that receives the response.
@@ -320,24 +320,24 @@ A [gateway](gateways.md) answers with 428 also if the binding has an endpoint, b
 
 The node of the declassifier signs a receipt for each operation with its storage key. If the node cannot queue the receipt for the agent, the output is not declassified.
 
-A receipt is an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) in a [DSSE envelope](https://github.com/secure-systems-lab/dsse/blob/master/envelope.md). The predicate type is `https://laminar.yukiku.me/attestation/declassification/v1`. It has this data:
+A receipt is an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) in a [DSSE envelope](https://github.com/secure-systems-lab/dsse/blob/master/envelope.md). The predicate type is `https://rhodamine.isochore.github.io/attestation/declassification/v1`. It has this data:
 
 * the SHA-256 digests of the input and of the output, but not the data
 * the label of the input and the label of the output
 * the time, the node, and the epoch of the key
 * the workload ID of the source, the binding, and the image digests of the declassifier
 
-The agent sends each receipt over OTLP as a log record. The event name is `laminar.declassification.receipt`, and the body is the DSSE envelope in JSON. This occurs only if the agent has an OTLP endpoint. Laminar does not keep receipts in the cluster. See [Observability](../operations/observability.md).
+The agent sends each receipt over OTLP as a log record. The event name is `rhodamine.declassification.receipt`, and the body is the DSSE envelope in JSON. This occurs only if the agent has an OTLP endpoint. Rhodamine does not keep receipts in the cluster. See [Observability](../operations/observability.md).
 
 > [!IMPORTANT]
-> The queue and the export to the collector are in memory. If the agent or the collector fails, a receipt can be lost after the operation. Compare the metric `laminar_declassification_receipts_total` with the number of records in your log storage.
+> The queue and the export to the collector are in memory. If the agent or the collector fails, a receipt can be lost after the operation. Compare the metric `rhodamine_declassification_receipts_total` with the number of records in your log storage.
 
 ### Verify a receipt
 
-Write the body of the log record to a file, and give it to `laminarctl`:
+Write the body of the log record to a file, and give it to `rhodaminectl`:
 
 ```sh
-laminarctl receipt verify receipt.json
+rhodaminectl receipt verify receipt.json
 ```
 
 The command reads the public key from the `FlowNode` object of the node. The output has this form:
@@ -362,7 +362,7 @@ A compartment has its bit number, because the names can change after the operati
 To compare the digests with data that you have, add the files:
 
 ```sh
-laminarctl receipt verify receipt.json --input request-body.json --result new-body.json
+rhodaminectl receipt verify receipt.json --input request-body.json --result new-body.json
 ```
 
 ### Keep the keys
@@ -371,7 +371,7 @@ The `FlowNode` object has the public key only for a limited time. The default is
 
 ```sh
 kubectl get flownode node-a --output yaml > node-a.yaml
-laminarctl receipt verify receipt.json --key-file node-a.yaml
+rhodaminectl receipt verify receipt.json --key-file node-a.yaml
 ```
 
 Protect these files against changes. A person who can change the key file can make a different receipt valid.

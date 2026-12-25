@@ -6,7 +6,7 @@ members = ["crates/lattice", "crates/wire", "crates/envoy-filter", "sdk/rust"]
 version = "0.4.0-beta.1"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/isoyuki/laminar"
+repository = "https://github.com/isochore/rhodamine"
 publish = false
 
 [workspace.lints.rust]

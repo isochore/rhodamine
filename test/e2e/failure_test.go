@@ -21,7 +21,7 @@ func killer(t *testing.T, node string) pod {
 	return p
 }
 
-// restarts returns the number of restarts of a container of Laminar on the node, if
+// restarts returns the number of restarts of a container of Rhodamine on the node, if
 // all containers of its pod are ready.
 func restarts(t *testing.T, node, container string) (int32, error) {
 	var pods corev1.PodList
@@ -32,7 +32,7 @@ func restarts(t *testing.T, node, container string) (int32, error) {
 		return 0, err
 	}
 	if len(pods.Items) != 1 {
-		return 0, fmt.Errorf("the node has %d pods of Laminar", len(pods.Items))
+		return 0, fmt.Errorf("the node has %d pods of Rhodamine", len(pods.Items))
 	}
 	count := int32(-1)
 	for _, s := range slices.Concat(pods.Items[0].Status.InitContainerStatuses, pods.Items[0].Status.ContainerStatuses) {
@@ -143,7 +143,7 @@ sinkGuards:
 		if !strings.HasPrefix(out, "200 ") {
 			return fmt.Errorf("the reply is %s", out)
 		}
-		events, err := laminarctl(t.Context(), "flows", "-n", ns, "--pod", sender.name)
+		events, err := rhodaminectl(t.Context(), "flows", "-n", ns, "--pod", sender.name)
 		if err == nil && !strings.Contains(events, "FAIL_OPEN") {
 			err = fmt.Errorf("there is no event FAIL_OPEN:\n%s", events)
 		}

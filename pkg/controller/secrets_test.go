@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 // The test moves the time in steps of one day. At each step, a client that has the
@@ -54,7 +54,7 @@ func TestServerCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := newStore()
-	leaves := &leafSource{store: st, names: []string{"controller.laminar-system.svc"}}
+	leaves := &leafSource{store: st, names: []string{"controller.rhodamine-system.svc"}}
 	if _, err := leaves.certificate(nil); err == nil {
 		t.Error("certificate returned no error without a CA")
 	}
@@ -65,7 +65,7 @@ func TestServerCertificate(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.certificate)
-	if _, err := first.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "controller.laminar-system.svc"}); err != nil {
+	if _, err := first.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "controller.rhodamine-system.svc"}); err != nil {
 		t.Errorf("a client does not trust the certificate: %v", err)
 	}
 	if second, err := leaves.certificate(nil); err != nil || second != first {

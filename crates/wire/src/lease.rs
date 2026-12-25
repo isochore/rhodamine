@@ -11,7 +11,7 @@ use crate::keys::random;
 use crate::sync::lock;
 
 /// The header that carries a lease between the proxy and the application.
-pub const LEASE_HEADER: &str = "x-laminar-lease";
+pub const LEASE_HEADER: &str = "x-rhodamine-lease";
 
 type Id = [u8; 16];
 

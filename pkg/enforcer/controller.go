@@ -3,8 +3,8 @@ package enforcer
 import (
 	"log/slog"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/configstream"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
 )
 
 // ControllerClient returns the client that gives the configuration of the

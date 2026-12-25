@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 type object = map[string]any
@@ -87,9 +87,9 @@ func writeEnvoyConfig(t *testing.T, path, caFile, wasmFile, token string, a addr
 			filters = slices.Insert(filters, 0, object{"name": "wasm", "typed_config": wasmFilter(t, l, wasmFile, token)})
 		case "enforcer":
 			filters = slices.Insert(filters, 0, object{"name": "ext_authz", "typed_config": extAuthz(l)})
-			extensions := object{"laminar.route": name, "laminar.sink": strings.Join(l.sinks, ",")}
+			extensions := object{"rhodamine.route": name, "rhodamine.sink": strings.Join(l.sinks, ",")}
 			if l.mode != "" {
-				extensions["laminar.mode"] = l.mode
+				extensions["rhodamine.mode"] = l.mode
 			}
 			route["typed_per_filter_config"] = object{"ext_authz": typed("extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute", object{
 				"check_settings": object{"context_extensions": extensions},

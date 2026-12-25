@@ -642,7 +642,7 @@ mod tests {
         };
         let send = |pod: &Pod| node.rejected(pod, &long, "reason");
         let dropped = |count: usize| {
-            let line = format!("laminar_wire_reports_dropped_total {count}\n");
+            let line = format!("rhodamine_wire_reports_dropped_total {count}\n");
             node.metrics.text().contains(&line)
         };
         (0..MAX_REPORTS).for_each(|_| send(&pod));

@@ -62,9 +62,9 @@ The proxy reads each request and writes a new one. It thus controls the framing 
 | Headers for one connection, and the headers that `Connection` names | Removes them. `te: trailers` stays for gRPC. |
 | `Upgrade` with `h2c` | Removes it, because the proxy could not read the connection after it. |
 | Other `Upgrade`, `CONNECT` | Applies the guards for opaque data. After status 101 or 200, it copies the bytes with the checks for each part. |
-| Headers `x-laminar-*`, `ce-laminarflow` | Removes them after it reads the lease, in each [form of the name](gateways.md#names-of-headers). |
+| Headers `x-rhodamine-*`, `ce-rhodamineflow` | Removes them after it reads the lease, in each [form of the name](gateways.md#names-of-headers). |
 | `x-http-method-override`, `x-http-method`, `x-method-override` | Uses each item of these values as an additional method for `httpMethods`, because many frameworks obey them. See [Conditions of a guard](gateways.md#conditions-of-a-guard). |
-| Trailers | Removes the names `x-laminar-*` and sends the others |
+| Trailers | Removes the names `x-rhodamine-*` and sends the others |
 
 A server can change the protocol only if the proxy applied the guards for opaque data to the request. If a server sends the status 101 in a different case, the proxy answers with 502.
 
@@ -119,7 +119,7 @@ All edits change only the bytes of the member. The other bytes stay the same, al
 
 ## CloudEvents over HTTP
 
-A broker for CloudEvents, for example in Knative, stores an event and sends it later as a new request. An envelope for the first request is not valid then. The proxy of the producer thus adds a `STORED` envelope to each event as the attribute `laminarflow`, in all three modes. It does this only if the destination is in the cluster.
+A broker for CloudEvents, for example in Knative, stores an event and sends it later as a new request. An envelope for the first request is not valid then. The proxy of the producer thus adds a `STORED` envelope to each event as the attribute `rhodamineflow`, in all three modes. It does this only if the destination is in the cluster.
 
 The proxy of the consumer reads the envelope, joins the label, and removes the attribute. If one event of a batch has an invalid envelope, the proxy refuses the request with the status 403. HTTP has no result for a part of a batch. A batch has 4,096 events at most, and the proxy answers a larger one with 413.
 
@@ -135,7 +135,7 @@ One function selects the mode for all these messages. Libraries for CloudEvents 
 | Attribute `datacontenttype` with such a content type | It becomes the content type when a broker changes the event to the binary mode. The message then looks like a structured event with a different content. |
 | Format other than JSON | The proxy cannot find the attribute. |
 | Element of a batch that is not an object | It has no place for an attribute. |
-| [Headers that permit an encoding other than UTF-8](#mcp-and-a2a) | With UTF-7, a producer can hide a second `laminarflow` from its proxy. A broker that obeys the `charset` can then use this value and lose the envelope. |
+| [Headers that permit an encoding other than UTF-8](#mcp-and-a2a) | With UTF-7, a producer can hide a second `rhodamineflow` from its proxy. A broker that obeys the `charset` can then use this value and lose the envelope. |
 
 The binding uses the attributes `source` and `id`, which together identify an event, and the digest of its data. The digest does not depend on the mode. See [Stored messages](envelope.md#stored-messages).
 
@@ -182,7 +182,7 @@ A frame has 100 MiB at most, and a batch has 32 MiB without compression. The pro
 
 ```text
 produce(record, topic):
-    remove each header with the name x-laminar-flow-bin, in each case of the letters
+    remove each header with the name x-rhodamine-flow-bin, in each case of the letters
     label = present label of the subject
     if a guard does not permit label: reset the connection
     add the header with a STORED envelope at the end
@@ -274,7 +274,7 @@ answer(a from the application of the declassifier):
     label = label of the pod, without the flag DECLASSIFIED
     if the pod is attested, the agent is connected, the binding exists, and a has a success status:
         out = transform(label of the request, binding)
-        if a has x-laminar-declassify: use the smaller change that it asks for
+        if a has x-rhodamine-declassify: use the smaller change that it asks for
         if this header is valid, and a receipt for out fits into the queue: label = out
     sign the envelope with label
 ```

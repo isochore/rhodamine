@@ -25,9 +25,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	"github.com/isoyuki/laminar/pkg/configstream"
-	"github.com/isoyuki/laminar/pkg/enforcer"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/configstream"
+	"github.com/isochore/rhodamine/pkg/enforcer"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -48,9 +48,9 @@ func main() {
 	flag.StringVar(&o.listen, "listen-address", ":9191", "address of the ext_authz gRPC server")
 	flag.StringVar(&o.bundleListen, "bundle-listen-address", ":9192", "address of the HTTP server for the Envoy filter")
 	flag.StringVar(&o.metricsListen, "metrics-listen-address", ":9467", "address of /metrics, /healthz, and /readyz")
-	flag.StringVar(&o.controller.Address, "controller-address", "controller.laminar-system.svc:9443", "address of the controller")
-	flag.StringVar(&o.controller.CAFile, "controller-ca-file", "/etc/laminar/ca/ca.crt", "CA certificate of the controller")
-	flag.StringVar(&o.controller.TokenFile, "token-file", "/var/run/secrets/laminar/token", "ServiceAccount token for the audience laminar-controller")
+	flag.StringVar(&o.controller.Address, "controller-address", "controller.rhodamine-system.svc:9443", "address of the controller")
+	flag.StringVar(&o.controller.CAFile, "controller-ca-file", "/etc/rhodamine/ca/ca.crt", "CA certificate of the controller")
+	flag.StringVar(&o.controller.TokenFile, "token-file", "/var/run/secrets/rhodamine/token", "ServiceAccount token for the audience rhodamine-controller")
 	flag.StringVar(&o.controller.SpiffeSocket, "spiffe-socket", "", "path of the SPIFFE Workload API socket; it replaces the CA and the token")
 	flag.StringVar(&o.controller.SpiffeID, "controller-spiffe-id", "", "SPIFFE ID of the controller; necessary with -spiffe-socket")
 	flag.StringVar(&o.tlsCertFile, "tls-cert-file", "", "certificate of the ext_authz and bundle servers; without it, they use plain text, which is safe only in a mesh that has mutual TLS")
@@ -60,7 +60,7 @@ func main() {
 	flag.UintVar(&o.externalSecrecy, "external-secrecy-tier", 0, "secrecy tier of a request without an envelope, if the mode of the route is optional or ingress")
 	flag.UintVar(&o.externalIntegrity, "external-integrity-tier", 0, "integrity tier of a request without an envelope, if the mode of the route is optional or ingress")
 	flag.UintVar(&o.maxNonce, "max-nonces", 1<<20, "maximum number of live envelopes in 20 seconds; more are denied")
-	flag.BoolVar(&o.forwardLabel, "forward-label", false, "send the verified label to the upstream in x-laminar-label-* headers")
+	flag.BoolVar(&o.forwardLabel, "forward-label", false, "send the verified label to the upstream in x-rhodamine-label-* headers")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))

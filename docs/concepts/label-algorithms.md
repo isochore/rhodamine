@@ -6,7 +6,7 @@ The symbols are the same as in [the label lattice](lattice.md): $\sqsubseteq$ is
 
 ## High-water mark for leases
 
-A server processes many requests in one process. A lease gives each request its own label. But the requests share memory: a fault in the application can put data of one request into the response of a different one. Laminar does not see this, so it must assume that it occurs when it is possible.
+A server processes many requests in one process. A lease gives each request its own label. But the requests share memory: a fault in the application can put data of one request into the response of a different one. Rhodamine does not see this, so it must assume that it occurs when it is possible.
 
 ### Definitions
 
@@ -92,7 +92,7 @@ Leases are thus useful for short requests, or if few requests are sensitive. If 
 
 ## Declassification
 
-A declassifier is a program that removes the sensitive part of data, or that validates it. Its output can have a lower label than its input. This is the only operation of Laminar that goes down in the lattice.
+A declassifier is a program that removes the sensitive part of data, or that validates it. Its output can have a lower label than its input. This is the only operation of Rhodamine that goes down in the lattice.
 
 ### Transform and clamp
 
@@ -122,7 +122,7 @@ Two different declassifiers in sequence can lower more than each of them alone. 
 
 Example: the input is $(192, \lbrace\text{PII}\rbrace, 0)$. The grant and the binding are $(64, \varnothing, 128)$, and the declassifier asks for `secrecy=128`. The output is $(128, \lbrace\text{PII}\rbrace, 128)$.
 
-The clamp limits the label and not the content. Laminar cannot check that the program removed the correct data.
+The clamp limits the label and not the content. Rhodamine cannot check that the program removed the correct data.
 
 ### Who calculates the label
 
@@ -172,7 +172,7 @@ The simulation used 2,000,000 tests for each row, with random names. The lineage
 
 A label contains bits and not names. The dictionary gives a name to each bit, and each version of the dictionary has an epoch. If a new version moves a compartment to a different bit, each label with an old bit has a wrong meaning.
 
-Let $M$ be the moved compartments, with $\mathrm{old}(n)$ and $\mathrm{new}(n)$ for the bit of a name. Laminar uses two different translations.
+Let $M$ be the moved compartments, with $\mathrm{old}(n)$ and $\mathrm{new}(n)$ for the bit of a name. Rhodamine uses two different translations.
 
 A label in use belongs to a pod, a process, a lease, or a connection. It gets the new bits, and keeps the old ones:
 

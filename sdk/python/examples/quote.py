@@ -6,8 +6,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from laminar_sdk import ASGIMiddleware
-from laminar_sdk.httpx import add_lease_async
+from rhodamine_sdk import ASGIMiddleware
+from rhodamine_sdk.httpx import add_lease_async
 
 PRICES = "http://prices:8080/"
 client = httpx.AsyncClient(event_hooks={"request": [add_lease_async]})

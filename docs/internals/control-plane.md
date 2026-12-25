@@ -184,7 +184,7 @@ Before the controller sends a private key, it reads the `Node` object from the A
 
 ### Copy on the node
 
-The agent writes the configuration to `/run/laminar/config.pb` after each change. The file has the mode 0600, because it can contain the Geneve keys and the interception CA. The agent writes a temporary file and renames it, so the file is always complete.
+The agent writes the configuration to `/run/rhodamine/config.pb` after each change. The file has the mode 0600, because it can contain the Geneve keys and the interception CA. The agent writes a temporary file and renames it, so the file is always complete.
 
 The file lets an agent start without a controller. It also has the slot, the cgroup, and the network namespace of each registered pod. `/run` is in memory, so the file does not stay after a restart of the machine.
 
@@ -258,7 +258,7 @@ The labels are not part of these steps. They stay in the array, and the agent ne
 
 ### Interface to the wire proxy
 
-The agent has a gRPC service on the Unix socket `/run/laminar/agent.sock`, which only root can open. The wire proxy gets a view of the configuration there: its own pods with their policy sets, and the common resources. It does not get the Geneve keys or the resources of other pods. In the other direction, it sends its public keys, the confirmation of pods, events, and receipts.
+The agent has a gRPC service on the Unix socket `/run/rhodamine/agent.sock`, which only root can open. The wire proxy gets a view of the configuration there: its own pods with their policy sets, and the common resources. It does not get the Geneve keys or the resources of other pods. In the other direction, it sends its public keys, the confirmation of pods, events, and receipts.
 
 The agent is thus the only client of the controller on a node. The process that parses data of attackers has no credential for the control plane.
 
@@ -268,8 +268,8 @@ An agent has one of these credentials:
 
 | Credential | The controller reads the node name from |
 | :--- | :--- |
-| ServiceAccount token for the audience `laminar-controller`, bound to the pod of the agent | The pod object, which the controller reads from the API server |
-| X.509-SVID of SPIFFE | The path `/laminar/node/<node>` of the SPIFFE ID |
+| ServiceAccount token for the audience `rhodamine-controller`, bound to the pod of the agent | The pod object, which the controller reads from the API server |
+| X.509-SVID of SPIFFE | The path `/rhodamine/node/<node>` of the SPIFFE ID |
 
 The name of a node is never read from a message. For the token, the API server confirms the signature, the audience, the ServiceAccount, and the UID of the pod. The API server gives a kubelet such a token only for a pod on its own node. An attacker with one node thus cannot get the token of a different one.
 
@@ -285,7 +285,7 @@ Without SPIFFE, the trust is limited to one cluster, because only its API server
 | Storage key, Ed25519 | Wire proxy | Memory of the wire proxy | The same |
 | Geneve key, SipHash | Controller | Secret `geneve-key` | All nodes, as a shared secret |
 | Controller CA, ECDSA P-256 | Controller | Secret `controller-ca` | ConfigMap `ca` |
-| Interception CA, ECDSA P-256 | Controller | Secret `interception-ca` | ConfigMap `laminar-interception-ca`, and the private key to some nodes |
+| Interception CA, ECDSA P-256 | Controller | Secret `interception-ca` | ConfigMap `rhodamine-interception-ca`, and the private key to some nodes |
 
 The live key signs envelopes and authenticates the tunnel. It changes each 30 minutes, so a stolen key has a short use. The storage key signs data that stays in a broker, and declassification receipts. Its public part must stay for as long as the data. One key for both functions would need the long time for all envelopes. [Keys](../operations/security.md#keys) has the times and the procedures after an attack.
 
@@ -356,14 +356,14 @@ flowchart LR
     K["eBPF programs"] -->|"ring buffer"| A["agent: redact, store"]
     W["wire proxy"] -->|"Unix socket"| A
     A -->|"OTLP"| O["collector"]
-    A -->|"Unix socket"| L["laminarctl flows"]
+    A -->|"Unix socket"| L["rhodaminectl flows"]
 ```
 
 | Step | Rule | Reason |
 | :--- | :--- | :--- |
 | Kernel | One event each second for the same pod, destination, rule, and kind. Label changes are always sent. | A pod that sends packets without end cannot hide the events of others. |
 | Wire proxy | A queue for 8192 events, and 1024 for one pod | The same |
-| Agent | The last 4096 events in memory | `laminarctl flows` shows them without a collector. |
+| Agent | The last 4096 events in memory | `rhodaminectl flows` shows them without a collector. |
 | Export | OpenTelemetry protocol (OTLP), only with a configured endpoint | |
 
 A lost event has no effect on a decision. The kernel and the wire proxy count lost events.

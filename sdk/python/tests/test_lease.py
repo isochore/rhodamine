@@ -15,9 +15,9 @@ import pytest
 import quote
 import requests
 
-from laminar_sdk import HEADER, ASGIMiddleware, WSGIMiddleware, current_lease
-from laminar_sdk.httpx import add_lease, add_lease_async
-from laminar_sdk.requests import LeaseAdapter
+from rhodamine_sdk import HEADER, ASGIMiddleware, WSGIMiddleware, current_lease
+from rhodamine_sdk.httpx import add_lease, add_lease_async
+from rhodamine_sdk.requests import LeaseAdapter
 
 if TYPE_CHECKING:
     from _typeshed.wsgi import StartResponse, WSGIEnvironment
@@ -145,7 +145,7 @@ def test_wsgi_closes_the_body_with_the_lease() -> None:
             closed.append(current_lease())
 
     body = WSGIMiddleware(lambda environ, start_response: Body())(
-        {"HTTP_X_LAMINAR_LEASE": "a"}, lambda *args: lambda data: None
+        {"HTTP_X_RHODAMINE_LEASE": "a"}, lambda *args: lambda data: None
     )
     assert current_lease() is None
     # A server closes the body of a HEAD request without a read.
@@ -167,7 +167,7 @@ def test_clients_replace_the_lease_and_keep_it_in_a_redirect(upstream: str) -> N
     async def unused(*args: Any) -> Any:
         raise AssertionError
 
-    scope = {"type": "http", "headers": [(b"x-laminar-lease", b"new")]}
+    scope = {"type": "http", "headers": [(b"x-rhodamine-lease", b"new")]}
     asyncio.run(ASGIMiddleware(app)(scope, unused, unused))
     assert answers == ["new", "new"]
 

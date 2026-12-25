@@ -21,7 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 const (
@@ -112,7 +112,7 @@ sinkGuards:
 	agent.expect(t, denied, "tcp", attacker)
 	agent.expect(t, "Success", "dns", "claims-postgres.data-prod.svc.cluster.local")
 	eventually(t, 10*time.Second, "waiting for the events", func() error {
-		out, err := laminarctl(t.Context(), "flows", "-n", ns, "--pod", agent.name)
+		out, err := rhodaminectl(t.Context(), "flows", "-n", ns, "--pod", agent.name)
 		if err != nil {
 			return err
 		}
@@ -128,8 +128,8 @@ sinkGuards:
 	})
 
 	for _, args := range [][]string{{"status"}, {"flows", "-n", ns}, {"flows", "-n", ns, "--labels"}} {
-		out, err := laminarctl(t.Context(), args...)
-		t.Logf("laminarctl %s: %v\n%s", strings.Join(args, " "), err, out)
+		out, err := rhodaminectl(t.Context(), args...)
+		t.Logf("rhodaminectl %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 
 	agent.expect(t, "200 ", "http", "GET", ledger+"payout-rules")
@@ -175,12 +175,12 @@ func verifyReceipt(t *testing.T, input, output []byte) {
 		}
 		for line := range bytes.Lines(logs) {
 			receipt := path("receipt.json", line)
-			result, err := laminarctl(t.Context(), "receipt", "verify", receipt, "--input", in, "--result", out)
+			result, err := rhodaminectl(t.Context(), "receipt", "verify", receipt, "--input", in, "--result", out)
 			if err != nil {
 				continue
 			}
-			t.Logf("laminarctl receipt verify:\n%s", result)
-			if _, err := laminarctl(t.Context(), "receipt", "verify", receipt, "--result", other); err == nil {
+			t.Logf("rhodaminectl receipt verify:\n%s", result)
+			if _, err := rhodaminectl(t.Context(), "receipt", "verify", receipt, "--result", other); err == nil {
 				t.Error("the receipt is valid for a different output")
 			}
 			return nil
@@ -218,8 +218,8 @@ func TestService(t *testing.T) {
 			}
 
 			// The application cannot replace the envelope of its proxy.
-			out := labeled.result(t, "http", "-H", "x-laminar-flow-bin: AAAA", "GET", "http://server/")
-			if !strings.HasPrefix(out, "200 ") || strings.Contains(out, "X-Laminar") {
+			out := labeled.result(t, "http", "-H", "x-rhodamine-flow-bin: AAAA", "GET", "http://server/")
+			if !strings.HasPrefix(out, "200 ") || strings.Contains(out, "X-Rhodamine") {
 				t.Errorf("the server answers %s", out)
 			}
 			server.expectLabel(t, customerSecrecy, 255, customerPII)

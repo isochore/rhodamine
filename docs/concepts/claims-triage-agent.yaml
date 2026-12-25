@@ -1,4 +1,4 @@
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: CompartmentDictionary
 metadata:
   name: default                       # the only accepted name
@@ -18,7 +18,7 @@ spec:
       minSecrecyFloor: 64
       removableCompartments: []
 ---
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: DeclassifierBinding
 metadata:
   name: settlement-webhook-validator
@@ -36,7 +36,7 @@ spec:
     minSecrecyFloor: 64
     removableCompartments: []
 ---
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: claims-agent-protection

@@ -1,4 +1,4 @@
-# Linux VM for the Laminar datapath, kernel matrix, and kind tests on macOS.
+# Linux VM for the Rhodamine datapath, kernel matrix, and kind tests on macOS.
 minimumLimaVersion: 2.0.0
 base: template:_images/ubuntu-24.04
 vmType: vz
@@ -10,7 +10,7 @@ mounts:
   - location: "{{.Param.repo}}"
     writable: true
 param:
-  repo: "~/laminar"
+  repo: "~/rhodamine"
 containerd:
   system: false
   user: false
@@ -33,7 +33,7 @@ provision:
       printf '[Socket]\nSocketUser=%s\n' "{{.User}}" > /etc/systemd/system/docker.socket.d/user.conf
       systemctl daemon-reload
       systemctl restart docker.socket docker.service
-      printf 'fs.inotify.max_user_watches=524288\nfs.inotify.max_user_instances=1024\n' > /etc/sysctl.d/99-laminar.conf
+      printf 'fs.inotify.max_user_watches=524288\nfs.inotify.max_user_instances=1024\n' > /etc/sysctl.d/99-rhodamine.conf
       sysctl --system
   - mode: user
     script: |

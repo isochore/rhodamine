@@ -22,8 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 func egressPolicy(namespace, name, app string, change func(*v1alpha1.FlowLatticePolicy)) *v1alpha1.FlowLatticePolicy {
@@ -205,7 +205,7 @@ func TestGateway(t *testing.T) {
 	create(t, egressPolicy(ns, "p", "app", nil))
 	createPod(t, ns, "app", "gateway-1", "10.2.1.1", nil)
 	pod := createPod(t, systemNamespace, "enforcer-1", "gateway-1", "10.2.1.2", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "enforcer" })
-	r := start(t, 1, token(t, "enforcer", TokenAudience, pod), hello(pb.Hello_ROLE_GATEWAY))
+	r := start(t, 1, token(t, "enforcer", Audience, pod), hello(pb.Hello_ROLE_GATEWAY))
 	r.check(t, func(resources map[string]*pb.Resource) error {
 		for name := range resources {
 			kind, _, _ := strings.Cut(name, "/")
@@ -240,12 +240,12 @@ func TestAuthentication(t *testing.T) {
 	agent := createPod(t, systemNamespace, "agent-auth", "auth-1", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
 	other := createPod(t, systemNamespace, "other-auth", "auth-1", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "other" })
 	deleted := createPod(t, systemNamespace, "agent-deleted", "auth-1", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
-	deletedToken := token(t, "agent", TokenAudience, deleted)
+	deletedToken := token(t, "agent", Audience, deleted)
 	if err := cluster.client.Delete(t.Context(), deleted, client.GracePeriodSeconds(0)); err != nil {
 		t.Fatal(err)
 	}
 	unscheduled := createPod(t, systemNamespace, "agent-unscheduled", "", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
-	valid := token(t, "agent", TokenAudience, agent)
+	valid := token(t, "agent", Audience, agent)
 	keys := func(k *pb.PublicKey) *pb.NodeReport {
 		return &pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: &pb.PublicKeys{Keys: []*pb.PublicKey{k}}}}
 	}
@@ -269,10 +269,10 @@ func TestAuthentication(t *testing.T) {
 		{"no_token", "", nil, codes.Unauthenticated},
 		{"not_a_token", "abc", nil, codes.Unauthenticated},
 		{"other_audience", token(t, "agent", "https://kubernetes.default.svc", agent), nil, codes.Unauthenticated},
-		{"not_bound_to_pod", token(t, "agent", TokenAudience, nil), nil, codes.Unauthenticated},
+		{"not_bound_to_pod", token(t, "agent", Audience, nil), nil, codes.Unauthenticated},
 		{"deleted_pod", deletedToken, nil, codes.Unauthenticated},
-		{"pod_without_node", token(t, "agent", TokenAudience, unscheduled), nil, codes.Unauthenticated},
-		{"other_service_account", token(t, "other", TokenAudience, other), nil, codes.PermissionDenied},
+		{"pod_without_node", token(t, "agent", Audience, unscheduled), nil, codes.Unauthenticated},
+		{"other_service_account", token(t, "other", Audience, other), nil, codes.PermissionDenied},
 		{"gateway_role_for_agent", valid, []*pb.NodeReport{hello(pb.Hello_ROLE_GATEWAY)}, codes.PermissionDenied},
 		{"no_hello", valid, []*pb.NodeReport{keys(response)}, codes.InvalidArgument},
 		{"long_boot_id", valid, badHello(func(h *pb.Hello) { h.BootId = strings.Repeat("a", 257) }), codes.InvalidArgument},
@@ -582,7 +582,7 @@ func TestInterceptionCA(t *testing.T) {
 	}))
 	createPod(t, ns, "app", "intercept-1", "10.4.1.1", nil)
 	with, without := startAgent(t, 0, "intercept-1"), startAgent(t, 1, "intercept-2")
-	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "laminar-interception-ca"}}
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rhodamine-interception-ca"}}
 	with.check(t, func(resources map[string]*pb.Resource) error {
 		if err := get(ctx, config); err != nil {
 			return err
@@ -654,7 +654,7 @@ func TestGeneveKeyBeforeGeneve(t *testing.T) {
 	pod := createPod(t, systemNamespace, "agent-no-geneve", "no-geneve", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
 	first := hello(pb.Hello_ROLE_NODE)
 	first.GetHello().Capabilities.Geneve = false
-	start(t, 0, token(t, "agent", TokenAudience, pod), first).check(t, func(resources map[string]*pb.Resource) error {
+	start(t, 0, token(t, "agent", Audience, pod), first).check(t, func(resources map[string]*pb.Resource) error {
 		if len(names(resources, "geneve/")) == 0 {
 			return errors.New("the node has no Geneve key")
 		}

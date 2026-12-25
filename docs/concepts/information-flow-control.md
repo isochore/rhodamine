@@ -2,7 +2,7 @@
 
 Access control decides who can use a resource. Information flow control decides where data can go after a program received it.
 
-This document describes the problem, the history of the idea, and the model that Laminar uses. It then follows one attack step by step. [The label lattice](lattice.md) has the formal model and its proofs, and [Label algorithms](label-algorithms.md) has the algorithms. [Labels](labels.md) and [Policies](policies.md) describe the configuration.
+This document describes the problem, the history of the idea, and the model that Rhodamine uses. It then follows one attack step by step. [The label lattice](lattice.md) has the formal model and its proofs, and [Label algorithms](label-algorithms.md) has the algorithms. [Labels](labels.md) and [Policies](policies.md) describe the configuration.
 
 ## The problem
 
@@ -30,17 +30,17 @@ These controls examine the identity of the workload, or one connection at a time
 
 All these decisions are functions of the present request. Take two pods with the same identity that send the same request. One of them read a customer record, and the other did not. A function of the request gives the same answer for both, but only one answer is correct for each.
 
-A static control can stop the attack if you divide the application. One pod reads the customer data and has no internet, and a second pod has the internet and never gets the data. This is a good design if the task permits it. Laminar is for an application that needs both, and in which only some sequences of the two are dangerous.
+A static control can stop the attack if you divide the application. One pod reads the customer data and has no internet, and a second pod has the internet and never gets the data. This is a good design if the task permits it. Rhodamine is for an application that needs both, and in which only some sequences of the two are dangerous.
 
 ### What a content filter cannot do
 
 A filter that examines the bytes on the way out looks for known patterns, such as the number of a credit card. An application that an attacker controls can encode, encrypt, divide, or summarize the data. The bytes then have no pattern. No filter can decide from the bytes alone if they come from the database, because the same bytes can also have a different origin.
 
-Laminar thus does not examine the content. It records the origin of all data that the pod received, and assumes that each byte that leaves can contain all of it.
+Rhodamine thus does not examine the content. It records the origin of all data that the pod received, and assumes that each byte that leaves can contain all of it.
 
 ## The model
 
-Laminar keeps a label for each subject. A subject is a pod by default. The label records how secret and how trusted the received data is. It has three parts: secrecy, compartments, and integrity.
+Rhodamine keeps a label for each subject. A subject is a pod by default. The label records how secret and how trusted the received data is. It has three parts: secrecy, compartments, and integrity.
 
 * A source gives a label to its data. When data arrives, its label joins the label of the subject. The join is the strictest combination of both.
 * A guard gives the highest label that a sink accepts. A flow is possible only if the label of the subject is not above the guard.
@@ -52,7 +52,7 @@ The order $\sqsubseteq$ means "not stricter than". Let $L$ be the label of a sub
 \mathrm{Authority}(p, L) = \{\, f \in \mathrm{Static}(p) \mid L \sqsubseteq G(f) \,\}
 ```
 
-Laminar thus only removes authority. It adds a condition to the other controls, and it does not replace them.
+Rhodamine thus only removes authority. It adds a condition to the other controls, and it does not replace them.
 
 A label only rises. If $L_1 \sqsubseteq L_2$, each flow that $L_2$ permits is also permitted for $L_1$, because $L_1 \sqsubseteq L_2 \sqsubseteq G(f)$. The authority of a subject thus becomes smaller with each step, and never larger:
 
@@ -64,7 +64,7 @@ The one exception is a declassifier. It gives a lower label to its output, withi
 
 ## Goals and non-goals
 
-Laminar has these goals:
+Rhodamine has these goals:
 
 * Enforce labels that only rise, for containers without a change to them.
 * Operate on managed Kubernetes, such as GKE, EKS, and AKS, without a service mesh and without a kernel boot parameter.
@@ -84,21 +84,21 @@ The [threat model](../internals/threat-model.md) has the attackers and what rema
 
 ### Classic models
 
-Bell and LaPadula [1] gave a formal model for secrecy: a subject must not read data above its level and must not write to a level below it. Biba [2] gave the same structure for integrity, with the order reversed. One policy in this work, the low-water mark for subjects, lowers the integrity of a subject when it reads data of a lower integrity. The integrity part of a label in Laminar is this policy. The secrecy part is its dual: Laminar does not deny the read, and the secrecy of the subject rises.
+Bell and LaPadula [1] gave a formal model for secrecy: a subject must not read data above its level and must not write to a level below it. Biba [2] gave the same structure for integrity, with the order reversed. One policy in this work, the low-water mark for subjects, lowers the integrity of a subject when it reads data of a lower integrity. The integrity part of a label in Rhodamine is this policy. The secrecy part is its dual: Rhodamine does not deny the read, and the secrecy of the subject rises.
 
-Denning [3] showed that the classes of data form a lattice. One operator, the join, gives the class of a result that has more than one input. Laminar uses this model directly: a product of three lattices, with one join and one comparison.
+Denning [3] showed that the classes of data form a lattice. One operator, the join, gives the class of a result that has more than one input. Rhodamine uses this model directly: a product of three lattices, with one join and one comparison.
 
-Lampson [4] described the confinement problem: a program can send data through channels that are not made for communication. The paper names them covert channels. Goguen and Meseguer [5] defined noninterference, a property that also excludes these channels. Laminar does not have this property, as the section [Noninterference](#noninterference) explains.
+Lampson [4] described the confinement problem: a program can send data through channels that are not made for communication. The paper names them covert channels. Goguen and Meseguer [5] defined noninterference, a property that also excludes these channels. Rhodamine does not have this property, as the section [Noninterference](#noninterference) explains.
 
 ### Decentralized models and operating systems
 
-| Work | Idea | In Laminar | Difference |
+| Work | Idea | In Rhodamine | Difference |
 | :--- | :--- | :--- | :--- |
 | Myers and Liskov, 1997 [6] | Each owner adds a policy to the label, and can declassify only this part. A compiler checks the program. | Compartments are independent of each other. A grant permits a namespace to remove only some of them. | A label has no owners. The operator writes the policies, and no program is compiled again. |
 | Asbestos, 2005 [7] | The kernel keeps a label for each process. An event process isolates the state of each user in one server. | The label rises when data arrives. A lease has the same purpose as an event process. | The kernel does not isolate the memory of requests. A [high-water mark](label-algorithms.md#high-water-mark-for-leases) replaces the isolation. |
-| HiStar, 2006 [8] | All kernel objects have explicit labels, and a small kernel enforces them. | The kernel is the point of enforcement. | HiStar is a new operating system. Laminar adds programs to Linux and sees only some of its objects. |
-| Flume, 2007 [9] | Labels for processes on a standard operating system, with a monitor in user space. | Unmodified Linux, and existing applications. | On Flume, an application changes its labels explicitly. On Laminar, an application does not know that it has a label. |
-| DStar, 2008 [10] | Labels go between machines that do not trust each other. | Labels go between nodes, with keys for each node. | DStar divides the trust between machines. Laminar trusts each node for the labels of its own pods. |
+| HiStar, 2006 [8] | All kernel objects have explicit labels, and a small kernel enforces them. | The kernel is the point of enforcement. | HiStar is a new operating system. Rhodamine adds programs to Linux and sees only some of its objects. |
+| Flume, 2007 [9] | Labels for processes on a standard operating system, with a monitor in user space. | Unmodified Linux, and existing applications. | On Flume, an application changes its labels explicitly. On Rhodamine, an application does not know that it has a label. |
+| DStar, 2008 [10] | Labels go between machines that do not trust each other. | Labels go between nodes, with keys for each node. | DStar divides the trust between machines. Rhodamine trusts each node for the labels of its own pods. |
 
 ### Agents with a language model
 
@@ -108,11 +108,11 @@ A language model cannot separate instructions from data reliably, so recent work
 * CaMeL [12] takes the control flow and the data flow from the trusted request of the user, and executes them in an interpreter. Each value has capabilities that limit where it can go.
 * FIDES [13] is a planner that keeps labels for confidentiality and integrity, and that can hide a value from the model.
 
-These systems operate in the agent. They know each value, and can thus be precise. Laminar operates outside of the agent. It knows only that the pod received data, so its label is less precise. It also applies if the agent itself has a fault, or if a tool runs hostile code. The two methods do not conflict: an agent with such a planner can run in a governed pod.
+These systems operate in the agent. They know each value, and can thus be precise. Rhodamine operates outside of the agent. It knows only that the pod received data, so its label is less precise. It also applies if the agent itself has a fault, or if a tool runs hostile code. The two methods do not conflict: an agent with such a planner can run in a governed pod.
 
-### What is different in Laminar
+### What is different in Rhodamine
 
-The enforcement is at the network boundary, and not in a language or at each system call. Most cloud applications get and send data through the network, and one mechanism thus covers each language. The cost is precision, because Laminar cannot see which data a process puts into a message.
+The enforcement is at the network boundary, and not in a language or at each system call. Most cloud applications get and send data through the network, and one mechanism thus covers each language. The cost is precision, because Rhodamine cannot see which data a process puts into a message.
 
 The subject is a unit of Kubernetes: a pod, a process, or a request. The [scope](lattice.md#scopes) is a choice between precision and the assumptions that it needs.
 
@@ -138,7 +138,7 @@ The file [`claims-triage-agent.yaml`](claims-triage-agent.yaml) has all objects 
 
 ### The attack
 
-The [eBPF programs and the wire proxy](architecture.md#components) are the parts of Laminar that see the traffic of the pod.
+The [eBPF programs and the wire proxy](architecture.md#components) are the parts of Rhodamine that see the traffic of the pod.
 
 ```mermaid
 sequenceDiagram
@@ -179,7 +179,7 @@ sequenceDiagram
 | 12, 13: `GET` to the ledger | The same | Permitted. The guard has no condition for `GET`. |
 | 14, 15: `POST` to the ledger | The same | Not permitted. The integrity 0 is below 128. The action is `RedirectToDeclassifier`. |
 
-The agent followed the instructions of the attacker in each step, and the identity of the pod was correct in each step. Laminar applied the rule that also applies to a correct agent, so it did not have to detect the attack.
+The agent followed the instructions of the attacker in each step, and the identity of the pod was correct in each step. Rhodamine applied the rule that also applies to a correct agent, so it did not have to detect the attack.
 
 ### The calculations
 
@@ -229,7 +229,7 @@ The test `TestExample` in `test/e2e` does these steps in a real cluster with the
 
 A system has noninterference if the secret inputs have no effect on what a public observer sees. For each two executions that differ only in the secret inputs, the observer gets equal outputs [5]. This property also excludes conclusions from the time, the number, or the absence of messages.
 
-Laminar does not claim this property. It enforces a weaker one, for the data that goes through the channels that it mediates. If a sink accepts a message, the label of each part of its data is below the guard of the sink. [The invariant of a label](lattice.md#the-invariant-of-a-label) has the exact statement, its assumptions, and the proof.
+Rhodamine does not claim this property. It enforces a weaker one, for the data that goes through the channels that it mediates. If a sink accepts a message, the label of each part of its data is below the guard of the sink. [The invariant of a label](lattice.md#the-invariant-of-a-label) has the exact statement, its assumptions, and the proof.
 
 These flows are the difference:
 
@@ -237,7 +237,7 @@ These flows are the difference:
 * A label that rises automatically is itself a channel, as the example below shows. Krohn and Tromer [15] describe this channel in Asbestos. They prove noninterference for Flume, where a process changes its label only explicitly.
 * A pod can encode data in the time between permitted packets, in their size, or in the selection of a permitted destination.
 * Pods of one node share the CPU, the caches, and the maps of the kernel. One pod can measure the load of a different one.
-* In `TaskScope` and `ContextLeaseScope`, the application must keep its subjects apart. Laminar cannot examine this.
+* In `TaskScope` and `ContextLeaseScope`, the application must keep its subjects apart. Rhodamine cannot examine this.
 
 ### A rising label as a channel
 
@@ -249,7 +249,7 @@ An attacker controls two governed pods, A and B. The pod A has secret data, and 
 
 An observer on the internet gets a message only if the bit is 0. No guard was avoided: the message to the observer contains no secret data. With $n$ pods in place of B, the attacker sends $n$ bits.
 
-An explicit change of the label closes this channel, but the application must then manage its labels. Laminar has the opposite aim, applications without a change, and accepts the channel. To make it smaller, limit the number of pods that an attacker can start. You can also give a pod with secret data a guard for each pod that can use the internet.
+An explicit change of the label closes this channel, but the application must then manage its labels. Rhodamine has the opposite aim, applications without a change, and accepts the channel. To make it smaller, limit the number of pods that an attacker can start. You can also give a pod with secret data a guard for each pod that can use the internet.
 
 ## References
 

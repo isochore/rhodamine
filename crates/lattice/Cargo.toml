@@ -1,6 +1,6 @@
 [package]
 name = "lattice"
-description = "Label algebra, signed envelopes, and guard conditions of Laminar"
+description = "Label algebra, signed envelopes, and guard conditions of Rhodamine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

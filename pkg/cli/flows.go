@@ -27,9 +27,9 @@ import (
 	"k8s.io/streaming/pkg/httpstream"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 const (
@@ -39,7 +39,7 @@ const (
 )
 
 // nodeLabels select the pods of the node DaemonSet.
-var nodeLabels = map[string]string{"app.kubernetes.io/name": "laminar", "app.kubernetes.io/component": nodeDaemonSet}
+var nodeLabels = map[string]string{"app.kubernetes.io/name": "rhodamine", "app.kubernetes.io/component": nodeDaemonSet}
 
 // agents runs commands of the agent in the pods of the node DaemonSet.
 type agents struct {
@@ -145,9 +145,9 @@ func flowsCommand(o *options) *cobra.Command {
 
 An event shows an external host name without the labels before its registered
 domain, because a pod can put data into them.`,
-		Example: `  laminarctl flows --follow
-  laminarctl flows -n claims-prod --pod claims-triage-agent-0
-  laminarctl flows --labels`,
+		Example: `  rhodaminectl flows --follow
+  rhodaminectl flows -n claims-prod --pod claims-triage-agent-0
+  rhodaminectl flows --labels`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if req.Pod != "" && req.Namespace == "" {

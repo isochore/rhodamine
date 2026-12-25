@@ -13,8 +13,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 var nodeAddrs = []netip.Prefix{netip.MustParsePrefix("10.0.255.1/16"), netip.MustParsePrefix("fd00::ffff/64")}

@@ -1,4 +1,4 @@
-module github.com/isoyuki/laminar/sdk/go
+module github.com/isochore/rhodamine/sdk/go
 
 go 1.26.0
 

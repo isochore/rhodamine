@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tests = PathBuf::from(std::env::var("OUT_DIR")?).join("server");
     std::fs::create_dir_all(&tests)?;
     let builder =
-        || tonic_prost_build::configure().extern_path(".laminar.v1alpha1", "::lattice::proto");
+        || tonic_prost_build::configure().extern_path(".rhodamine.v1alpha1", "::lattice::proto");
     builder().build_server(false).compile_fds(files.clone())?;
     builder()
         .build_client(false)

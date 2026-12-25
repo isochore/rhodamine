@@ -19,7 +19,7 @@ const SHARD_CAPACITY: usize = 512;
 #[must_use]
 pub fn shard_key(id: &ReplayId) -> String {
     let shard = u16::from_be_bytes([id[0], id[1]]) % SHARDS;
-    format!("laminar/nonces/{shard}")
+    format!("rhodamine/nonces/{shard}")
 }
 
 /// Returns the new value of a shard with the ID, or rejects the ID.

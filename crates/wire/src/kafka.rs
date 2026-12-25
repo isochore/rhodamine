@@ -20,7 +20,7 @@ use tokio::io::{AsyncWriteExt, BufReader, copy, split};
 use tokio::sync::mpsc;
 use tokio::task::yield_now;
 
-const HEADER: &str = "x-laminar-flow-bin";
+const HEADER: &str = "x-rhodamine-flow-bin";
 /// A message with more than one envelope has this value in their place. It is not a valid envelope.
 pub const TWO_ENVELOPES: &[u8] = b"\xff";
 const MAX_FRAME: usize = 100 << 20;
@@ -1048,7 +1048,7 @@ pub(crate) mod tests {
         let record = |i: usize| {
             let mut headers = kafka_protocol::indexmap::IndexMap::new();
             headers.insert("ce_id".into(), Some(format!("id-{i}").into()));
-            headers.insert("X-Laminar-Flow-Bin".into(), Some("forged".into()));
+            headers.insert("X-Rhodamine-Flow-Bin".into(), Some("forged".into()));
             headers.insert("empty".into(), None);
             Decoded {
                 transactional: true,
@@ -1166,7 +1166,7 @@ pub(crate) mod tests {
                         envelopes.push(record.headers.shift_remove(HEADER.as_bytes()).unwrap());
                         expected
                             .headers
-                            .shift_remove("X-Laminar-Flow-Bin".as_bytes());
+                            .shift_remove("X-Rhodamine-Flow-Bin".as_bytes());
                         assert_eq!(record, expected);
                     }
                 }
@@ -1229,10 +1229,10 @@ pub(crate) mod tests {
     fn with_envelopes(mut records: Vec<Decoded>, bad: &[usize]) -> Vec<Decoded> {
         for (index, record) in records.iter_mut().enumerate() {
             let value = if bad.contains(&index) { "bad" } else { "good" };
-            record.headers.shift_remove(&b"X-Laminar-Flow-Bin"[..]);
+            record.headers.shift_remove(&b"X-Rhodamine-Flow-Bin"[..]);
             record
                 .headers
-                .insert("x-laminar-flow-bin".into(), Some(value.into()));
+                .insert("x-rhodamine-flow-bin".into(), Some(value.into()));
         }
         records
     }
@@ -1301,7 +1301,7 @@ pub(crate) mod tests {
         let hooks = Recorder::default();
         let mut records = with_envelopes(records(1), &[]);
         let headers = &mut records[0].headers;
-        headers.insert("X-LAMINAR-FLOW-BIN".into(), Some("good".into()));
+        headers.insert("X-RHODAMINE-FLOW-BIN".into(), Some("good".into()));
         let batch = encode(&records, Compression::None);
         let kept = observe_records("t", &batch, &mut MAX_FRAME.clone(), &hooks).await;
         assert_eq!(kept.unwrap().unwrap().data.len(), Batch::HEADER);

@@ -5,7 +5,7 @@ kind: ServiceAccount
 metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
   annotations:
     helm.sh/hook: pre-delete
     helm.sh/hook-weight: "-1"
@@ -16,7 +16,7 @@ kind: Role
 metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
   annotations:
     helm.sh/hook: pre-delete
     helm.sh/hook-weight: "-1"
@@ -35,7 +35,7 @@ kind: RoleBinding
 metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
   annotations:
     helm.sh/hook: pre-delete
     helm.sh/hook-weight: "-1"
@@ -56,7 +56,7 @@ kind: Job
 metadata:
   name: cleanup
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
   annotations:
     helm.sh/hook: pre-delete
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
@@ -64,7 +64,7 @@ spec:
   backoffLimit: 0
   template:
     metadata:
-      labels: {{- include "laminar.labels" $id | nindent 8 }}
+      labels: {{- include "rhodamine.labels" $id | nindent 8 }}
     spec:
       serviceAccountName: cleanup
       restartPolicy: Never
@@ -75,10 +75,10 @@ spec:
         kubernetes.io/os: linux
       tolerations:
         - operator: Exists
-      {{- include "laminar.pullSecrets" . | nindent 6 }}
+      {{- include "rhodamine.pullSecrets" . | nindent 6 }}
       containers:
         - name: cleanup
-          {{- include "laminar.image" (list . "controller") | nindent 10 }}
+          {{- include "rhodamine.image" (list . "controller") | nindent 10 }}
           # Helm waits 5 minutes for a hook.
-          command: [/laminarctl, cleanup, --timeout=4m, --system-namespace={{ .Release.Namespace }}]
-          {{- include "laminar.restricted" . | nindent 10 }}
+          command: [/rhodaminectl, cleanup, --timeout=4m, --system-namespace={{ .Release.Namespace }}]
+          {{- include "rhodamine.restricted" . | nindent 10 }}

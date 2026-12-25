@@ -6,7 +6,7 @@ forbid (
     action in [Action::"http:POST", Action::"http:PUT", Action::"http:PATCH", Action::"http:DELETE"],
     resource
 )
-when { context.laminar.integrity_tier < 128 };
+when { context.rhodamine.integrity_tier < 128 };
 
 // Block external egress after the workload reads customer data.
 forbid (
@@ -15,6 +15,6 @@ forbid (
     resource in GatewayRoute::"external-internet-egress"
 )
 when {
-    context.laminar.secrecy_tier > 64 ||
-    context.laminar.compartments.contains("CustomerPII")
+    context.rhodamine.secrecy_tier > 64 ||
+    context.rhodamine.compartments.contains("CustomerPII")
 };

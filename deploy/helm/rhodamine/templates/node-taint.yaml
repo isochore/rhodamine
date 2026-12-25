@@ -3,7 +3,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: laminar-controller-node-taint
+  name: rhodamine-controller-node-taint
 rules:
   - apiGroups: [""]
     resources: [nodes]
@@ -12,11 +12,11 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: laminar-controller-node-taint
+  name: rhodamine-controller-node-taint
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: laminar-controller-node-taint
+  name: rhodamine-controller-node-taint
 subjects:
   - kind: ServiceAccount
     name: controller

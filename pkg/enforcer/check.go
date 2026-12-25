@@ -17,20 +17,20 @@ import (
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 const (
-	headerPrefix       = "x-laminar-"
+	headerPrefix       = "x-rhodamine-"
 	labelPrefix        = headerPrefix + "label-"
 	declassifierHeader = headerPrefix + "declassifier-uri"
 	leaseHeader        = headerPrefix + "lease"
 	partialBodyHeader  = "x-envoy-auth-partial-body"
 
-	sinkExtension  = "laminar.sink"
-	routeExtension = "laminar.route"
-	modeExtension  = "laminar.mode"
+	sinkExtension  = "rhodamine.sink"
+	routeExtension = "rhodamine.route"
+	modeExtension  = "rhodamine.mode"
 )
 
 // Server implements the Envoy ext_authz service.
@@ -42,7 +42,7 @@ type Server struct {
 	Policies *PolicyDir
 	// External is the label of a request without a source that the enforcer can verify.
 	External lattice.Label
-	// ForwardLabel sends the verified label to the upstream in x-laminar-label-* headers.
+	// ForwardLabel sends the verified label to the upstream in x-rhodamine-label-* headers.
 	ForwardLabel bool
 	Metrics      *Metrics
 	Log          *slog.Logger

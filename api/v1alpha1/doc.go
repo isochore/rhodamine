@@ -1,7 +1,7 @@
-// Package v1alpha1 has the Kubernetes API types of Laminar.
+// Package v1alpha1 has the Kubernetes API types of Rhodamine.
 //
 // +kubebuilder:object:generate=true
-// +groupName=laminar.yukiku.me
+// +groupName=rhodamine.isochore.github.io
 package v1alpha1
 
 import (
@@ -10,23 +10,23 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-//go:generate go tool controller-gen object crd:maxDescLen=1024 paths=. output:crd:dir=../../deploy/helm/laminar/crds
+//go:generate go tool controller-gen object crd:maxDescLen=1024 paths=. output:crd:dir=../../deploy/helm/rhodamine/crds
 //go:generate go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path=. --config=crd-ref-docs.yaml --renderer=markdown --output-path=../../docs/reference/api.md --log-level=ERROR
 
 // GroupVersion is the API group and version of the types in this package.
-var GroupVersion = schema.GroupVersion{Group: "laminar.yukiku.me", Version: "v1alpha1"}
+var GroupVersion = schema.GroupVersion{Group: "rhodamine.isochore.github.io", Version: "v1alpha1"}
 
 // Annotations that give a label to a Secret or a PersistentVolumeClaim.
 const (
-	AnnotationSecrecy      = "laminar.yukiku.me/secrecy"
-	AnnotationIntegrity    = "laminar.yukiku.me/integrity"
-	AnnotationCompartments = "laminar.yukiku.me/compartments"
+	AnnotationSecrecy      = "rhodamine.isochore.github.io/secrecy"
+	AnnotationIntegrity    = "rhodamine.isochore.github.io/integrity"
+	AnnotationCompartments = "rhodamine.isochore.github.io/compartments"
 )
 
 // TaintAgentNotReady is the key of the taint that the controller can remove from a
 // node after the start of the enforcement. The cluster autoscaler ignores a taint with
 // this prefix. With a different key, a pending pod does not start a new node.
-const TaintAgentNotReady = "startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready"
+const TaintAgentNotReady = "startup-taint.cluster-autoscaler.kubernetes.io/rhodamine-agent-not-ready"
 
 var schemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,

@@ -1,12 +1,12 @@
 # API Reference
 
 ## Packages
-- [laminar.yukiku.me/v1alpha1](#laminaryukikumev1alpha1)
+- [rhodamine.isochore.github.io/v1alpha1](#rhodamineisochoregithubiov1alpha1)
 
 
-## laminar.yukiku.me/v1alpha1
+## rhodamine.isochore.github.io/v1alpha1
 
-Package v1alpha1 has the Kubernetes API types of Laminar.
+Package v1alpha1 has the Kubernetes API types of Rhodamine.
 
 
 ### Resource Types
@@ -63,7 +63,7 @@ declassifiers of each namespace can do.
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `apiVersion` _string_ | `laminar.yukiku.me/v1alpha1` | | |
+| `apiVersion` _string_ | `rhodamine.isochore.github.io/v1alpha1` | | |
 | `kind` _string_ | `CompartmentDictionary` | | |
 | `kind` _string_ | Kind is a string value representing the REST resource this object represents.<br />Servers may infer this from the endpoint the client submits requests to.<br />Cannot be updated.<br />In CamelCase.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds |  | Optional: \{\} <br /> |
 | `apiVersion` _string_ | APIVersion defines the versioned schema of this representation of an object.<br />Servers should convert recognized schemas to the latest internal value, and<br />may reject unrecognized values.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources |  | Optional: \{\} <br /> |
@@ -159,7 +159,7 @@ CompartmentDictionary.
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `apiVersion` _string_ | `laminar.yukiku.me/v1alpha1` | | |
+| `apiVersion` _string_ | `rhodamine.isochore.github.io/v1alpha1` | | |
 | `kind` _string_ | `DeclassifierBinding` | | |
 | `kind` _string_ | Kind is a string value representing the REST resource this object represents.<br />Servers may infer this from the endpoint the client submits requests to.<br />Cannot be updated.<br />In CamelCase.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds |  | Optional: \{\} <br /> |
 | `apiVersion` _string_ | APIVersion defines the versioned schema of this representation of an object.<br />Servers should convert recognized schemas to the latest internal value, and<br />may reject unrecognized values.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources |  | Optional: \{\} <br /> |
@@ -354,7 +354,7 @@ a pod, all sources and all guards apply.
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `apiVersion` _string_ | `laminar.yukiku.me/v1alpha1` | | |
+| `apiVersion` _string_ | `rhodamine.isochore.github.io/v1alpha1` | | |
 | `kind` _string_ | `FlowLatticePolicy` | | |
 | `kind` _string_ | Kind is a string value representing the REST resource this object represents.<br />Servers may infer this from the endpoint the client submits requests to.<br />Cannot be updated.<br />In CamelCase.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds |  | Optional: \{\} <br /> |
 | `apiVersion` _string_ | APIVersion defines the versioned schema of this representation of an object.<br />Servers should convert recognized schemas to the latest internal value, and<br />may reject unrecognized values.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources |  | Optional: \{\} <br /> |
@@ -415,7 +415,7 @@ makes and deletes it.
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `apiVersion` _string_ | `laminar.yukiku.me/v1alpha1` | | |
+| `apiVersion` _string_ | `rhodamine.isochore.github.io/v1alpha1` | | |
 | `kind` _string_ | `FlowNode` | | |
 | `kind` _string_ | Kind is a string value representing the REST resource this object represents.<br />Servers may infer this from the endpoint the client submits requests to.<br />Cannot be updated.<br />In CamelCase.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds |  | Optional: \{\} <br /> |
 | `apiVersion` _string_ | APIVersion defines the versioned schema of this representation of an object.<br />Servers should convert recognized schemas to the latest internal value, and<br />may reject unrecognized values.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources |  | Optional: \{\} <br /> |

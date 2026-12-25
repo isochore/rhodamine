@@ -53,7 +53,7 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The header that gives the address of a declassifier to the application.
-pub const DECLASSIFIER_HEADER: &str = "x-laminar-declassifier-uri";
+pub const DECLASSIFIER_HEADER: &str = "x-rhodamine-declassifier-uri";
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -271,7 +271,7 @@ impl<C: FnMut() -> io::Result<()> + Unpin> HttpBody for Checked<C> {
     }
 }
 
-/// Removes all `x-laminar-*` headers, and gives the ones with these names. The values of a repeated
+/// Removes all `x-rhodamine-*` headers, and gives the ones with these names. The values of a repeated
 /// header become one list, so more than one envelope is not a valid envelope.
 pub fn take_reserved<const N: usize>(
     headers: &mut HeaderMap,
@@ -913,14 +913,18 @@ mod tests {
     #[test]
     fn reserved_headers_go_away() {
         let mut h = headers(&[
-            ("x-laminar-flow-bin", "forged"),
-            ("x-laminar-lease", "a"),
-            ("x-laminar-lease", "b"),
-            ("x-laminar-other", "c"),
-            ("x_laminar_label_workload", "c"),
+            ("x-rhodamine-flow-bin", "forged"),
+            ("x-rhodamine-lease", "a"),
+            ("x-rhodamine-lease", "b"),
+            ("x-rhodamine-other", "c"),
+            ("x_rhodamine_label_workload", "c"),
             ("accept", "d"),
         ]);
-        let names = ["x-laminar-flow-bin", "x-laminar-lease", "x-laminar-none"];
+        let names = [
+            "x-rhodamine-flow-bin",
+            "x-rhodamine-lease",
+            "x-rhodamine-none",
+        ];
         let [flow, lease, none] = take_reserved(&mut h, names);
         assert_eq!(flow.unwrap(), "forged");
         assert_eq!(lease.unwrap(), "a, b");
@@ -1117,7 +1121,7 @@ mod tests {
                     }
                 );
                 assert_eq!(sent.unwrap().1.is_none(), is_signed);
-                let value = head.split_once("x-laminar-flow-bin: ").unwrap().1;
+                let value = head.split_once("x-rhodamine-flow-bin: ").unwrap().1;
                 let value = value.split("\r\n").next().unwrap();
                 let envelope = lattice::decode_header(value.as_bytes()).unwrap();
                 let tunnel = (!is_signed).then_some(&*server);

@@ -7,11 +7,11 @@ set -euo pipefail
 : "${PROJECT:?set PROJECT to the GCP project ID}"
 REGION=${REGION:-asia-northeast1}
 ZONE=${ZONE:-${REGION}-b}
-NAME=${NAME:-laminar-e2e}
+NAME=${NAME:-rhodamine-e2e}
 CHANNEL=${CHANNEL:-regular}
 MASTER_CIDR=${MASTER_CIDR:-172.30.0.0/28}
 TUNNEL_PORT=${TUNNEL_PORT:-18443}
-STATE=${STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/laminar/gke}
+STATE=${STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/rhodamine/gke}
 export KUBECONFIG=$STATE/kubeconfig
 export CLOUDSDK_CORE_PROJECT=$PROJECT CLOUDSDK_CORE_DISABLE_PROMPTS=1
 

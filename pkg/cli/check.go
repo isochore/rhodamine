@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	agentImage    = "ghcr.io/isoyuki/laminar/agent"
+	agentImage    = "ghcr.io/isochore/rhodamine/agent"
 	deleteTimeout = 30 * time.Second
 )
 
@@ -62,7 +62,7 @@ func checkCommand(o *options) *cobra.Command {
 The command runs one pod without privileges for each group of nodes that have
 the same pool, kernel, and architecture. It always deletes the pods. A node that
 is not ready is not in the result. The result comes from the type information of
-the kernel. The agent does a full probe when it starts, and "laminarctl status"
+the kernel. The agent does a full probe when it starts, and "rhodaminectl status"
 shows that result.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -159,7 +159,7 @@ func checkPod(node, namespace, image string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "check-", Namespace: namespace,
-			Labels: map[string]string{"app.kubernetes.io/name": "laminar", "app.kubernetes.io/component": "check"},
+			Labels: map[string]string{"app.kubernetes.io/name": "rhodamine", "app.kubernetes.io/component": "check"},
 		},
 		Spec: corev1.PodSpec{
 			NodeName:                     node,

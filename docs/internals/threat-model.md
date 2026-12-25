@@ -1,6 +1,6 @@
 # Threat model
 
-This document is for a person who reviews the security of Laminar. It lists the assets, the attackers, and the borders between the parts that trust each other. For each border, it has the attacks, the defences, and what remains possible.
+This document is for a person who reviews the security of Rhodamine. It lists the assets, the attackers, and the borders between the parts that trust each other. For each border, it has the attacks, the defences, and what remains possible.
 
 It does not contain procedures. [Security](../operations/security.md) has the privileges, the keys, and the steps for an operator. [Limits](../limits.md) has each known limit with a correction. [Information flow control](../concepts/information-flow-control.md) explains the model.
 
@@ -18,7 +18,7 @@ It does not contain procedures. [Security](../operations/security.md) has the pr
 
 ## Trusted components
 
-Laminar gives its guarantees only if these parts are correct:
+Rhodamine gives its guarantees only if these parts are correct:
 
 * the kernel of each node
 * the Kubernetes control plane, the kubelet, the container runtime, and SPIRE, if you use it
@@ -32,7 +32,7 @@ The trust in a node is limited to its own pods. A node decides the labels of its
 
 | Attacker | What the attacker can do at the start |
 | :--- | :--- |
-| Code in a governed pod | Run each program in a container without added capabilities. Read all data of the pod. Know the policies and the design of Laminar. |
+| Code in a governed pod | Run each program in a container without added capabilities. Read all data of the pod. Know the policies and the design of Rhodamine. |
 | Person with access to one namespace | Create pods and Services in the namespace, and read its Secrets. |
 | Governed peer | Send requests and responses to governed pods, from the same node or a different one. |
 | Person on the network | Read, change, and send packets between nodes, and between a pod and an external server. |
@@ -40,7 +40,7 @@ The trust in a node is limited to its own pods. A node decides the labels of its
 | Compromised declassifier | Select each output of an attested program. |
 | Administrator of the cluster | Write each object of the API. |
 
-The attacker for whom Laminar is made is the first one. A prompt injection, an SSRF, or a vulnerable library gives this position. The attacker wants to send data past a guard, or to change state with low integrity.
+The attacker for whom Rhodamine is made is the first one. A prompt injection, an SSRF, or a vulnerable library gives this position. The attacker wants to send data past a guard, or to change state with low integrity.
 
 The administrator is trusted. A person who controls the Kubernetes API can remove each policy.
 
@@ -83,14 +83,14 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | :--- | :--- | :--- |
 | Use a connection that was open before the label increased | The check is for each packet, and for each part of a body in the proxy | None |
 | Use a raw socket, an `AF_PACKET`, `AF_VSOCK`, or SMC socket, or an IPv4 address in an IPv6 socket | The packet hook sees raw sockets, and drops the handshake of SMC. A process hook denies the socket families and protocols that the packet hook does not see. Both address forms have one key. | On a node without process hooks, `CAP_NET_RAW` gives an `AF_PACKET` socket without a guard. |
-| Let the kernel send the data, as an ICMP error or as the answer to a false source address | The guards for the source address apply to each packet of a pod to itself. A pod with a label cannot send an ICMP error to a governed pod. | A permitted host that [answers to a false address](../limits.md#data-that-laminar-does-not-see). Use a CNI that drops such packets. |
+| Let the kernel send the data, as an ICMP error or as the answer to a false source address | The guards for the source address apply to each packet of a pod to itself. A pod with a label cannot send an ICMP error to a governed pod. | A permitted host that [answers to a false address](../limits.md#data-that-rhodamine-does-not-see). Use a CNI that drops such packets. |
 | Receive data in the headers of a packet, for example in TCP options | A packet without data also gives the label of its sender if a process can read text from its headers. | Some numbers in the headers, which are a [covert channel](#covert-and-side-channels) |
-| Change the data of a packet after the check, through memory from `sendfile`, `splice`, or `MSG_ZEROCOPY` | A program at each interface of the pod copies the data and applies the guards again. | An interface that the pod got after its registration, and [other conditions](../limits.md#data-that-laminar-does-not-see). Before Linux 6.6, `CAP_NET_ADMIN` can remove the program. |
+| Change the data of a packet after the check, through memory from `sendfile`, `splice`, or `MSG_ZEROCOPY` | A program at each interface of the pod copies the data and applies the guards again. | An interface that the pod got after its registration, and [other conditions](../limits.md#data-that-rhodamine-does-not-see). Before Linux 6.6, `CAP_NET_ADMIN` can remove the program. |
 | Create a child cgroup to lose the label | The kernel finds the pod from the ancestor cgroup | None |
-| Send data to a different pod through a Unix socket in a shared volume | The other pod gets the label before it can read the data. A process hook denies messages with files between governed pods. | A pod without a policy, and a node without process hooks. See [Limits](../limits.md#data-that-laminar-does-not-see). |
+| Send data to a different pod through a Unix socket in a shared volume | The other pod gets the label before it can read the data. A process hook denies messages with files between governed pods. | A pod without a policy, and a node without process hooks. See [Limits](../limits.md#data-that-rhodamine-does-not-see). |
 | Send data before the pod has a label | The packets of an unregistered pod are dropped, and it cannot use the Unix socket of a different pod | A pod that ran before the agent. The condition `PodsConfined` reports it. |
 | Put data into the name of a DNS query | The proxy gets all traffic to port 53, and an external name is a flow to the internet | A pod whose label the guard accepts can still send queries. |
-| Send a false `x-laminar-*` header or envelope | The proxy removes the headers of the application. An envelope in a tunnel has a MAC with a key that the application does not have. | None |
+| Send a false `x-rhodamine-*` header or envelope | The proxy removes the headers of the application. An envelope in a tunnel has a MAC with a key that the application does not have. | None |
 | Take the port of the proxy while it does not run | The proxy marks its sockets, and the kernel puts a stamp on each packet between a client and such a socket. It drops data without the stamp. | The connections of the pod fail. |
 | Use the address and port of a closed connection to get its identity | The proxy identifies a flow by the accepted socket, and not by the address | A DNS query over UDP. This has an effect only in `TaskScope`. |
 | Exploit the parser of the proxy | It is a program in Rust with no Kubernetes credentials and with a memory limit for each pod | A successful attack controls the labels of the node. |
@@ -106,12 +106,12 @@ The person on the network and the compromised node are on this border.
 
 | Attack | Defence | What remains |
 | :--- | :--- | :--- |
-| Read or change data between governed pods | TLS 1.3 with the keys of both nodes | UDP and Geneve have no encryption from Laminar. Use the encryption of the CNI. |
+| Read or change data between governed pods | TLS 1.3 with the keys of both nodes | UDP and Geneve have no encryption from Rhodamine. Use the encryption of the CNI. |
 | Forge a label in the Geneve option | A tag of 64 bits over the label, the addresses, and the VNI | The key is the same on all nodes, so one compromised node can forge each option. |
 | Send an envelope again | Without a tunnel, a receiver keeps each nonce, and it rejects an envelope whose time differs from its clock by more than 5 seconds. In a tunnel, the MAC has a key of this tunnel only. | A gateway with more than one replica accepts an envelope one time for each replica. |
 | Use an envelope for a different message | The signature covers the method, the host, the path, and the destination, or the digest of a stored message | The body of an HTTP request is not in the signature. Use TLS to a gateway. |
 | Pretend to be the node of a pod | The client checks that the key belongs to the node of the destination pod. The server checks the node of the client address. | A compromised node can report a false address for its own pod. |
-| Report a false address of the node, or write one into the status of its `Node` object | The controller uses it only for the ports of a Service. An address of a Service can add a source or a guard. It cannot remove one, make a label weaker, or replace the default external label. | The node selects the addresses, also external ones. A report has at most 256, but the status has no limit. A policy for a Service then also applies to them at the numbers of its node ports, host ports, and target ports: Laminar denies more connections to these ports, and gives more data the label of the Service. The addresses also use entries of each namespace that refers to the Service. Above the [limit](../limits.md#policies-and-services-of-one-namespace), a new pod has no network, or it gets all policies of the namespace. The source of a different policy can then replace the default external label. |
+| Report a false address of the node, or write one into the status of its `Node` object | The controller uses it only for the ports of a Service. An address of a Service can add a source or a guard. It cannot remove one, make a label weaker, or replace the default external label. | The node selects the addresses, also external ones. A report has at most 256, but the status has no limit. A policy for a Service then also applies to them at the numbers of its node ports, host ports, and target ports: Rhodamine denies more connections to these ports, and gives more data the label of the Service. The addresses also use entries of each namespace that refers to the Service. Above the [limit](../limits.md#policies-and-services-of-one-namespace), a new pod has no network, or it gets all policies of the namespace. The source of a different policy can then replace the default external label. |
 | Sign with the key of a different node | The controller accepts a public key only from its owner | None |
 | Sign a label for a workload of a different node | None. The receiver knows the node, but does not compare it with the workload. | A compromised node can name each workload. Do not use the workload ID alone in a Cedar or Rego policy. |
 
@@ -134,7 +134,7 @@ A tenant writes policies, bindings, and Services in one namespace.
 | Attack | Defence | What remains |
 | :--- | :--- | :--- |
 | Lower labels with a binding of its own | A binding has an effect only within a grant of the cluster | None without a grant |
-| Start a pod that no policy selects | None in Laminar. A policy with `workloadSelector: {}` selects each pod. | A namespace without such a policy |
+| Start a pod that no policy selects | None in Rhodamine. A policy with `workloadSelector: {}` selects each pod. | A namespace without such a policy |
 | Write a very large policy or Service | A limit for each namespace | A tenant can fill [some maps of a node](../limits.md#kernel-and-scale). |
 | Give a Service the address of a different workload | An address stays with its first owner | A Service can name an external address that is not in the cluster. Use the admission plugin `DenyServiceExternalIPs`. |
 | Take a port of a node with `hostPort` | It adds rules only to policies that refer to a Service with this pod, and cannot remove one | The policies for this Service also apply to the port at each address of the node. The level `baseline` rejects `hostPort`. |
@@ -148,7 +148,7 @@ A tenant writes policies, bindings, and Services in one namespace.
 | Run a different program with the identity of the declassifier | The attestation compares the digest of each image that ran in the pod, and the fields of the pod | A person with `pods/exec` in the pod, and [three inputs](../guides/declassification.md#step-2-deploy-the-declassifier) that the agent does not examine |
 | Ask for a label below the grant | Both nodes calculate the clamp from their own copy of the binding | None |
 | Send the input to a different place | The declassifier is a governed pod with the label of its input, and its guards apply | A policy without a guard for it |
-| Return data that is not correct, or data of an earlier request | None. Laminar does not examine the content. | The output has the lower label. Review the program. |
+| Return data that is not correct, or data of an earlier request | None. Rhodamine does not examine the content. | The output has the lower label. Review the program. |
 | Hide data from the declassifier, in a header or a trailer | The proxy removes what the declassifier does not see, sorts the headers, and refuses trailers | About two bits for each request, in the HTTP version and the form of the target |
 
 ### 6. Gateways and brokers
@@ -175,7 +175,7 @@ An external server gets no label, except a broker for which a policy sets the pr
 | Give credentials to a pod from the metadata server of a cloud | None by default, because its address is internal | [Cloud metadata server](../limits.md#cloud-metadata-server) has the correction. |
 | Give a false address for a name with a guard | A rule from a DNS answer only makes a policy stricter | One pod can [block an address](../limits.md#dns) for other pods with the same policies. |
 
-## Paths that Laminar does not see
+## Paths that Rhodamine does not see
 
 These paths carry data without a label, and no guard applies to them:
 
@@ -189,9 +189,9 @@ These paths carry data without a label, and no guard applies to them:
 * the API server of k3s, which is a process of the node and serves `pods/proxy`
 * an address that `kube-proxy` replaces, for example at a node port
 
-[Data that Laminar does not see](../limits.md#data-that-laminar-does-not-see) and [Node ports and replaced source addresses](../limits.md#node-ports-and-replaced-source-addresses) have the correction for each of them.
+[Data that Rhodamine does not see](../limits.md#data-that-rhodamine-does-not-see) and [Node ports and replaced source addresses](../limits.md#node-ports-and-replaced-source-addresses) have the correction for each of them.
 
-An event of Laminar is also a possible path, because a pod selects the name and the path of a blocked request. The agent thus removes parts of them [before an event leaves the node](../reference/events.md#fields).
+An event of Rhodamine is also a possible path, because a pod selects the name and the path of a blocked request. The agent thus removes parts of them [before an event leaves the node](../reference/events.md#fields).
 
 ## Failures
 
@@ -219,7 +219,7 @@ A failure must not let data pass a guard. The rule is to fail closed. The table 
 
 ## Covert and side channels
 
-Laminar controls the data in messages. An attacker who controls a governed pod, and who has a receiver outside, can also use these channels. [Noninterference](../concepts/information-flow-control.md#noninterference) explains why they stay open.
+Rhodamine controls the data in messages. An attacker who controls a governed pod, and who has a receiver outside, can also use these channels. [Noninterference](../concepts/information-flow-control.md#noninterference) explains why they stay open.
 
 | Channel | What the attacker needs | How to make it smaller |
 | :--- | :--- | :--- |
@@ -230,7 +230,7 @@ Laminar controls the data in messages. An attacker who controls a governed pod, 
 | Load of the CPU, the caches, or a map of the kernel | A second pod on the same node | Run sensitive pods on their own nodes. |
 | Hardware side channels | The same | The same |
 
-The bandwidth of these channels depends on the system, and the project does not measure it. Do not use Laminar as the only protection for a small secret, such as a key, against code that you do not trust. Such a secret has only some hundred bits, and a slow channel can carry them.
+The bandwidth of these channels depends on the system, and the project does not measure it. Do not use Rhodamine as the only protection for a small secret, such as a key, against code that you do not trust. Such a secret has only some hundred bits, and a slow channel can carry them.
 
 ## Report a gap
 

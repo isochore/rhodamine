@@ -1,4 +1,4 @@
-module github.com/isoyuki/laminar
+module github.com/isochore/rhodamine
 
 go 1.26.0
 

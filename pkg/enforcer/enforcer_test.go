@@ -37,11 +37,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/configstream"
-	"github.com/isoyuki/laminar/pkg/lattice"
-	"github.com/isoyuki/laminar/pkg/policy"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
+	"github.com/isochore/rhodamine/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 var (
@@ -206,7 +206,7 @@ func envelope(t *testing.T, l lattice.Label, method string, change func(*pb.Flow
 }
 
 func checkRequest(method, flow string, extensions map[string]string) *authv3.CheckRequest {
-	headers := map[string]string{":authority": "ledger.prod:8080", "x-laminar-label-secrecy": "0", "x_laminar_label_workload": "x", "x-laminar-other": "x", "x-other": "x"}
+	headers := map[string]string{":authority": "ledger.prod:8080", "x-rhodamine-label-secrecy": "0", "x_rhodamine_label_workload": "x", "x-rhodamine-other": "x", "x-other": "x"}
 	if flow != "" {
 		headers[lattice.FlowHeader] = flow
 	}
@@ -514,7 +514,7 @@ func TestCheckHeaders(t *testing.T) {
 	_, response := check(t, client, checkRequest("GET", envelope(t, tainted, "GET", nil), sink("changes")))
 	ok := response.GetOkResponse()
 	slices.Sort(ok.HeadersToRemove)
-	if want := []string{"x-laminar-flow-bin", "x-laminar-label-secrecy", "x-laminar-lease", "x-laminar-other", "x_laminar_label_workload"}; !slices.Equal(ok.HeadersToRemove, want) || len(ok.Headers) != 0 {
+	if want := []string{"x-rhodamine-flow-bin", "x-rhodamine-label-secrecy", "x-rhodamine-lease", "x-rhodamine-other", "x_rhodamine_label_workload"}; !slices.Equal(ok.HeadersToRemove, want) || len(ok.Headers) != 0 {
 		t.Errorf("remove %q and set %v, want to remove %q", ok.HeadersToRemove, ok.Headers, want)
 	}
 
@@ -523,16 +523,16 @@ func TestCheckHeaders(t *testing.T) {
 	_, response = check(t, client, checkRequest("GET", envelope(t, declassified, "GET", nil), sink("changes")))
 	ok = response.GetOkResponse()
 	want := map[string]string{
-		"x-laminar-label-secrecy": "192", "x-laminar-label-integrity": "0", "x-laminar-label-compartments": "CustomerPII",
-		"x-laminar-label-workload": "spiffe://cluster.local/ns/prod/sa/agent", "x-laminar-label-declassified": "true",
+		"x-rhodamine-label-secrecy": "192", "x-rhodamine-label-integrity": "0", "x-rhodamine-label-compartments": "CustomerPII",
+		"x-rhodamine-label-workload": "spiffe://cluster.local/ns/prod/sa/agent", "x-rhodamine-label-declassified": "true",
 	}
-	if got := values(ok.Headers); !maps.Equal(got, want) || slices.Contains(ok.HeadersToRemove, "x-laminar-label-secrecy") {
+	if got := values(ok.Headers); !maps.Equal(got, want) || slices.Contains(ok.HeadersToRemove, "x-rhodamine-label-secrecy") {
 		t.Errorf("set %v and remove %q, want to set %v", got, ok.HeadersToRemove, want)
 	}
 
 	for name, want := range map[string]string{
 		"sync":  "http://validator.prod.svc:8080/",
-		"async": "/apis/laminar.yukiku.me/v1alpha1/namespaces/prod/declassifierbindings/async",
+		"async": "/apis/rhodamine.isochore.github.io/v1alpha1/namespaces/prod/declassifierbindings/async",
 	} {
 		_, response := check(t, client, checkRequest("GET", envelope(t, tainted, "GET", nil), sink(name)))
 		if got := values(response.GetDeniedResponse().GetHeaders())[declassifierHeader]; got != want {
@@ -596,7 +596,7 @@ func TestLogHasNoTextFromTheRequest(t *testing.T) {
 	s, client := newServer(t, func(s *Server) { s.Log = slog.New(slog.NewJSONHandler(&log, nil)) })
 	for file, policy := range map[string]string{
 		"p.cedar": `permit (principal, action, resource) when { action.missing };`,
-		"p.rego":  "package laminar\nallow if to_number(input.action) == 1",
+		"p.rego":  "package rhodamine\nallow if to_number(input.action) == 1",
 	} {
 		writeFile(t, filepath.Join(dir, file), policy)
 		var err error
@@ -678,7 +678,7 @@ func TestPolicyDir(t *testing.T) {
 		t.Errorf("reload() = %v, or a forbid policy that fails has no effect", err)
 	}
 	writeFile(t, file, `permit (principal, action, resource);`)
-	writeFile(t, filepath.Join(dir, "p.rego"), "package laminar\nallow if input.context.laminar.compartments[_] == \"b\"")
+	writeFile(t, filepath.Join(dir, "p.rego"), "package rhodamine\nallow if input.context.rhodamine.compartments[_] == \"b\"")
 	if err := d.reload(t.Context()); err != nil || permits(d) {
 		t.Errorf("reload() = %v, or Cedar permits without Rego", err)
 	}
@@ -690,7 +690,7 @@ func TestControllerClient(t *testing.T) {
 	expect := func(step string, connected float64, want map[string]int) {
 		t.Helper()
 		if got := testutil.ToFloat64(s.Metrics.connected); got != connected {
-			t.Errorf("%s: laminar_enforcer_controller_connected = %v, want %v", step, got, connected)
+			t.Errorf("%s: rhodamine_enforcer_controller_connected = %v, want %v", step, got, connected)
 		}
 		for guard, code := range want {
 			response, err := s.Check(t.Context(), checkRequest("GET", envelope(t, clean, "GET", nil), sink(guard)))

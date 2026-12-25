@@ -12,9 +12,9 @@ import (
 	"github.com/fsnotify/fsnotify"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/datapath"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/datapath"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 // scan reads the pods of the node from the cgroups and the container runtime.

@@ -4,7 +4,7 @@
 
 Do not report a vulnerability in a public issue or pull request.
 
-Use the [private vulnerability report](https://github.com/isoyuki/laminar/security/advisories/new) of GitHub. Only the maintainers can read it.
+Use the [private vulnerability report](https://github.com/isochore/rhodamine/security/advisories/new) of GitHub. Only the maintainers can read it.
 
 Include this information:
 
@@ -13,11 +13,11 @@ Include this information:
 * the policies and the steps that show the problem
 * the effect, for example which guard the data passed
 
-Laminar has one maintainer, so this policy gives no fixed time for an answer. The maintainer examines the report, tells you the result in the same report, and publishes a GitHub security advisory together with the correction. The advisory names you if you agree.
+Rhodamine has one maintainer, so this policy gives no fixed time for an answer. The maintainer examines the report, tells you the result in the same report, and publishes a GitHub security advisory together with the correction. The advisory names you if you agree.
 
 ## Supported versions
 
-Laminar is beta software. Only the latest release gets security corrections. The project does not change older releases.
+Rhodamine is beta software. Only the latest release gets security corrections. The project does not change older releases.
 
 ## What is a vulnerability
 
@@ -29,4 +29,4 @@ These examples are vulnerabilities:
 * A pod gets access to the label, the lease, or the keys of a different pod or node.
 * A component permits a flow in a failure for which the documentation says that it denies the flow.
 
-The [threat model](docs/internals/threat-model.md) lists the components that Laminar trusts and the attacks that it stops. [Limits](docs/limits.md) has the known limits. A known limit is not a vulnerability. Report it if its effect is larger than these documents say.
+The [threat model](docs/internals/threat-model.md) lists the components that Rhodamine trusts and the attacks that it stops. [Limits](docs/limits.md) has the known limits. A known limit is not a vulnerability. Report it if its effect is larger than these documents say.

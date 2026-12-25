@@ -1,4 +1,4 @@
-//! The node proxy of Laminar.
+//! The node proxy of Rhodamine.
 
 #[cfg(target_os = "linux")]
 mod daemon;

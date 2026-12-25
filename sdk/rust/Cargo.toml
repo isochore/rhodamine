@@ -1,6 +1,6 @@
 [package]
-name = "laminar-sdk"
-description = "Carries the Laminar lease of an inbound request to outbound requests"
+name = "rhodamine-sdk"
+description = "Carries the Rhodamine lease of an inbound request to outbound requests"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true

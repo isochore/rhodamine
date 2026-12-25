@@ -24,8 +24,8 @@ import (
 	"filippo.io/edwards25519"
 	"google.golang.org/protobuf/proto"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 type signatureCase struct {
@@ -103,14 +103,14 @@ func write(name string, v any) {
 }
 
 func seed(name string) []byte {
-	s := sha256.Sum256([]byte("laminar test vector " + name))
+	s := sha256.Sum256([]byte("rhodamine test vector " + name))
 	return s[:]
 }
 
 func signatureCases() []signatureCase {
 	priv := ed25519.NewKeyFromSeed(seed("signature"))
 	pub := []byte(priv.Public().(ed25519.PublicKey))
-	message := []byte("laminar")
+	message := []byte("rhodamine")
 	signature := ed25519.Sign(priv, message)
 	secret := secretScalar(priv)
 	var cases []signatureCase
@@ -118,7 +118,7 @@ func signatureCases() []signatureCase {
 		cases = append(cases, signatureCase{name, hex.EncodeToString(pub), hex.EncodeToString(message), hex.EncodeToString(signature), valid})
 	}
 	add("valid", pub, message, signature, true)
-	add("other_message", pub, []byte("laminas"), signature, false)
+	add("other_message", pub, []byte("rhodamina"), signature, false)
 	add("other_key", ed25519.NewKeyFromSeed(seed("other")).Public().(ed25519.PublicKey), message, signature, false)
 	add("short_signature", pub, message, signature[:63], false)
 
@@ -168,7 +168,7 @@ func signatureCases() []signatureCase {
 	}
 	message, signature = forge(mixed, sign)
 	add("key_with_part_of_small_order", mixed, message, signature, true)
-	add("correct_only_times_8", mixed, []byte("laminar"), sign([]byte("laminar")), false)
+	add("correct_only_times_8", mixed, []byte("rhodamine"), sign([]byte("rhodamine")), false)
 
 	// R = [s]B is correct when the challenge is a multiple of the order of the key.
 	signature = slices.Concat(pub, littleEndian(new(big.Int).Mod(secret, order)))
@@ -413,7 +413,7 @@ func header(e *pb.FlowEnvelope) string {
 // without the code that it tests.
 func signedBytes(e *pb.FlowEnvelope) []byte {
 	var b bytes.Buffer
-	b.WriteString("laminar/flow/v1\x00")
+	b.WriteString("rhodamine/flow/v1\x00")
 	b.WriteByte(0)
 	b.Write([]byte{0, 0, 0, 7})
 	b.Write(e.Label)
@@ -439,7 +439,7 @@ func nodeKeys() []nodeKey {
 		k := &keys[i]
 		s := seed("node key " + k.Node + k.Usage)
 		priv := ed25519.NewKeyFromSeed(s)
-		message := append([]byte("laminar/node-key/v1\x00"), byte(pb.Usage_value["USAGE_"+k.Usage]))
+		message := append([]byte("rhodamine/node-key/v1\x00"), byte(pb.Usage_value["USAGE_"+k.Usage]))
 		message = append(binary.BigEndian.AppendUint32(message, k.Epoch), k.Node...)
 		k.Seed = hex.EncodeToString(s)
 		k.PublicKey = hex.EncodeToString(priv.Public().(ed25519.PublicKey))

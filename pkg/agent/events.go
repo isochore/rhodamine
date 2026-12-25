@@ -16,14 +16,14 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 const (
 	historySize      = 4096
 	subscriberBuffer = 256
-	receiptEventName = "laminar.declassification.receipt"
-	flowEventName    = "laminar.flow"
+	receiptEventName = "rhodamine.declassification.receipt"
+	flowEventName    = "rhodamine.flow"
 )
 
 // eventLog sends events to OTLP, to observers, and to a short history.
@@ -47,7 +47,7 @@ type eventLog struct {
 // set an endpoint.
 func newEventLog(ctx context.Context, node, version string, reg prometheus.Registerer) (*eventLog, error) {
 	res := resource.NewSchemaless(
-		attribute.String("service.name", "laminar-agent"),
+		attribute.String("service.name", "rhodamine-agent"),
 		attribute.String("service.version", version),
 		attribute.String("k8s.node.name", node),
 	)
@@ -63,15 +63,15 @@ func newEventLog(ctx context.Context, node, version string, reg prometheus.Regis
 	l := &eventLog{
 		node:     node,
 		provider: provider,
-		logger:   provider.Logger("github.com/isoyuki/laminar/pkg/agent"),
+		logger:   provider.Logger("github.com/isochore/rhodamine/pkg/agent"),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "laminar_events_total", Help: "Events from the kernel datapath and the wire proxy.",
+			Name: "rhodamine_events_total", Help: "Events from the kernel datapath and the wire proxy.",
 		}, []string{"kind", "blocked"}),
 		lost: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "laminar_observer_events_lost_total", Help: "Events that an observer was too slow to read.",
+			Name: "rhodamine_observer_events_lost_total", Help: "Events that an observer was too slow to read.",
 		}),
 		receipts: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "laminar_declassification_receipts_total", Help: "Declassification receipts from the wire proxy.",
+			Name: "rhodamine_declassification_receipts_total", Help: "Declassification receipts from the wire proxy.",
 		}),
 		history:     make([]*pb.Event, historySize),
 		subscribers: map[chan *pb.Event]struct{}{},
@@ -154,13 +154,13 @@ func eventRecord(e *pb.Event) log.Record {
 	rec.SetSeverity(severity)
 	rec.SetBody(attribute.StringValue(e.Reason))
 	rec.AddAttributes(
-		attribute.String("laminar.event.kind", e.Kind.String()),
-		attribute.Bool("laminar.event.blocked", e.Blocked),
-		attribute.Int64("laminar.label.secrecy", int64(e.Label.GetSecrecy())),
-		attribute.Int64("laminar.label.integrity", int64(e.Label.GetIntegrity())),
-		attribute.String("laminar.label.compartments", fmt.Sprintf("%#x", e.Label.GetCompartments())),
-		attribute.String("laminar.label.lineage", fmt.Sprintf("%#x", e.Label.GetLineage())),
-		attribute.StringSlice("laminar.rules", e.Rules),
+		attribute.String("rhodamine.event.kind", e.Kind.String()),
+		attribute.Bool("rhodamine.event.blocked", e.Blocked),
+		attribute.Int64("rhodamine.label.secrecy", int64(e.Label.GetSecrecy())),
+		attribute.Int64("rhodamine.label.integrity", int64(e.Label.GetIntegrity())),
+		attribute.String("rhodamine.label.compartments", fmt.Sprintf("%#x", e.Label.GetCompartments())),
+		attribute.String("rhodamine.label.lineage", fmt.Sprintf("%#x", e.Label.GetLineage())),
+		attribute.StringSlice("rhodamine.rules", e.Rules),
 		attribute.String("k8s.pod.uid", e.PodUid),
 		attribute.String("k8s.pod.name", e.Pod),
 		attribute.String("k8s.namespace.name", e.Namespace),

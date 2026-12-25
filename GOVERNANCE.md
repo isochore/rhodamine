@@ -1,6 +1,6 @@
 # Governance
 
-Laminar has one maintainer. [MAINTAINERS.md](MAINTAINERS.md) has the GitHub handle.
+Rhodamine has one maintainer. [MAINTAINERS.md](MAINTAINERS.md) has the GitHub handle.
 
 ## Decisions
 
@@ -12,7 +12,7 @@ If you disagree with a decision, write your reason there. The maintainer decides
 
 ## Risks for users
 
-Consider these risks before you depend on Laminar:
+Consider these risks before you depend on Rhodamine:
 
 * If the maintainer stops, no other person can merge a change, make a release, or answer a vulnerability report.
 * No independent person reviews the changes of the maintainer.

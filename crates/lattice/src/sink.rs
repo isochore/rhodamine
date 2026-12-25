@@ -22,10 +22,10 @@ pub fn same_header(name: &str, other: &str) -> bool {
     name.len() == other.len() && has_prefix(name, other)
 }
 
-/// Reports whether only Laminar can set the header with this name, in lowercase.
+/// Reports whether only Rhodamine can set the header with this name, in lowercase.
 #[must_use]
 pub fn is_reserved(name: &str) -> bool {
-    has_prefix(name, "x-laminar-")
+    has_prefix(name, "x-rhodamine-")
 }
 
 /// Returns each method that a server can use for a request: the method of the
@@ -224,7 +224,7 @@ fn fold(name: &str) -> impl Iterator<Item = char> {
     })
 }
 
-/// Returns the value of `x-laminar-declassifier-uri`: the endpoint of the
+/// Returns the value of `x-rhodamine-declassifier-uri`: the endpoint of the
 /// binding, or the Kubernetes API path of a binding without an endpoint.
 #[must_use]
 pub fn declassifier_uri(binding: &DeclassifierBinding) -> String {
@@ -232,7 +232,7 @@ pub fn declassifier_uri(binding: &DeclassifierBinding) -> String {
         return binding.endpoint.clone();
     }
     format!(
-        "/apis/laminar.yukiku.me/v1alpha1/namespaces/{}/declassifierbindings/{}",
+        "/apis/rhodamine.isochore.github.io/v1alpha1/namespaces/{}/declassifierbindings/{}",
         binding.namespace, binding.name
     )
 }

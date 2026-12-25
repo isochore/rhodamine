@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/isoyuki/laminar/sdk/go/lease"
+	"github.com/isochore/rhodamine/sdk/go/lease"
 )
 
 func handler(prices string) http.Handler {

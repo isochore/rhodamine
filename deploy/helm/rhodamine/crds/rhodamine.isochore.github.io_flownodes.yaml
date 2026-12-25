@@ -4,12 +4,12 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: flownodes.laminar.yukiku.me
+  name: flownodes.rhodamine.isochore.github.io
 spec:
-  group: laminar.yukiku.me
+  group: rhodamine.isochore.github.io
   names:
     categories:
-    - laminar
+    - rhodamine
     kind: FlowNode
     listKind: FlowNodeList
     plural: flownodes

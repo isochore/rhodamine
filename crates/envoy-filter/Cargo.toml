@@ -1,6 +1,6 @@
 [package]
 name = "envoy-filter"
-description = "Proxy-wasm filter that applies the sink guards of Laminar in Envoy"
+description = "Proxy-wasm filter that applies the sink guards of Rhodamine in Envoy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

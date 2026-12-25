@@ -24,5 +24,5 @@ pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, V
 /// Generated types of `api/proto/v1alpha1`.
 #[allow(missing_docs, clippy::all)]
 pub mod proto {
-    include!(concat!(env!("OUT_DIR"), "/laminar.v1alpha1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/rhodamine.v1alpha1.rs"));
 }

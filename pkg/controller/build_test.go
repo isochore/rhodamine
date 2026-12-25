@@ -33,10 +33,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/lattice"
-	"github.com/isoyuki/laminar/pkg/policy"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 // memoryCache is the cache of the manager with a source in memory.
@@ -708,7 +708,7 @@ func TestPodsConfinedCondition(t *testing.T) {
 		eventually(t, func() error { // the replicas set the same metric
 			build(t, b)
 			if got := testutil.ToFloat64(unconfinedPods); got != pods {
-				return fmt.Errorf("laminar_controller_unconfined_pods = %v, want %v", got, pods)
+				return fmt.Errorf("rhodamine_controller_unconfined_pods = %v, want %v", got, pods)
 			}
 			return nil
 		})
@@ -829,7 +829,7 @@ func TestRejectedPolicies(t *testing.T) {
 		eventually(t, func() error { // the replicas set the same metric
 			build(t, b)
 			if got := testutil.ToFloat64(rejectedPolicies); got != float64(len(want)) {
-				return fmt.Errorf("laminar_controller_rejected_policies = %v, want %v", got, len(want))
+				return fmt.Errorf("rhodamine_controller_rejected_policies = %v, want %v", got, len(want))
 			}
 			return nil
 		})

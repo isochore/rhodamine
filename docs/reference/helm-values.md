@@ -1,13 +1,13 @@
 # Helm values
 
-This document has all values of the chart in `deploy/helm/laminar`. [Installation](../installation.md) describes which values a platform needs.
+This document has all values of the chart in `deploy/helm/rhodamine`. [Installation](../installation.md) describes which values a platform needs.
 
 The chart has a schema. Helm rejects a value with an unknown name, with a wrong type, or outside the permitted range:
 
 ```console
-$ helm template laminar deploy/helm/laminar --set wire.podMemoryMiB=100
+$ helm template rhodamine deploy/helm/rhodamine --set wire.podMemoryMiB=100
 Error: values don't meet the specifications of the schema(s) in the following chart(s):
-laminar:
+rhodamine:
 - at '/wire/podMemoryMiB': minimum: got 100, want 256
 ```
 
@@ -17,14 +17,14 @@ A time has the units `h`, `m`, and `s`, for example `1h30m`. After a change of a
 
 | Value | Default | Meaning |
 | :--- | :--- | :--- |
-| `image.repository` | `ghcr.io/isoyuki/laminar` | Registry and path. The chart adds the name of the image: `/controller`, `/agent`, `/wire`, or `/enforcer`. |
+| `image.repository` | `ghcr.io/isochore/rhodamine` | Registry and path. The chart adds the name of the image: `/controller`, `/agent`, `/wire`, or `/enforcer`. |
 | `image.tag` | `""` | Tag of all images. If it is empty, the chart uses its `appVersion`. |
 | `image.digests.controller` | `""` | Digest of the image `controller`, in the form `sha256:` and 64 hexadecimal digits. It replaces the tag. |
 | `image.digests.agent` | `""` | Digest of the image `agent` |
 | `image.digests.wire` | `""` | Digest of the image `wire` |
 | `image.digests.enforcer` | `""` | Digest of the image `enforcer` |
 | `image.pullPolicy` | `IfNotPresent` | `Always`, `IfNotPresent`, or `Never` |
-| `imagePullSecrets` | `[]` | Secrets for a private registry, for example `[{name: registry}]`. They must be in the namespace of Laminar. |
+| `imagePullSecrets` | `[]` | Secrets for a private registry, for example `[{name: registry}]`. They must be in the namespace of Rhodamine. |
 
 ## Cluster
 
@@ -44,7 +44,7 @@ A time has the units `h`, `m`, and `s`, for example `1h30m`. After a change of a
 | :--- | :--- | :--- |
 | `controller.replicas` | `2` | Number of replicas, from 1 to 9 |
 | `controller.nodeKernelRuntimeClasses` | `[nvidia, nvidia-cdi, nvidia-legacy]` | Runtime classes whose containers use the kernel and the network stack of the node. The condition [`PodsConfined`](../concepts/policies.md#pods-with-privileges) is false for a pod with a different class. A list replaces the default. |
-| `controller.removeNodeTaint` | `false` | The controller removes the taint `startup-taint.cluster-autoscaler.kubernetes.io/laminar-agent-not-ready` from a node after the start of the enforcement. It then has the permission to change all `Node` objects. |
+| `controller.removeNodeTaint` | `false` | The controller removes the taint `startup-taint.cluster-autoscaler.kubernetes.io/rhodamine-agent-not-ready` from a node after the start of the enforcement. It then has the permission to change all `Node` objects. |
 | `controller.nodeSelector` | `{}` | Labels of the nodes for the controller. The chart always adds `kubernetes.io/os: linux`. |
 | `controller.tolerations` | `[]` | Tolerations of the controller |
 | `controller.resources` | `{requests: {cpu: 100m, memory: 256Mi}}` | Resources of the container |
@@ -55,7 +55,7 @@ The DaemonSet `node` has the containers `agent` and `wire`. Its pods tolerate al
 
 | Value | Default | Meaning |
 | :--- | :--- | :--- |
-| `node.affinity` | `{}` | Affinity, to exclude nodes that Laminar does not support. A pod on such a node has [no label and no guard](../installation.md#nodes-without-the-agent). |
+| `node.affinity` | `{}` | Affinity, to exclude nodes that Rhodamine does not support. A pod on such a node has [no label and no guard](../installation.md#nodes-without-the-agent). |
 | `node.maxUnavailable` | `1` | Number of nodes that an update changes at the same time, or a percentage such as `10%` |
 
 ### Agent
@@ -65,7 +65,7 @@ The DaemonSet `node` has the containers `agent` and `wire`. Its pods tolerate al
 | `agent.unregisteredPods` | `Block` | Packets of a pod that is not [registered](../concepts/architecture.md#start-of-a-pod) yet: `Block` or `Allow` |
 | `agent.geneve` | `false` | Add the labels to the [Geneve packets](../installation.md#geneve) of the CNI |
 | `agent.reuseTimeWaitPorts` | `true` | Set `net.ipv4.tcp_tw_reuse` to 1 in the network of each governed pod. Without this, a pod can have only some hundred [new connections](../limits.md#new-connections-of-a-pod) each second. The setting also applies to connections that the pod opens directly. |
-| `agent.bootstrapNamespaces` | `[kube-system]` | Namespaces with pods that the controller or the pod network needs. After a restart of a node, these pods get a network before the agent has its configuration. The chart always adds the namespace of Laminar. |
+| `agent.bootstrapNamespaces` | `[kube-system]` | Namespaces with pods that the controller or the pod network needs. After a restart of a node, these pods get a network before the agent has its configuration. The chart always adds the namespace of Rhodamine. |
 | `agent.runtimeSocket` | `/run/containerd/containerd.sock` | CRI socket of the container runtime. The agent mounts the directory of the socket. |
 | `agent.kubeletDir` | `/var/lib/kubelet` | Root directory of the kubelet |
 | `agent.metricsPort` | `9464` | Port for `/metrics`, `/healthz`, and `/readyz` on each node, from 1024 |

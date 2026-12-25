@@ -15,9 +15,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/policy"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 func TestServices(t *testing.T) {
@@ -209,7 +209,7 @@ func TestServiceLimits(t *testing.T) {
 			eventually(t, func() error { // the replicas set the same metric
 				build(t, b)
 				if got, want := testutil.ToFloat64(rejectedServices), float64(len(tt.services)-len(tt.want)); got != want {
-					return fmt.Errorf("laminar_controller_rejected_services = %v, want %v", got, want)
+					return fmt.Errorf("rhodamine_controller_rejected_services = %v, want %v", got, want)
 				}
 				return nil
 			})

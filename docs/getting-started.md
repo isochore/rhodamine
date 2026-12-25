@@ -1,6 +1,6 @@
 # Getting started
 
-In this document, you install Laminar in a local cluster and stop a data leak. A pod with an AI agent reads customer data, and after that it cannot send data to the internet. It also cannot start a refund after it reads a web page.
+In this document, you install Rhodamine in a local cluster and stop a data leak. A pod with an AI agent reads customer data, and after that it cannot send data to the internet. It also cannot start a refund after it reads a web page.
 
 ## Requirements
 
@@ -10,8 +10,8 @@ In this document, you install Laminar in a local cluster and stop a data leak. A
 Get the repository, and run all commands in its root directory:
 
 ```sh
-git clone https://github.com/isoyuki/laminar.git
-cd laminar
+git clone https://github.com/isochore/rhodamine.git
+cd rhodamine
 ```
 
 ## Start a cluster
@@ -26,11 +26,11 @@ The target makes a [kind](https://kind.sigs.k8s.io) cluster with two nodes. It d
 ```console
 $ kubectl get nodes
 NAME                    STATUS   ROLES           AGE   VERSION
-laminar-control-plane   Ready    control-plane   31s   v1.37.0
-laminar-worker          Ready    <none>          16s   v1.37.0
+rhodamine-control-plane   Ready    control-plane   31s   v1.37.0
+rhodamine-worker          Ready    <none>          16s   v1.37.0
 ```
 
-Laminar keeps its eBPF programs in the file system `/sys/fs/bpf`. The nodes of kind do not have it, so the target mounts it. If you use your own kind cluster, mount it in each node:
+Rhodamine keeps its eBPF programs in the file system `/sys/fs/bpf`. The nodes of kind do not have it, so the target mounts it. If you use your own kind cluster, mount it in each node:
 
 ```sh
 for node in $(kind get nodes); do
@@ -38,7 +38,7 @@ for node in $(kind get nodes); do
 done
 ```
 
-## Install Laminar
+## Install Rhodamine
 
 1. Build the images, and copy them to the nodes. The first build takes about 4 minutes with 4 CPUs.
 
@@ -46,31 +46,31 @@ done
    make kind-load
    ```
 
-2. Build `laminarctl`:
+2. Build `rhodaminectl`:
 
    ```sh
-   go build -o bin/ ./cmd/laminarctl
+   go build -o bin/ ./cmd/rhodaminectl
    ```
 
 3. Install the chart. The images from step 1 have the tag `devel`:
 
    ```sh
-   kubectl create namespace laminar-system
-   kubectl label namespace laminar-system pod-security.kubernetes.io/enforce=privileged
-   helm install laminar deploy/helm/laminar --namespace laminar-system --set image.tag=devel --wait
+   kubectl create namespace rhodamine-system
+   kubectl label namespace rhodamine-system pod-security.kubernetes.io/enforce=privileged
+   helm install rhodamine deploy/helm/rhodamine --namespace rhodamine-system --set image.tag=devel --wait
    ```
 
 4. Examine the installation. Each node must have `true` in the column `CONNECTED`:
 
    ```console
-   $ bin/laminarctl status
+   $ bin/rhodaminectl status
    COMPONENT    READY   IMAGE
-   node         2/2     ghcr.io/isoyuki/laminar/agent:devel
-   controller   2/2     ghcr.io/isoyuki/laminar/controller:devel
+   node         2/2     ghcr.io/isochore/rhodamine/agent:devel
+   controller   2/2     ghcr.io/isochore/rhodamine/controller:devel
 
    NODE                    CONNECTED   HOOKS     TASKSCOPE   GENEVE   KERNEL              VERSION
-   laminar-control-plane   true        FmodRet   true        false    6.8.0-163-generic   devel
-   laminar-worker          true        FmodRet   true        false    6.8.0-163-generic   devel
+   rhodamine-control-plane   true        FmodRet   true        false    6.8.0-163-generic   devel
+   rhodamine-worker          true        FmodRet   true        false    6.8.0-163-generic   devel
 
    POLICY   ACCEPTED   CONFINED   MODE   GRANULARITY   PODS   MESSAGE
    ```
@@ -122,7 +122,7 @@ $ kubectl exec --namespace support support-agent -- wget -qO- http://example.com
 Write this policy to the file `policy.yaml`:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: support-agent
@@ -164,7 +164,7 @@ spec:
 * The guard `internet` permits a flow to an address outside the cluster if the secrecy is not more than 64.
 * The guard `refunds` permits a `POST` request to `payments` if the integrity is 128 or more. Data from outside the cluster has integrity 0 by default.
 
-Apply the policy, and start the agent again. Laminar does not know what a pod received before a policy selected it.
+Apply the policy, and start the agent again. Rhodamine does not know what a pod received before a policy selected it.
 
 ```sh
 kubectl apply --filename policy.yaml
@@ -177,14 +177,14 @@ kubectl wait --namespace support --for=condition=Ready pod/support-agent
 The new pod received no data, so its label has secrecy (`S`) 0 and integrity (`I`) 255:
 
 ```console
-$ bin/laminarctl flows --namespace support --labels
+$ bin/rhodaminectl flows --namespace support --labels
 NAMESPACE   POD             LABEL            POLICIES
 support     support-agent   S=0 C={} I=255   support/support-agent
 ```
 
 ## Read a web page
 
-The agent starts a refund, and then it reads a web page. The page can contain a prompt injection, so Laminar stops the next refund. A `GET` request to the same Service still works.
+The agent starts a refund, and then it reads a web page. The page can contain a prompt injection, so Rhodamine stops the next refund. A `GET` request to the same Service still works.
 
 ```console
 $ kubectl exec --namespace support support-agent -- wget -qO- --post-data customer=7 http://payments.finance/cgi-bin/refunds
@@ -196,7 +196,7 @@ wget: server returned error: HTTP/1.1 403 Forbidden
 command terminated with exit code 1
 $ kubectl exec --namespace support support-agent -- wget -qO- http://payments.finance/cgi-bin/refunds
 the ledger got GET
-$ bin/laminarctl flows --namespace support --labels
+$ bin/rhodaminectl flows --namespace support --labels
 NAMESPACE   POD             LABEL          POLICIES
 support     support-agent   S=0 C={} I=0   support/support-agent
 ```
@@ -216,21 +216,21 @@ wget: can't connect to remote host (203.0.113.7): Operation not permitted
 command terminated with exit code 1
 $ kubectl exec --namespace support support-agent -- wget -qO- http://payments.finance/cgi-bin/refunds
 the ledger got GET
-$ bin/laminarctl flows --namespace support --labels
+$ bin/rhodaminectl flows --namespace support --labels
 NAMESPACE   POD             LABEL            POLICIES
 support     support-agent   S=192 C={} I=0   support/support-agent
 ```
 
-The events show each change of the label and each flow that Laminar stopped, with the name of the source or the guard. This output has only one of the DNS queries. `wget` repeats a query, and also tries the search domains of the pod.
+The events show each change of the label and each flow that Rhodamine stopped, with the name of the source or the guard. This output has only one of the DNS queries. `wget` repeats a query, and also tries the search domains of the pod.
 
 ```console
-$ bin/laminarctl flows --namespace support
+$ bin/rhodaminectl flows --namespace support
 TIME           NODE             POD                     EVENT          DESTINATION        REQUEST   LABEL            RULES                                     REASON
-06:18:09.464   laminar-worker   support/support-agent   LABEL_CHANGE   104.20.23.154:80   -         S=0 C={} I=0     external                                  -
-06:18:09.543   laminar-worker   support/support-agent   VIOLATION      payments.finance   POST      S=0 C={} I=0     support/support-agent/refunds             -
-06:18:09.846   laminar-worker   support/support-agent   LABEL_CHANGE   10.96.32.31:80     -         S=192 C={} I=0   support/support-agent/customer-database   -
-06:18:09.988   laminar-worker   support/support-agent   VIOLATION      example.com        -         S=192 C={} I=0   support/support-agent/internet            -
-06:18:10.113   laminar-worker   support/support-agent   VIOLATION      203.0.113.7:80     -         S=192 C={} I=0   support/support-agent/internet            -
+06:18:09.464   rhodamine-worker   support/support-agent   LABEL_CHANGE   104.20.23.154:80   -         S=0 C={} I=0     external                                  -
+06:18:09.543   rhodamine-worker   support/support-agent   VIOLATION      payments.finance   POST      S=0 C={} I=0     support/support-agent/refunds             -
+06:18:09.846   rhodamine-worker   support/support-agent   LABEL_CHANGE   10.96.32.31:80     -         S=192 C={} I=0   support/support-agent/customer-database   -
+06:18:09.988   rhodamine-worker   support/support-agent   VIOLATION      example.com        -         S=192 C={} I=0   support/support-agent/internet            -
+06:18:10.113   rhodamine-worker   support/support-agent   VIOLATION      203.0.113.7:80     -         S=192 C={} I=0   support/support-agent/internet            -
 ```
 
 ## Remove the cluster
@@ -238,7 +238,7 @@ TIME           NODE             POD                     EVENT          DESTINATI
 `helm uninstall` removes the eBPF programs from the nodes, and all guards stop. `make kind-down` deletes the cluster and its kubeconfig:
 
 ```sh
-helm uninstall laminar --namespace laminar-system
+helm uninstall rhodamine --namespace rhodamine-system
 make kind-down
 ```
 
@@ -247,4 +247,4 @@ make kind-down
 * [Labels](concepts/labels.md) describes secrecy, integrity, and compartments.
 * [Policies](concepts/policies.md) describes sources, guards, and the mode `Audit`, which reports a flow and does not stop it.
 * [Installation](installation.md) has the steps for your own cluster.
-* [Limits](limits.md) lists what Laminar does not stop.
+* [Limits](limits.md) lists what Rhodamine does not stop.

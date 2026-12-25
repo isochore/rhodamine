@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
+	"github.com/isochore/rhodamine/api/v1alpha1"
 )
 
 func TestLint(t *testing.T) {

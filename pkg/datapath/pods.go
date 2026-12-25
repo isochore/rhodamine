@@ -12,7 +12,7 @@ import (
 	"github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 
-	"github.com/isoyuki/laminar/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 // Flags of a pod. SetPod adds TaskJoin when a pod leaves TaskScope. The network treats

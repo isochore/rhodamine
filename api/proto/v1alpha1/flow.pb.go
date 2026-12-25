@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: flow.proto
 
-package laminarv1alpha1
+package rhodaminev1alpha1
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -153,7 +153,7 @@ func (x *Label) GetCompartments() uint64 {
 type FlowEnvelope struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Version          uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"` // 1
-	Usage            Usage                  `protobuf:"varint,2,opt,name=usage,proto3,enum=laminar.v1alpha1.Usage" json:"usage,omitempty"`
+	Usage            Usage                  `protobuf:"varint,2,opt,name=usage,proto3,enum=rhodamine.v1alpha1.Usage" json:"usage,omitempty"`
 	KeyEpoch         uint32                 `protobuf:"varint,3,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
 	Label            []byte                 `protobuf:"bytes,4,opt,name=label,proto3" json:"label,omitempty"` // 16 bytes
 	IssuedAtUnixMs   int64                  `protobuf:"varint,5,opt,name=issued_at_unix_ms,json=issuedAtUnixMs,proto3" json:"issued_at_unix_ms,omitempty"`
@@ -345,16 +345,16 @@ var File_flow_proto protoreflect.FileDescriptor
 const file_flow_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
-	"flow.proto\x12\x10laminar.v1alpha1\"\x93\x01\n" +
+	"flow.proto\x12\x12rhodamine.v1alpha1\"\x93\x01\n" +
 	"\x05Label\x12\x18\n" +
 	"\asecrecy\x18\x01 \x01(\rR\asecrecy\x12\x1c\n" +
 	"\tintegrity\x18\x02 \x01(\rR\tintegrity\x12\x14\n" +
 	"\x05flags\x18\x03 \x01(\rR\x05flags\x12\x18\n" +
 	"\alineage\x18\x04 \x01(\aR\alineage\x12\"\n" +
-	"\fcompartments\x18\x05 \x01(\x06R\fcompartments\"\x8c\x03\n" +
+	"\fcompartments\x18\x05 \x01(\x06R\fcompartments\"\x8e\x03\n" +
 	"\fFlowEnvelope\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\rR\aversion\x12-\n" +
-	"\x05usage\x18\x02 \x01(\x0e2\x17.laminar.v1alpha1.UsageR\x05usage\x12\x1b\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12/\n" +
+	"\x05usage\x18\x02 \x01(\x0e2\x19.rhodamine.v1alpha1.UsageR\x05usage\x12\x1b\n" +
 	"\tkey_epoch\x18\x03 \x01(\rR\bkeyEpoch\x12\x14\n" +
 	"\x05label\x18\x04 \x01(\fR\x05label\x12)\n" +
 	"\x11issued_at_unix_ms\x18\x05 \x01(\x03R\x0eissuedAtUnixMs\x12\x14\n" +
@@ -373,7 +373,7 @@ const file_flow_proto_rawDesc = "" +
 	"\n" +
 	"USAGE_LIVE\x10\x00\x12\x12\n" +
 	"\x0eUSAGE_RESPONSE\x10\x01\x12\x10\n" +
-	"\fUSAGE_STORED\x10\x02B?Z=github.com/isoyuki/laminar/api/proto/v1alpha1;laminarv1alpha1b\x06proto3"
+	"\fUSAGE_STORED\x10\x02BDZBgithub.com/isochore/rhodamine/api/proto/v1alpha1;rhodaminev1alpha1b\x06proto3"
 
 var (
 	file_flow_proto_rawDescOnce sync.Once
@@ -390,13 +390,13 @@ func file_flow_proto_rawDescGZIP() []byte {
 var file_flow_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_flow_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_flow_proto_goTypes = []any{
-	(Usage)(0),           // 0: laminar.v1alpha1.Usage
-	(*Label)(nil),        // 1: laminar.v1alpha1.Label
-	(*FlowEnvelope)(nil), // 2: laminar.v1alpha1.FlowEnvelope
-	(*TunnelHello)(nil),  // 3: laminar.v1alpha1.TunnelHello
+	(Usage)(0),           // 0: rhodamine.v1alpha1.Usage
+	(*Label)(nil),        // 1: rhodamine.v1alpha1.Label
+	(*FlowEnvelope)(nil), // 2: rhodamine.v1alpha1.FlowEnvelope
+	(*TunnelHello)(nil),  // 3: rhodamine.v1alpha1.TunnelHello
 }
 var file_flow_proto_depIdxs = []int32{
-	0, // 0: laminar.v1alpha1.FlowEnvelope.usage:type_name -> laminar.v1alpha1.Usage
+	0, // 0: rhodamine.v1alpha1.FlowEnvelope.usage:type_name -> rhodamine.v1alpha1.Usage
 	1, // [1:1] is the sub-list for method output_type
 	1, // [1:1] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name

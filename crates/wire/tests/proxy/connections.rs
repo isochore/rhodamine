@@ -895,7 +895,7 @@ async fn guards_do_not_apply_to_replies_to_the_node() {
 }
 
 fn blocked(host: &TestNode, count: u32) -> bool {
-    let line = format!("laminar_wire_violations_blocked_total {count}\n");
+    let line = format!("rhodamine_wire_violations_blocked_total {count}\n");
     host.node.metrics.text().contains(&line)
 }
 
@@ -940,7 +940,7 @@ async fn connection_waits_for_the_address_of_a_new_client() {
     assert_eq!(&data, b"\0data");
     let metrics = host.node.metrics.text();
     assert!(
-        metrics.contains("laminar_wire_inbound_connections_total 1\n"),
+        metrics.contains("rhodamine_wire_inbound_connections_total 1\n"),
         "the client did not wait: {metrics}"
     );
 }
@@ -986,7 +986,7 @@ async fn http_removes_reserved_headers_and_carries_labels() {
         names.extend(forwarded.map(|v| v.to_str().unwrap().to_owned()));
         let response = Response::builder()
             .header(FLOW_HEADER, "Zm9yZ2Vk")
-            .header("x-laminar-declassify", "secrecy=0");
+            .header("x-rhodamine-declassify", "secrecy=0");
         response.body(web::full(names.join(","))).unwrap()
     };
     serve(server.listen(80), echo);
@@ -1001,10 +1001,10 @@ async fn http_removes_reserved_headers_and_carries_labels() {
         let mut request = get("/");
         for name in [
             FLOW_HEADER,
-            "x-laminar-lease",
-            "x-laminar-label-secrecy",
-            "x_laminar_label_workload",
-            "ce_laminarflow",
+            "x-rhodamine-lease",
+            "x-rhodamine-label-secrecy",
+            "x_rhodamine_label_workload",
+            "ce_rhodamineflow",
             "x_forwarded_for",
         ] {
             request
@@ -1023,7 +1023,8 @@ async fn http_removes_reserved_headers_and_carries_labels() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]
 async fn http_cannot_hide_from_the_inbound_proxy() {
-    const HEADERS: &str = "host: a\r\nconnection: close\r\nx-laminar-label-secrecy: forged\r\n\r\n";
+    const HEADERS: &str =
+        "host: a\r\nconnection: close\r\nx-rhodamine-label-secrecy: forged\r\n\r\n";
     let host = TestNode::new().await;
     // The proxy gets each client of a pod in lease scope.
     let lease = host.pod("lease", leases(1, vec![])).await;
@@ -1101,7 +1102,7 @@ async fn http_cannot_hide_from_the_inbound_proxy() {
             let mut http = http2(stream).await;
             let request = Request::builder()
                 .uri("http://server.test/")
-                .header("x-laminar-label-secrecy", "forged")
+                .header("x-rhodamine-label-secrecy", "forged")
                 .body(web::full(""))
                 .unwrap();
             assert!(http.send_request(request).await.is_err(), "{name}");
@@ -1282,7 +1283,7 @@ async fn envelope_is_valid_one_time_and_for_one_request() {
     assert_eq!(server.label(), Label::BOTTOM);
     assert_eq!(
         send("/a", Some(&envelope)).await,
-        (StatusCode::OK, "x-laminar-lease".into())
+        (StatusCode::OK, "x-rhodamine-lease".into())
     );
     assert_eq!(server.label().compartments, PII.compartments);
     assert_eq!(send("/a", Some(&envelope)).await.0, StatusCode::FORBIDDEN);
@@ -1295,7 +1296,7 @@ async fn envelope_is_valid_one_time_and_for_one_request() {
 
     let mut late = lattice::decode_header(envelope.as_bytes()).unwrap();
     late.issued_at_unix_ms -= 30_000;
-    let clock = |suffix: &str| format!("laminar_wire_clock_difference_seconds_{suffix}\n");
+    let clock = |suffix: &str| format!("rhodamine_wire_clock_difference_seconds_{suffix}\n");
     for (reason, count) in [("signature", "count 1"), ("clock", "count 2")] {
         if reason == "clock" {
             let key = host.node.keys.current(lattice::proto::Usage::Live);
@@ -1335,7 +1336,7 @@ impl Leased {
             async move {
                 let (done, wait) = oneshot::channel();
                 sender
-                    .send((request.headers()["x-laminar-lease"].clone(), done))
+                    .send((request.headers()["x-rhodamine-lease"].clone(), done))
                     .await
                     .unwrap();
                 let _ = wait.await;
@@ -1378,7 +1379,7 @@ impl Leased {
         let mut request = get("/");
         request
             .headers_mut()
-            .insert("x-laminar-lease", lease.clone());
+            .insert("x-rhodamine-lease", lease.clone());
         assert_eq!(
             text(send(&mut self.outbound, request).await).await.0,
             StatusCode::OK
@@ -1509,7 +1510,7 @@ async fn gateway_names_a_declassifier() {
         let response = Response::builder().status(&request.uri().path()[1..]);
         response
             .header(DECLASSIFIER_HEADER, "urn:a")
-            .header("x-laminar-other", "x")
+            .header("x-rhodamine-other", "x")
             .body(web::full(""))
             .unwrap()
     });

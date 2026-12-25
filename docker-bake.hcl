@@ -1,5 +1,5 @@
 variable "REGISTRY" {
-  default = "ghcr.io/isoyuki/laminar"
+  default = "ghcr.io/isochore/rhodamine"
 }
 
 variable "VERSION" {
@@ -19,7 +19,7 @@ target "image" {
   args   = { VERSION = VERSION }
   labels = {
     "org.opencontainers.image.licenses" = "Apache-2.0 AND (GPL-2.0-only OR BSD-2-Clause)"
-    "org.opencontainers.image.source"   = "https://github.com/isoyuki/laminar"
+    "org.opencontainers.image.source"   = "https://github.com/isochore/rhodamine"
     "org.opencontainers.image.version"  = VERSION
   }
 }

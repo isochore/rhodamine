@@ -2,9 +2,9 @@
 
 This document is for the operator of a cluster. It describes the privileges and the keys of the components, and what a person with a given access can do. It also gives the settings for a production cluster. [Architecture](../concepts/architecture.md) describes the components. To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
 
-## What Laminar trusts
+## What Rhodamine trusts
 
-Laminar gives its guarantees only if these parts are correct:
+Rhodamine gives its guarantees only if these parts are correct:
 
 * the kernel of each node
 * the Kubernetes control plane, the kubelet, and the container runtime
@@ -17,10 +17,10 @@ It does not trust the containers of a pod, the sidecars, or the network.
 
 | Component | User | Linux capabilities | Network | Kubernetes access |
 | :--- | :--- | :--- | :--- | :--- |
-| agent | 0 | `CAP_SYS_ADMIN`, `CAP_NET_ADMIN` | Network of the node | No access to the API. A ServiceAccount token for the audience `laminar-controller`. |
+| agent | 0 | `CAP_SYS_ADMIN`, `CAP_NET_ADMIN` | Network of the node | No access to the API. A ServiceAccount token for the audience `rhodamine-controller`. |
 | wire proxy | 0 | `CAP_SYS_ADMIN` | Network of the node | None |
 | controller | 65532 | None | Pod network | See [Controller](#controller) |
-| enforcer | 65532 | None | Pod network | No access to the API. A ServiceAccount token for the audience `laminar-controller`. |
+| enforcer | 65532 | None | Pod network | No access to the API. A ServiceAccount token for the audience `rhodamine-controller`. |
 | cleanup, only while you remove the release | 65532 | None | Network of the node | See [Cleanup job](#cleanup-job) |
 
 With `spiffe.enabled: true`, the agent and the enforcer have an X.509-SVID in place of the token.
@@ -41,15 +41,15 @@ The agent loads programs into the kernel and is equal to root on its node.
 | Directory of the CRI socket (`agent.runtimeSocket`) | Reads the UID, the addresses, the network namespace, and the image digests of each pod. A client of this socket can also start and stop containers. |
 | `/run/netns`, read-only | Opens the network namespace of a pod |
 | `/var/lib/kubelet/pods`, read-only | Finds the file system of each volume, and the number of containers that the kubelet made in a pod. This directory also contains the Secrets of the pods of the node. |
-| `/run/laminar` | Keeps the last configuration, and the socket for the wire proxy |
+| `/run/rhodamine` | Keeps the last configuration, and the socket for the wire proxy |
 
 ### Wire proxy
 
 | Privilege | Reason |
 | :--- | :--- |
 | `CAP_SYS_ADMIN` | Enters the network namespace of a pod to open its sockets there. It also includes the permission to open the pinned maps. |
-| `/sys/fs/bpf/laminar` | Reads and writes labels. The container does not have the other directories of `/sys/fs/bpf`, for example the maps of the CNI. |
-| `/run/netns` and `/run/laminar`, read-only | Opens the network namespaces, and connects to the agent |
+| `/sys/fs/bpf/rhodamine` | Reads and writes labels. The container does not have the other directories of `/sys/fs/bpf`, for example the maps of the CNI. |
+| `/run/netns` and `/run/rhodamine`, read-only | Opens the network namespaces, and connects to the agent |
 
 The proxy reads traffic that an attacker can select. If an attacker controls the proxy process, the attacker controls the labels of the node. The proxy is thus written in Rust, has a memory limit for each pod, and has no Kubernetes credentials.
 
@@ -63,7 +63,7 @@ The controller has these permissions in the full cluster:
 | `flownodes` | `get`, `list`, `watch`, `create`, `delete`, and `update` of the status | Stores the public keys and the capabilities of the nodes |
 | `pods`, `nodes`, `services`, `endpointslices`, `persistentvolumeclaims`, `servicecidrs` | `get`, `list`, `watch` | Resolves the targets of a policy and the labels of the pods |
 | `secrets` | `list`, `watch` (metadata only) | Reads the annotations |
-| `configmaps` | `list` (metadata only) and `create` for all names, `patch` and `delete` for `laminar-interception-ca` | Publishes the interception CA in the namespaces that use it |
+| `configmaps` | `list` (metadata only) and `create` for all names, `patch` and `delete` for `rhodamine-interception-ca` | Publishes the interception CA in the namespaces that use it |
 | `tokenreviews` | `create` | Authenticates the agents and the enforcers |
 
 If `controller.removeNodeTaint` is `true`, the controller also has the permission `patch` for `nodes`. RBAC cannot limit it to one taint. A person who controls the controller can then change the labels and the taints of each node, and thus the nodes on which pods run.
@@ -82,15 +82,15 @@ It has these permissions in its own namespace:
 
 ### Cleanup job
 
-The kernel continues to use the rules when no agent runs. `helm uninstall` thus starts the job `cleanup`, which removes the programs from each node and then deletes the DaemonSet. Its ServiceAccount has `get`, `patch`, and `delete` for the DaemonSet `node`, and `list` for pods, in the namespace of Laminar.
+The kernel continues to use the rules when no agent runs. `helm uninstall` thus starts the job `cleanup`, which removes the programs from each node and then deletes the DaemonSet. Its ServiceAccount has `get`, `patch`, and `delete` for the DaemonSet `node`, and `list` for pods, in the namespace of Rhodamine.
 
 These permissions are equal to root on each node. The ServiceAccount, its Role, and its RoleBinding are thus hooks of the chart: Helm creates them for the removal, and deletes them when the job is complete. If the job fails, they stay. Then correct the cause and start `helm uninstall` again.
 
 ### Local access to the agent
 
-The agent has a Unix socket at `/run/laminar/agent.sock` with the mode 0600. It has no other authentication. `laminarctl flows` starts a command in the container of the agent, and thus needs the permission `create` for `pods/exec` in the namespace of Laminar. This permission is equal to root on all nodes. Give it only to the administrators of the nodes.
+The agent has a Unix socket at `/run/rhodamine/agent.sock` with the mode 0600. It has no other authentication. `rhodaminectl flows` starts a command in the container of the agent, and thus needs the permission `create` for `pods/exec` in the namespace of Rhodamine. This permission is equal to root on all nodes. Give it only to the administrators of the nodes.
 
-Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient to start a command, because a WebSocket connection starts with a `GET` request. A role that can read all resources contains this permission. Do not bind such a role in the namespace of Laminar or in the full cluster.
+Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient to start a command, because a WebSocket connection starts with a `GET` request. A role that can read all resources contains this permission. Do not bind such a role in the namespace of Rhodamine or in the full cluster.
 
 ## Keys
 
@@ -107,7 +107,7 @@ Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient 
 
 The private keys of the nodes are never in the Kubernetes API. A restart of the wire proxy makes new keys. The public keys are in the status of the `FlowNode` objects.
 
-A CA goes to the clients 61 days before it signs. A workload that reads the ConfigMap `laminar-interception-ca` one time at its start must thus start again at least one time in each 60 days.
+A CA goes to the clients 61 days before it signs. A workload that reads the ConfigMap `rhodamine-interception-ca` one time at its start must thus start again at least one time in each 60 days.
 
 If the controller does not operate, the nodes continue to use their last keys. The other nodes accept these keys for `keys.emergencyValidity`, which is 24 hours by default. A longer time also increases the time that a stolen key is valid.
 
@@ -139,11 +139,11 @@ The condition `Connected` of the `FlowNode` object becomes false after step 2, b
 
 An agent authenticates to the controller with a ServiceAccount token or an X.509-SVID. For a token, the controller asks the API server, and accepts it only if all of these conditions are true:
 
-* The audience is `laminar-controller`.
+* The audience is `rhodamine-controller`.
 * The ServiceAccount is `agent` or `enforcer` in the namespace of the controller.
 * The token belongs to a pod that exists, and that has this ServiceAccount.
 
-The node name comes from this pod. An agent can publish keys only for its own node. It sends each public key with a signature of the private key over the node name, the usage, and the epoch. The controller thus rejects the public key of a different node. With SPIFFE, the ID must be `/laminar/node/<node>` or `/laminar/gateway` in the trust domain.
+The node name comes from this pod. An agent can publish keys only for its own node. It sends each public key with a signature of the private key over the node name, the usage, and the epoch. The controller thus rejects the public key of a different node. With SPIFFE, the ID must be `/rhodamine/node/<node>` or `/rhodamine/gateway` in the trust domain.
 
 With tokens, the controller does one authentication at a time for each client address. It rejects a second stream with the code `ResourceExhausted`. After a failure, the address stays in use for one second. This limits the number of tokens that the API server must examine for a client without credentials.
 
@@ -153,12 +153,12 @@ A pod in the host network has the address of its node. It can thus stop a new st
 
 ### Control of a governed pod
 
-This is the attacker for whom Laminar is made. The attacker runs code in a container of the pod, without added capabilities. The attacker can do these things:
+This is the attacker for whom Rhodamine is made. The attacker runs code in a container of the pod, without added capabilities. The attacker can do these things:
 
 * Send data to each destination whose guards accept the label of the pod.
 * Increase the label of the pod, and thus stop its own traffic.
 * Encode data in the time between packets, or in the selection of permitted destinations.
-* Write data to a volume. Laminar does not check this.
+* Write data to a volume. Rhodamine does not check this.
 * Write data to the standard output. The log collector of the cluster can send it to a system that no guard protects.
 * Use all of the memory limit of its pod in the wire proxy. The connections of this pod then fail.
 * Make a destination stricter for other pods of the node that have the same policies. The pod does this with false DNS answers. See [DNS](../limits.md#dns).
@@ -192,15 +192,15 @@ metadata:
     pod-security.kubernetes.io/enforce: baseline
 ```
 
-The init container of a service mesh needs `CAP_NET_ADMIN`. If you use such a mesh together with Laminar, use the CNI mode of the mesh. The pods then do not need the capability.
+The init container of a service mesh needs `CAP_NET_ADMIN`. If you use such a mesh together with Rhodamine, use the CNI mode of the mesh. The pods then do not need the capability.
 
 A `hostPath` volume can contain the socket of the container runtime or the files of the agent. A process that can use them controls the node.
 
-The condition `PodsConfined` of the policy and the metric `laminar_controller_unconfined_pods` report a pod with one of these privileges or runtime classes. The guards of the policy stay in effect for the traffic that the kernel can assign to the pod.
+The condition `PodsConfined` of the policy and the metric `rhodamine_controller_unconfined_pods` report a pod with one of these privileges or runtime classes. The guards of the policy stay in effect for the traffic that the kernel can assign to the pod.
 
 A governed pod with `hostNetwork: true` has more limits. Its connections go through the guards, but it is never blocked before its registration. It also does not receive the labels of other governed pods through the wire proxy.
 
-### RBAC on the resources of Laminar
+### RBAC on the resources of Rhodamine
 
 | Permission | What it permits |
 | :--- | :--- |
@@ -211,15 +211,15 @@ A governed pod with `hostNetwork: true` has more limits. Its connections go thro
 | Write annotations of Secrets and PersistentVolumeClaims | Remove the label for new pods |
 | Write a Service that a policy refers to | Add addresses to the sources and the guards of the policy, also in a different namespace. A gateway then accepts envelopes for these addresses, if a route names the guard. With many addresses, the policies are above a [limit](../limits.md#policies-and-services-of-one-namespace), and new pods can be without a network. |
 | Create or change pods in a namespace | Start a pod that no policy selects, and read the Secrets of the namespace in it |
-| `pods/exec` and `pods/attach` in the namespace of a declassifier | Run a different program in the pod, or send input to its program. Laminar compares the digest of the image, and not the process, so this program can lower a label within the grant. |
-| Create pods or tokens for the ServiceAccount `agent` in the namespace of Laminar | Authenticate as a node, and publish keys for it |
-| Create pods or tokens for the ServiceAccount `cleanup` in the namespace of Laminar, while you remove the release | Change the DaemonSet `node`, and run code as root on each node |
-| Create pods or tokens for the ServiceAccount `controller` in the namespace of Laminar | Read all Secrets of the cluster |
-| Write the Secrets in the namespace of Laminar | Replace each key of the controller |
+| `pods/exec` and `pods/attach` in the namespace of a declassifier | Run a different program in the pod, or send input to its program. Rhodamine compares the digest of the image, and not the process, so this program can lower a label within the grant. |
+| Create pods or tokens for the ServiceAccount `agent` in the namespace of Rhodamine | Authenticate as a node, and publish keys for it |
+| Create pods or tokens for the ServiceAccount `cleanup` in the namespace of Rhodamine, while you remove the release | Change the DaemonSet `node`, and run code as root on each node |
+| Create pods or tokens for the ServiceAccount `controller` in the namespace of Rhodamine | Read all Secrets of the cluster |
+| Write the Secrets in the namespace of Rhodamine | Replace each key of the controller |
 
 A person who can create pods in a namespace can thus avoid each policy that selects pods by their labels. Use a policy with `workloadSelector: {}` in each namespace that has sensitive data. [Policies](../concepts/policies.md#more-than-one-policy) has an example. Only a person who can write policies can then start a pod without guards.
 
-These permissions let a person read data from a governed pod, and Laminar does not see it: `pods/exec`, `pods/attach`, `pods/portforward`, `pods/log`, and `pods/ephemeralcontainers`. The data goes from the kubelet to the API server, and not through the network of the pod. The process that `kubectl exec` starts is in the pod, so its own network traffic has the guards.
+These permissions let a person read data from a governed pod, and Rhodamine does not see it: `pods/exec`, `pods/attach`, `pods/portforward`, `pods/log`, and `pods/ephemeralcontainers`. The data goes from the kubelet to the API server, and not through the network of the pod. The process that `kubectl exec` starts is in the pod, so its own network traffic has the guards.
 
 ### Root on a node
 
@@ -237,11 +237,11 @@ The attacker cannot sign with the key of a different node, change the policies, 
 
 The nodes of your cluster can have different levels of trust. If they do, use the workload ID in a Cedar or Rego policy only together with a different condition. A node with a low level of trust can sign an envelope with each workload ID.
 
-Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. But Laminar cannot apply the guards to a pod in such a sandbox. The controller reports it as a pod that can avoid the guards. See [Sandbox runtimes](../limits.md#sandbox-runtimes) and [Governed pods with privileges](#governed-pods-with-privileges).
+Do not run code that you do not trust on the same nodes as sensitive workloads. A sandbox with a different kernel, such as Kata Containers or gVisor, makes it more difficult to leave the container. But Rhodamine cannot apply the guards to a pod in such a sandbox. The controller reports it as a pod that can avoid the guards. See [Sandbox runtimes](../limits.md#sandbox-runtimes) and [Governed pods with privileges](#governed-pods-with-privileges).
 
 ## Network policies
 
-Laminar does not replace NetworkPolicy. A NetworkPolicy limits which pods can connect. Laminar limits which data can go through a permitted connection. The wire proxy keeps the address of the pod and the destination port, so your existing policies continue to apply.
+Rhodamine does not replace NetworkPolicy. A NetworkPolicy limits which pods can connect. Rhodamine limits which data can go through a permitted connection. The wire proxy keeps the address of the pod and the destination port, so your existing policies continue to apply.
 
 The wire proxy uses a connection between two governed pods again for the next connection of the application, until 60 seconds after its start. If your CNI keeps the open connections after a change of a NetworkPolicy, the change thus applies to all new connections only after 60 seconds.
 
@@ -269,7 +269,7 @@ A receipt of a declassification can be lost after the output left. The wire prox
 
 Do not write a policy that selects pods in these namespaces:
 
-* the namespace of Laminar
+* the namespace of Rhodamine
 * `kube-system`
 * the namespaces of the CNI, the CSI drivers, SPIRE, and the log collectors
 
@@ -277,7 +277,7 @@ A policy sends the traffic of these pods through the wire proxy, and the wire pr
 
 After a restart of a node, the directory `/run` is empty, and the agent has no saved configuration. Until its first connection to the controller, it registers only these pods:
 
-* the pods of the namespaces in `agent.bootstrapNamespaces`. The default is `kube-system`. The namespace of Laminar is always included.
+* the pods of the namespaces in `agent.bootstrapNamespaces`. The default is `kube-system`. The namespace of Rhodamine is always included.
 * the pods in the network of the node
 * the pods that have a running container when the agent loads the programs into the kernel
 
@@ -292,20 +292,20 @@ A pod that no policy selects has no label. If a governed pod sends data to it, t
 
 | Check | Command or setting |
 | :--- | :--- |
-| Each node supports the necessary functions | `laminarctl check` before the installation, and `kubectl get flownodes` after it |
+| Each node supports the necessary functions | `rhodaminectl check` before the installation, and `kubectl get flownodes` after it |
 | New pods are blocked until their registration | `agent.unregisteredPods: Block`, which is the default |
-| Each namespace with sensitive data has a policy with `workloadSelector: {}` | `laminarctl status` |
+| Each namespace with sensitive data has a policy with `workloadSelector: {}` | `rhodaminectl status` |
 | All policies are in effect | The condition `Accepted` of each policy is true, and the mode is `Enforce` |
 | No governed pod can avoid the guards | The condition `PodsConfined` of each policy is true |
 | No guard against an attacker has `FailOpenWithAlert` | [Failure mode](../concepts/policies.md#failure-mode) |
 | Namespaces with governed pods have Pod Security `baseline` or `restricted` | `kubectl get namespaces -L pod-security.kubernetes.io/enforce` |
 | Only administrators can write `compartmentdictionaries`, `flownodes`, and `flownodes/status` | `kubectl auth can-i --list --as <user>` |
-| Only administrators can create pods and tokens, read Secrets, and `get` or `create` `pods/exec`, in the namespace of Laminar | The same command with `--namespace laminar-system` |
+| Only administrators can create pods and tokens, read Secrets, and `get` or `create` `pods/exec`, in the namespace of Rhodamine | The same command with `--namespace rhodamine-system` |
 | Secrets are encrypted in etcd | The configuration of your control plane. The Secrets of the controller contain CA keys. |
 | Users cannot set `externalIPs` of a Service | Start the API server with the admission plugin `DenyServiceExternalIPs`. Such a Service can receive the traffic for an address that belongs to a different workload. |
-| Each namespace of a tenant has a limit for the number of its policies | A ResourceQuota with `count/flowlatticepolicies.laminar.yukiku.me`. The controller and all nodes keep the policies of all namespaces in memory. |
-| Two controller replicas on different nodes | `controller.replicas` is 2 by default. The scheduler can still put both on one node, so examine `kubectl get pods --namespace laminar-system --output wide`. |
-| The clocks of the nodes are synchronized | The alert `LaminarClockDifference` in [Observability](observability.md#alerts) |
+| Each namespace of a tenant has a limit for the number of its policies | A ResourceQuota with `count/flowlatticepolicies.rhodamine.isochore.github.io`. The controller and all nodes keep the policies of all namespaces in memory. |
+| Two controller replicas on different nodes | `controller.replicas` is 2 by default. The scheduler can still put both on one node, so examine `kubectl get pods --namespace rhodamine-system --output wide`. |
+| The clocks of the nodes are synchronized | The alert `RhodamineClockDifference` in [Observability](observability.md#alerts) |
 | Only the monitoring system can connect to the ports 9464 to 9467 | NetworkPolicy, and the firewall of the nodes |
 | The internal address ranges are correct | `internalCIDRs` contains the ranges of pods and nodes, and no address outside your control. Before Kubernetes 1.33, it must also contain the range of the Services. If the list is empty, the controller uses all private and link-local ranges. |
 | The cloud metadata server has a source or a guard | See [Limits](../limits.md#cloud-metadata-server) |

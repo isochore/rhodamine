@@ -1,4 +1,4 @@
-// Command laminarctl examines a Laminar installation.
+// Command rhodaminectl examines a Rhodamine installation.
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/isoyuki/laminar/pkg/cli"
+	"github.com/isochore/rhodamine/pkg/cli"
 )
 
 var version = "devel" // set by the linker

@@ -6,11 +6,11 @@ The wire proxy of the producer signs an envelope and adds it to each message. Th
 
 | Protocol | Location of the envelope | Selected by |
 | :--- | :--- | :--- |
-| Kafka | Record header `x-laminar-flow-bin` | `protocol: Kafka` |
-| NATS core, JetStream, and KV | Message header `x-laminar-flow-bin` | `protocol: NATS` |
-| CloudEvents over HTTP | Attribute `laminarflow` in the binary, structured, and batch modes | Detection |
-| MCP | `_meta["me.yukiku.laminar/flow"]` in `params` or `result` | Detection |
-| A2A | `metadata["me.yukiku.laminar/flow"]` in `params` or `result` | Detection |
+| Kafka | Record header `x-rhodamine-flow-bin` | `protocol: Kafka` |
+| NATS core, JetStream, and KV | Message header `x-rhodamine-flow-bin` | `protocol: NATS` |
+| CloudEvents over HTTP | Attribute `rhodamineflow` in the binary, structured, and batch modes | Detection |
+| MCP | `_meta["io.github.isochore.rhodamine/flow"]` in `params` or `result` | Detection |
+| A2A | `metadata["io.github.isochore.rhodamine/flow"]` in `params` or `result` | Detection |
 
 The first three locations have a `STORED` envelope, which stays valid for days. An MCP or A2A message has the envelope of its HTTP request or response, which is valid for seconds.
 
@@ -19,7 +19,7 @@ The first three locations have a `STORED` envelope, which stays valid for days. 
 Set `protocol` in the target of a guard, or in the match of a source:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: events
@@ -82,7 +82,7 @@ A pod can thus not copy the envelope of a public message to a different message 
 
 The proxy replaces an envelope that the application sets.
 
-The proxy of a consumer verifies the envelope of a Kafka record or a NATS message, but it does not remove it. The application gets the header `x-laminar-flow-bin` without a change, and must not use its value as a proof.
+The proxy of a consumer verifies the envelope of a Kafka record or a NATS message, but it does not remove it. The application gets the header `x-rhodamine-flow-bin` without a change, and must not use its value as a proof.
 
 Only messages have an envelope. The broker also stores other data from its clients. Examples are the metadata of a committed offset, the names of topics and groups, and the description of a JetStream stream. A pod that reads this data gets only the label of the source. If the pods run code that you do not trust, give the source the highest label that the guards of the producers permit.
 
@@ -99,7 +99,7 @@ A consumer gets the label when its client receives the message, and not when the
 
 A message has no envelope if a pod without a policy sent it, or if the producer used a connection that the proxy cannot read. If such producers exist, give the source of the broker the highest label of their data.
 
-An envelope is not valid if its message changed, if its signature is wrong, or if its key ended. A Kafka record or a NATS message with more than one envelope is also not valid. For each envelope that it rejects, Laminar reports the event `ENVELOPE_REJECTED` with the reason, and increases the metric `laminar_wire_envelopes_rejected_total`.
+An envelope is not valid if its message changed, if its signature is wrong, or if its key ended. A Kafka record or a NATS message with more than one envelope is also not valid. For each envelope that it rejects, Rhodamine reports the event `ENVELOPE_REJECTED` with the reason, and increases the metric `rhodamine_wire_envelopes_rejected_total`.
 
 One message that is not valid does not stop a consumer. Otherwise each producer could stop all consumers of a topic.
 
@@ -188,7 +188,7 @@ After a request that is not permitted, the proxy closes the connection and write
 
 ## CloudEvents over HTTP
 
-The proxy adds the attribute `laminarflow` only to events for a destination in the cluster. A binary event has it in the header `ce-laminarflow`, and the proxy removes this header if the application sets it. The proxy of the receiver verifies and removes the attribute before the application receives the event. An event broker without a policy can store the event with the attribute and deliver it later. The proxies do the same with an event in a response, because an event broker can store the events that a consumer returns.
+The proxy adds the attribute `rhodamineflow` only to events for a destination in the cluster. A binary event has it in the header `ce-rhodamineflow`, and the proxy removes this header if the application sets it. The proxy of the receiver verifies and removes the attribute before the application receives the event. An event broker without a policy can store the event with the attribute and deliver it later. The proxies do the same with an event in a response, because an event broker can store the events that a consumer returns.
 
 If no policy selects the event broker, each consumer needs `ContextLeaseScope`. Without it, the event broker connects directly to the consumer and not to its proxy. The consumer then gets the event with its attribute and only the label of the source for the event broker. An event that the consumer returns has no attribute. If a consumer cannot use [context leases](context-leases.md), give this source the highest label that the guards of the producers permit.
 
@@ -221,7 +221,7 @@ The proxy adds an envelope to these messages for a destination in the cluster:
 * the A2A requests `message/send`, `message/stream`, `SendMessage`, and `SendStreamingMessage`
 * the results of these requests in a JSON response
 
-The HTTP header `x-laminar-flow-bin` has the same envelope. The proxy of the receiver removes both before the application receives the message.
+The HTTP header `x-rhodamine-flow-bin` has the same envelope. The proxy of the receiver removes both before the application receives the message.
 
 The body must have the content type `application/json` and no content encoding, and the proxy reads it as UTF-8. Only the HTTP header has the envelope if a body is larger than 4 MiB. This is also true if the proxy finds no message in the body because of a different `charset`. A batch can have 4096 of these messages. With more, a request gets the status 413 and a response gets the status 502.
 
@@ -229,7 +229,7 @@ The body must have the content type `application/json` and no content encoding, 
 
 The proxy keeps the message or the batch in memory while it verifies the envelopes. The value `wire.podMemoryMiB` limits the memory of all connections of one pod. The default is 512, and the lowest value is 256.
 
-If a message exceeds this limit, the proxy closes the connection to the broker and increases the metric `laminar_wire_memory_refused_total`. A client that connects again can continue when other connections release their memory. If a consumer reaches the limit frequently, decrease `fetch.max.bytes` of the Kafka client or increase the limit.
+If a message exceeds this limit, the proxy closes the connection to the broker and increases the metric `rhodamine_wire_memory_refused_total`. A client that connects again can continue when other connections release their memory. If a consumer reaches the limit frequently, decrease `fetch.max.bytes` of the Kafka client or increase the limit.
 
 ## TLS to the broker
 
@@ -260,14 +260,14 @@ The proxy sends SASL messages to the broker without a change. The credentials ar
 
 ## Test the clients and the policy
 
-This test uses a Kafka broker in a [kind](https://kind.sigs.k8s.io) cluster without Laminar. It shows that the clients can use the broker, and that the API server and `laminarctl` accept the policy. The policy has no effect in this cluster.
+This test uses a Kafka broker in a [kind](https://kind.sigs.k8s.io) cluster without Rhodamine. It shows that the clients can use the broker, and that the API server and `rhodaminectl` accept the policy. The policy has no effect in this cluster.
 
 1. Make a cluster and install the CRDs. Do this step in the root directory of the repository.
 
    ```sh
    kind create cluster --name events --image kindest/node:v1.37.0 --kubeconfig events.kubeconfig
    export KUBECONFIG=$PWD/events.kubeconfig
-   kubectl apply --server-side -f deploy/helm/laminar/crds
+   kubectl apply --server-side -f deploy/helm/rhodamine/crds
    kubectl wait --for=condition=Established crd --all --timeout=60s
    ```
 
@@ -328,7 +328,7 @@ This test uses a Kafka broker in a [kind](https://kind.sigs.k8s.io) cluster with
 
    ```yaml
    ---
-   apiVersion: laminar.yukiku.me/v1alpha1
+   apiVersion: rhodamine.isochore.github.io/v1alpha1
    kind: CompartmentDictionary
    metadata:
      name: default
@@ -342,9 +342,9 @@ This test uses a Kafka broker in a [kind](https://kind.sigs.k8s.io) cluster with
 5. Validate and apply the policy:
 
    ```sh
-   laminarctl policy lint -f policy.yaml
+   rhodaminectl policy lint -f policy.yaml
    kubectl apply -f policy.yaml
-   laminarctl policy lint --namespace events-demo
+   rhodaminectl policy lint --namespace events-demo
    ```
 
    Each `lint` command prints `1 policies, no findings`.

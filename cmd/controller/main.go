@@ -18,10 +18,10 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/isoyuki/laminar/api/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/configstream"
-	"github.com/isoyuki/laminar/pkg/controller"
-	"github.com/isoyuki/laminar/pkg/policy"
+	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
+	"github.com/isochore/rhodamine/pkg/controller"
+	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 func main() {

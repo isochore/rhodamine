@@ -12,7 +12,7 @@ const DictionaryName = "default"
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,shortName=cdict,categories=laminar
+// +kubebuilder:resource:scope=Cluster,shortName=cdict,categories=rhodamine
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Active",type=integer,JSONPath=`.status.current.epoch`
 // +kubebuilder:printcolumn:name="Accepted",type=string,JSONPath=`.status.conditions[?(@.type=="Accepted")].status`

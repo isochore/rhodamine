@@ -18,7 +18,7 @@ Two components do the check in Envoy. The enforcer is an `ext_authz` gRPC servic
 | Network calls | One gRPC call for each request | None for a request. It reads its configuration from the enforcer every 5 seconds. |
 | Configuration | For each route | For each filter in a filter chain |
 | Body of an MCP request | Needs `with_request_body` in Envoy | The filter reads the body |
-| Label for the upstream | Optional `x-laminar-label-*` headers | None |
+| Label for the upstream | Optional `x-rhodamine-label-*` headers | None |
 | If the enforcer stops | Envoy denies each request, if `failure_mode_allow` is not set | The last configuration stays active |
 
 Use the enforcer if you need custom policies, or if the routes of one listener need different guards. Use the filter if a gRPC call for each request takes too much time. The filter also needs an enforcer, because the enforcer gives it the public keys and the guards.
@@ -30,17 +30,17 @@ Use the enforcer if you need custom policies, or if the routes of one listener n
 3. The component compares the address in the envelope with the `target` of the guards that the route names. See [Address of the gateway](#address-of-the-gateway).
 4. The component applies each sink guard that the route names. A guard with `httpMethods` or `mcpTools` applies only to those requests. A header can [replace the method](../concepts/policies.md#conditions-on-the-request).
 5. The enforcer evaluates its Cedar and Rego policies, if it has a policy directory.
-6. The component removes all `x-laminar-*` headers, and Envoy sends the request to the upstream.
+6. The component removes all `x-rhodamine-*` headers, and Envoy sends the request to the upstream.
 
 | Status | Condition |
 | :--- | :--- |
 | 403 | The envelope is absent, not valid, or for a different server. A guard or a policy denies the request. The route names a guard that does not exist. |
-| 428 | A guard with `onViolation: RedirectToDeclassifier` denies the request. The header `x-laminar-declassifier-uri` has the URL of the declassifier, or the Kubernetes API path of the `DeclassifierBinding` if the binding has no endpoint. |
+| 428 | A guard with `onViolation: RedirectToDeclassifier` denies the request. The header `x-rhodamine-declassifier-uri` has the URL of the declassifier, or the Kubernetes API path of the `DeclassifierBinding` if the binding has no endpoint. |
 | 503 | The component has no configuration yet |
 
 The body of the response has the reason. The guards without `mcpTools` decide first, and the guards with `mcpTools` apply only if they permit the request. If one guard of the same group denies a request and a different one permits declassification, the status is 403. A guard of a policy with `enforcementMode: Audit` only counts and logs the violation.
 
-An application must not trust the address in `x-laminar-declassifier-uri` more than the rest of the response, because each upstream can send this header. The guards of the pod also check each request that the application sends to that address.
+An application must not trust the address in `x-rhodamine-declassifier-uri` more than the rest of the response, because each upstream can send this header. The guards of the pod also check each request that the application sends to that address.
 
 ## Modes of a route
 
@@ -62,7 +62,7 @@ The external label of a gateway has secrecy 0, integrity 0, and no compartments.
 A route refers to a guard as `<namespace>/<policy>/<guard>`. This policy has the guard `prod/ledger/changes`:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: ledger
@@ -111,7 +111,7 @@ The modes `optional` and `ingress` need this step. Without it, a governed pod ca
 Add a guard for the Service of the gateway to the policies of all governed pods that can connect to it. The guard in `prod/ledger/changes` already does this for the pods with the label `app: agent` in the namespace `prod`. This policy does it for all pods of the namespace `claims-prod`:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: gateway
@@ -140,7 +140,7 @@ In the mode `internal`, this guard is optional. Without it, a part of the reques
 
 ## Configure the enforcer
 
-The enforcer needs a connection to the controller. The defaults of its flags agree with an installation in the namespace `laminar-system`. The controller accepts the token of the ServiceAccount `enforcer` in its own namespace, with the audience `laminar-controller`. The [command reference](../reference/cli.md) has all flags.
+The enforcer needs a connection to the controller. The defaults of its flags agree with an installation in the namespace `rhodamine-system`. The controller accepts the token of the ServiceAccount `enforcer` in its own namespace, with the audience `rhodamine-controller`. The [command reference](../reference/cli.md) has all flags.
 
 ```sh
 enforcer -tls-cert-file /etc/enforcer/tls/tls.crt -tls-key-file /etc/enforcer/tls/tls.key
@@ -173,7 +173,7 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ledger
                 route_config:
-                  request_headers_to_remove: [x-laminar-flow-bin]
+                  request_headers_to_remove: [x-rhodamine-flow-bin]
                   virtual_hosts:
                     - name: ledger
                       domains: ["*"]
@@ -185,9 +185,9 @@ static_resources:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               check_settings:
                                 context_extensions:
-                                  laminar.route: ledger
-                                  laminar.sink: prod/ledger/changes
-                                  laminar.mode: internal
+                                  rhodamine.route: ledger
+                                  rhodamine.sink: prod/ledger/changes
+                                  rhodamine.mode: internal
                 http_filters:
                   - name: envoy.filters.http.ext_authz
                     typed_config:
@@ -220,7 +220,7 @@ static_resources:
         name: envoy.transport_sockets.tls
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
-          sni: enforcer.laminar-system.svc
+          sni: enforcer.rhodamine-system.svc
           common_tls_context:
             tls_params:
               tls_maximum_protocol_version: TLSv1_3
@@ -228,28 +228,28 @@ static_resources:
               trusted_ca: {filename: /etc/envoy/enforcer-ca.crt}
               match_typed_subject_alt_names:
                 - san_type: DNS
-                  matcher: {exact: enforcer.laminar-system.svc}
+                  matcher: {exact: enforcer.rhodamine-system.svc}
       load_assignment:
         cluster_name: enforcer
         endpoints:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: {address: enforcer.laminar-system.svc, port_value: 9191}
+                    socket_address: {address: enforcer.rhodamine-system.svc, port_value: 9191}
 ```
 
 | Context extension | Value |
 | :--- | :--- |
-| `laminar.sink` | The names of the guards, with a comma between them. All guards apply. If a request has an envelope, one of them must have the [address of the gateway](#address-of-the-gateway). |
-| `laminar.route` | The name of the route for Cedar and Rego. It is necessary if the enforcer has a policy directory. |
-| `laminar.mode` | `internal`, `optional`, or `ingress` |
+| `rhodamine.sink` | The names of the guards, with a comma between them. All guards apply. If a request has an envelope, one of them must have the [address of the gateway](#address-of-the-gateway). |
+| `rhodamine.route` | The name of the route for Cedar and Rego. It is necessary if the enforcer has a policy directory. |
+| `rhodamine.mode` | `internal`, `optional`, or `ingress` |
 
 Obey these rules for the Envoy configuration:
 
 * Do not set `failure_mode_allow: true`. Envoy then permits each request while the enforcer does not answer.
-* Set `request_headers_to_remove: [x-laminar-flow-bin]` for each listener at an address of the gateway, as in the example. The router of Envoy removes the header after the check. A route without the check otherwise sends the envelope to its upstream, and the upstream can use it at a route with the check.
+* Set `request_headers_to_remove: [x-rhodamine-flow-bin]` for each listener at an address of the gateway, as in the example. The router of Envoy removes the header after the check. A route without the check otherwise sends the envelope to its upstream, and the upstream can use it at a route with the check.
 * Do not select the pods of the gateway with a policy. Their inbound proxy removes the envelope, so the mode `internal` denies the requests of governed pods.
-* Do not remove the `x-laminar-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
+* Do not remove the `x-rhodamine-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
 * Do not exclude the headers that [replace the method](../concepts/policies.md#conditions-on-the-request) with these fields. The enforcer then cannot see a method that the upstream can use.
 * Do not exclude `content-type` and `content-encoding` with these fields. The enforcer cannot see that Envoy excluded a header. It then reads the body as UTF-8, but the upstream can decode it in a different way and see a different tool.
 * Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change. They change a path or an authority that is not in the normal form.
@@ -264,11 +264,11 @@ With `-forward-label`, the enforcer adds these headers to a permitted request. A
 
 | Header | Value |
 | :--- | :--- |
-| `x-laminar-label-secrecy` | 0 to 255 |
-| `x-laminar-label-integrity` | 0 to 255 |
-| `x-laminar-label-compartments` | The names of the compartments, with a comma between them |
-| `x-laminar-label-workload` | The SPIFFE ID of the source |
-| `x-laminar-label-declassified` | `true` or `false` |
+| `x-rhodamine-label-secrecy` | 0 to 255 |
+| `x-rhodamine-label-integrity` | 0 to 255 |
+| `x-rhodamine-label-compartments` | The names of the compartments, with a comma between them |
+| `x-rhodamine-label-workload` | The SPIFFE ID of the source |
+| `x-rhodamine-label-declassified` | `true` or `false` |
 
 The enforcer removes headers with these names that the client sent, also with an underscore in place of a hyphen. The upstream can trust them only if it accepts connections from the gateway alone.
 
@@ -287,7 +287,7 @@ forbid (
     action in [Action::"http:POST", Action::"http:PUT", Action::"http:PATCH", Action::"http:DELETE"],
     resource
 )
-when { context.laminar.integrity_tier < 128 };
+when { context.rhodamine.integrity_tier < 128 };
 
 // Block external egress after the workload reads customer data.
 forbid (
@@ -296,13 +296,13 @@ forbid (
     resource in GatewayRoute::"external-internet-egress"
 )
 when {
-    context.laminar.secrecy_tier > 64 ||
-    context.laminar.compartments.contains("CustomerPII")
+    context.rhodamine.secrecy_tier > 64 ||
+    context.rhodamine.compartments.contains("CustomerPII")
 };
 ```
 
 ```rego
-package laminar
+package rhodamine
 
 default allow := false
 
@@ -311,18 +311,18 @@ allow if not forbidden
 # Block changes when integrity is low. GET and HEAD stay available.
 forbidden if {
 	input.action in {"http:POST", "http:PUT", "http:PATCH", "http:DELETE"}
-	input.context.laminar.integrity_tier < 128
+	input.context.rhodamine.integrity_tier < 128
 }
 
 # Block external egress after the workload reads customer data.
 forbidden if {
 	input.resource == "external-internet-egress"
-	input.context.laminar.secrecy_tier > 64
+	input.context.rhodamine.secrecy_tier > 64
 }
 
 forbidden if {
 	input.resource == "external-internet-egress"
-	"CustomerPII" in input.context.laminar.compartments
+	"CustomerPII" in input.context.rhodamine.compartments
 }
 ```
 
@@ -330,12 +330,12 @@ forbidden if {
 | :--- | :--- | :--- |
 | SPIFFE ID of the source | `principal == Workload::"<id>"` | `input.principal` |
 | Method | `action == Action::"http:POST"` | `input.action == "http:POST"` |
-| `laminar.route` | `resource == GatewayRoute::"<name>"` | `input.resource` |
-| Secrecy and integrity | `context.laminar.secrecy_tier`, `context.laminar.integrity_tier` | `input.context.laminar.secrecy_tier`, `input.context.laminar.integrity_tier` |
-| Names of the compartments | `context.laminar.compartments` | `input.context.laminar.compartments` |
-| Result of a declassifier | `context.laminar.declassified` | `input.context.laminar.declassified` |
+| `rhodamine.route` | `resource == GatewayRoute::"<name>"` | `input.resource` |
+| Secrecy and integrity | `context.rhodamine.secrecy_tier`, `context.rhodamine.integrity_tier` | `input.context.rhodamine.secrecy_tier`, `input.context.rhodamine.integrity_tier` |
+| Names of the compartments | `context.rhodamine.compartments` | `input.context.rhodamine.compartments` |
+| Result of a declassifier | `context.rhodamine.declassified` | `input.context.rhodamine.declassified` |
 
-The Cedar principal is empty for a request without an envelope. The enforcer gives no entity hierarchy to Cedar, so `in` finds only an equal entity. The Rego rule is `data.laminar.allow`, in Rego v1 syntax.
+The Cedar principal is empty for a request without an envelope. The enforcer gives no entity hierarchy to Cedar, so `in` finds only an equal entity. The Rego rule is `data.rhodamine.allow`, in Rego v1 syntax.
 
 The method is in upper case. If a header [replaces the method](../concepts/policies.md#conditions-on-the-request), the enforcer evaluates the policies for the method of the request and for each method in the header. The policies must permit all of them. The enforcer denies a request with more than 8 methods, or with a value that is not a method.
 
@@ -343,7 +343,7 @@ If your nodes have different levels of trust, do not use the SPIFFE ID as the on
 
 Cedar and Rego deny a request that no rule permits. An error in the evaluation of a policy also denies the request.
 
-The enforcer reads the directory every 5 seconds. If a new file is not valid, the last valid policies stay active, `laminar_enforcer_policies_valid` becomes 0, and the log has the error. At the start, an empty directory or a policy that is not valid stops the enforcer.
+The enforcer reads the directory every 5 seconds. If a new file is not valid, the last valid policies stay active, `rhodamine_enforcer_policies_valid` becomes 0, and the log has the error. At the start, an empty directory or a policy that is not valid stops the enforcer.
 
 ## Check MCP tools
 
@@ -376,7 +376,7 @@ Start the enforcer with `-bundle-token-file`. The enforcer then serves the confi
 Replace the filter `envoy.filters.http.ext_authz` with this one:
 
 ```yaml
-name: laminar
+name: rhodamine
 typed_config:
   "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
   config:
@@ -434,9 +434,9 @@ While the last configuration stays active, a change of a policy has no effect. T
 
 Monitor these metrics:
 
-* `laminar_enforcer_controller_connected` is 0 if the enforcer has no stream to the controller.
-* `laminar_enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack. `destination` shows an attack, or a route without a guard for the [address of the gateway](#address-of-the-gateway).
-* `laminar_enforcer_guard_violations_total` has the name of the guard and the mode `audit` or `enforce`.
+* `rhodamine_enforcer_controller_connected` is 0 if the enforcer has no stream to the controller.
+* `rhodamine_enforcer_envelope_rejections_total` has the reason of each rejected envelope. `clock` shows a clock problem, and `replay` shows a repeated request or an attack. `destination` shows an attack, or a route without a guard for the [address of the gateway](#address-of-the-gateway).
+* `rhodamine_enforcer_guard_violations_total` has the name of the guard and the mode `audit` or `enforce`.
 * `sink_filter.bundle_error` in the statistics of Envoy counts each unsuccessful read of the bundle.
 
 The [metrics reference](../reference/metrics.md) has all metrics.
@@ -447,7 +447,7 @@ A gateway check protects only the requests that pass through the gateway. A clie
 
 * Permit connections to the sink only from the gateway. Use a NetworkPolicy, or mutual TLS with the identity of the gateway.
 * Put a guard on the Service of the sink in the policy of each governed pod. The kernel and the wire proxy of the pod apply this guard on the direct path too.
-* If the upstream reads the `x-laminar-label-*` headers, a direct client can send false ones. Do not enable `-forward-label` before the first rule is in effect.
+* If the upstream reads the `x-rhodamine-label-*` headers, a direct client can send false ones. Do not enable `-forward-label` before the first rule is in effect.
 
 A person who can change the Envoy configuration, the policies in the cluster, or the policy directory of the enforcer can remove a check. Limit this access with RBAC.
 

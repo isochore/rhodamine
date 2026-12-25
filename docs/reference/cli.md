@@ -1,16 +1,16 @@
-# laminarctl
+# rhodaminectl
 
-`laminarctl` examines a Laminar installation, checks policies and receipts, and removes the programs of Laminar from the nodes. It uses the API server with your kubeconfig, and has no server of its own.
+`rhodaminectl` examines a Rhodamine installation, checks policies and receipts, and removes the programs of Rhodamine from the nodes. It uses the API server with your kubeconfig, and has no server of its own.
 
 | Command | Function |
 | :--- | :--- |
-| [`check`](#laminarctl-check) | Find the capability tier of each node pool |
-| [`status`](#laminarctl-status) | Show components, nodes, and policies |
-| [`flows`](#laminarctl-flows) | Show events and labels of governed pods |
-| [`policy lint`](#laminarctl-policy-lint) | Validate policies and report guards that cannot match |
-| [`receipt verify`](#laminarctl-receipt-verify) | Verify a declassification receipt |
-| [`cleanup`](#laminarctl-cleanup) | Remove the pinned programs from each node |
-| [`version`](#laminarctl-version) | Show the version of `laminarctl` |
+| [`check`](#rhodaminectl-check) | Find the capability tier of each node pool |
+| [`status`](#rhodaminectl-status) | Show components, nodes, and policies |
+| [`flows`](#rhodaminectl-flows) | Show events and labels of governed pods |
+| [`policy lint`](#rhodaminectl-policy-lint) | Validate policies and report guards that cannot match |
+| [`receipt verify`](#rhodaminectl-receipt-verify) | Verify a declassification receipt |
+| [`cleanup`](#rhodaminectl-cleanup) | Remove the pinned programs from each node |
+| [`version`](#rhodaminectl-version) | Show the version of `rhodaminectl` |
 
 ## Flags of all commands
 
@@ -18,7 +18,7 @@
 | :--- | :--- | :--- |
 | `--kubeconfig` | `KUBECONFIG`, then `~/.kube/config` | Path of the kubeconfig file |
 | `--context` | The current context | Context in the kubeconfig file |
-| `--system-namespace` | `laminar-system` | Namespace of the Laminar components |
+| `--system-namespace` | `rhodamine-system` | Namespace of the Rhodamine components |
 | `-o`, `--output` | `table` | Output format: `table` or `json` |
 
 The columns of a table can change in a new release. Use `--output json` in a script.
@@ -27,20 +27,20 @@ The exit status is 0 if the command completed and found no problem, and 1 in all
 
 A file, a pod, a node, or the cluster can supply text that controls a terminal. The command writes each character that is not printable in its JSON form, for example `\u001b`, in tables, JSON results, and errors. The meaning of a JSON result does not change.
 
-## laminarctl check
+## rhodaminectl check
 
 Find the capability tier of each node pool. Use this command before the installation.
 
-The command runs one pod without privileges for each group of nodes that have the same pool, kernel, and architecture. It always deletes the pods. A node that is not ready is not in the result, and the command fails if no node is ready. The result comes from the type information of the kernel. The agent does a full probe when it starts, and `laminarctl status` shows that result.
+The command runs one pod without privileges for each group of nodes that have the same pool, kernel, and architecture. It always deletes the pods. A node that is not ready is not in the result, and the command fails if no node is ready. The result comes from the type information of the kernel. The agent does a full probe when it starts, and `rhodaminectl status` shows that result.
 
 | Flag | Default | Meaning |
 | :--- | :--- | :--- |
-| `--image` | `ghcr.io/isoyuki/laminar/agent` with the version of `laminarctl` | Image of the agent |
+| `--image` | `ghcr.io/isochore/rhodamine/agent` with the version of `rhodaminectl` | Image of the agent |
 | `-n`, `--namespace` | `default` | Namespace for the pods of the check |
 | `--timeout` | `3m0s` | Time limit for all pods |
 
 ```console
-$ laminarctl check
+$ rhodaminectl check
 NODE POOL                 NODES   TIER   HOOKS     TASKSCOPE   TCX    KERNEL              ARCH    PROBLEMS
 6.8.0-147-generic/arm64   3       Full   FmodRet   true        true   6.8.0-147-generic   arm64   -
 ```
@@ -52,19 +52,19 @@ NODE POOL                 NODES   TIER   HOOKS     TASKSCOPE   TCX    KERNEL    
 | `HOOKS` | Type of the process hooks: `LSM`, `FmodRet`, or `None` |
 | `TASKSCOPE` | A policy can use `TaskScope` |
 | `TCX` | The node can add labels to Geneve packets |
-| `PROBLEMS` | What prevents the use of Laminar on these nodes |
+| `PROBLEMS` | What prevents the use of Rhodamine on these nodes |
 
 [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node) describes the effect of each capability. The exit status is 1 if a node pool has the tier `Unsupported`.
 
-## laminarctl status
+## rhodaminectl status
 
 Show components, nodes, and policies. The command has no other flags.
 
 ```console
-$ laminarctl status
+$ rhodaminectl status
 COMPONENT    READY   IMAGE
-node         3/3     ghcr.io/isoyuki/laminar/agent:0.4.0-beta.1
-controller   2/2     ghcr.io/isoyuki/laminar/controller:0.4.0-beta.1
+node         3/3     ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1
+controller   2/2     ghcr.io/isochore/rhodamine/controller:0.4.0-beta.1
 
 NODE                     CONNECTED   HOOKS     TASKSCOPE   GENEVE   KERNEL              VERSION
 platform-control-plane   true        FmodRet   true        false    6.8.0-163-generic   0.4.0-beta.1
@@ -91,9 +91,9 @@ claims-prod/settlement-webhook-validator   true       -
 
 The output does not contain nodes that you deleted from the cluster. The exit status is 1 if a component, a node, or an object is not ready. The column `CONFINED` has no effect on the exit status.
 
-## laminarctl flows
+## rhodaminectl flows
 
-Show the [events](events.md) of governed pods, or their labels. The command starts `/agent observe` in the pods `node` of Laminar, so it needs the permission `create` for `pods/exec` in that namespace. [Security](../operations/security.md) describes the effect of this permission.
+Show the [events](events.md) of governed pods, or their labels. The command starts `/agent observe` in the pods `node` of Rhodamine, so it needs the permission `create` for `pods/exec` in that namespace. [Security](../operations/security.md) describes the effect of this permission.
 
 | Flag | Default | Meaning |
 | :--- | :--- | :--- |
@@ -105,7 +105,7 @@ Show the [events](events.md) of governed pods, or their labels. The command star
 | `--labels` | `false` | Show the current label of each governed pod in place of the events |
 
 ```console
-$ laminarctl flows -n claims-prod
+$ rhodaminectl flows -n claims-prod
 TIME           NODE              POD                               EVENT          DESTINATION                 REQUEST   LABEL                         RULES                                                           REASON
 06:10:20.909   platform-worker   claims-prod/claims-triage-agent   LABEL_CHANGE   10.96.135.253:9000          -         S=192 C={CustomerPII} I=128   claims-prod/claims-agent-protection/customer-claims-db          -
 06:10:21.240   platform-worker   claims-prod/claims-triage-agent   LABEL_CHANGE   web-browser-scraper.tools   POST      S=192 C={CustomerPII} I=0     claims-prod/claims-agent-protection/untrusted-external-inputs   -
@@ -125,13 +125,13 @@ The events of a node are in the memory of its agent, and are lost when the agent
 `--labels` shows the label that a new connection of the pod has now:
 
 ```console
-$ laminarctl flows -n claims-prod --labels
+$ rhodaminectl flows -n claims-prod --labels
 NAMESPACE     POD                    LABEL                       POLICIES
 claims-prod   claims-triage-agent    S=192 C={CustomerPII} I=0   claims-prod/claims-agent-protection
 claims-prod   settlement-validator   S=0 C={} I=255              claims-prod/validator
 ```
 
-## laminarctl policy lint
+## rhodaminectl policy lint
 
 Validate policies, and report guards that cannot match.
 
@@ -148,14 +148,14 @@ Without `--filename`, the command reads the policies from the cluster. With `--f
 In this example, the policy has an error in the name of a compartment:
 
 ```console
-$ laminarctl policy lint -f policy.yaml -f dictionary.yaml
+$ rhodaminectl policy lint -f policy.yaml -f dictionary.yaml
 POLICY                      ITEM                FINDING              MESSAGE
 claims-prod/claims-triage   outbound-external   UnknownCompartment   the dictionary does not have the compartment "CustomerPI"
 ```
 
 `ITEM` is the name of the source or the guard. [Policy lint](../concepts/policies.md#policy-lint) has all values of `FINDING` and their corrections. The exit status is 1 if there is a finding.
 
-## laminarctl receipt verify
+## rhodaminectl receipt verify
 
 Verify the signature and the content of a [declassification receipt](../guides/declassification.md#receipts). The argument is the file with the receipt. Without an argument, the command reads the standard input.
 
@@ -166,7 +166,7 @@ Verify the signature and the content of a [declassification receipt](../guides/d
 | `--result` | None | File with the body that the declassifier returned, to compare its digest |
 
 ```console
-$ laminarctl receipt verify receipt.json --key-file node.yaml --input input --result output
+$ rhodaminectl receipt verify receipt.json --key-file node.yaml --input input --result output
 Result:    valid
 Time:      2026-01-02T03:04:05Z
 Node:      node-a
@@ -179,21 +179,21 @@ Output:    sha256:b702f5d85a6b8dd2222d8b38de512c8889ff22ba9000f4dfe8084ad1658942
 
 A compartment has its bit number, because its name can change after the operation. The exit status is 1 if a check fails.
 
-## laminarctl cleanup
+## rhodaminectl cleanup
 
-Remove the pinned programs and maps of Laminar from each node.
+Remove the pinned programs and maps of Rhodamine from each node.
 
 > [!WARNING]
-> This command stops all enforcement of Laminar in the cluster. The pods keep their network, but they have no labels and no guards.
+> This command stops all enforcement of Rhodamine in the cluster. The pods keep their network, but they have no labels and no guards.
 
-Without this step, the kernel continues to enforce the last rules after the removal of Laminar. `helm uninstall` runs this command, so you need it only after a [removal that failed](../operations/upgrade.md#a-node-that-is-not-clean).
+Without this step, the kernel continues to enforce the last rules after the removal of Rhodamine. `helm uninstall` runs this command, so you need it only after a [removal that failed](../operations/upgrade.md#a-node-that-is-not-clean).
 
 | Flag | Default | Meaning |
 | :--- | :--- | :--- |
 | `--timeout` | `4m0s` | Maximum time for all nodes |
 
 ```console
-$ laminarctl cleanup
+$ rhodaminectl cleanup
 node platform-control-plane is clean
 node platform-worker is clean
 node platform-worker2 is clean
@@ -201,25 +201,25 @@ node platform-worker2 is clean
 
 The command replaces each pod `node` with a pod that only removes the programs. When all nodes are clean, it deletes the DaemonSet. If a node is not clean in time, the exit status is 1, the error has the names of these nodes, and the DaemonSet stays. Run the command again to continue.
 
-To start Laminar again after a removal that failed, restore the last revision with `helm rollback`. `helm upgrade` is not possible in this condition. See [A node that is not clean](../operations/upgrade.md#a-node-that-is-not-clean). If you ran the command yourself and not through `helm uninstall`, `helm upgrade` makes the DaemonSet again.
+To start Rhodamine again after a removal that failed, restore the last revision with `helm rollback`. `helm upgrade` is not possible in this condition. See [A node that is not clean](../operations/upgrade.md#a-node-that-is-not-clean). If you ran the command yourself and not through `helm uninstall`, `helm upgrade` makes the DaemonSet again.
 
-## laminarctl version
+## rhodaminectl version
 
-Show the version of `laminarctl`. The command has no other flags and needs no cluster.
+Show the version of `rhodaminectl`. The command has no other flags and needs no cluster.
 
 ```console
-$ laminarctl version
+$ rhodaminectl version
 0.4.0-beta.1
 ```
 
-The version of each component is in the output of `laminarctl status`.
+The version of each component is in the output of `rhodaminectl status`.
 
 ## Completion for a shell
 
-`laminarctl completion bash`, `zsh`, `fish`, and `powershell` write a script that completes the commands and the flags in that shell. For example, add this line to `~/.zshrc`:
+`rhodaminectl completion bash`, `zsh`, `fish`, and `powershell` write a script that completes the commands and the flags in that shell. For example, add this line to `~/.zshrc`:
 
 ```sh
-source <(laminarctl completion zsh)
+source <(rhodaminectl completion zsh)
 ```
 
 ## Flags of the enforcer
@@ -233,15 +233,15 @@ The Helm chart sets the flags of all components from its [values](helm-values.md
 | `-bundle-token-file` | None | File with the bearer token of the Envoy filter. Without it, this server is off. |
 | `-metrics-listen-address` | `:9467` | Address of `/metrics`, `/healthz`, and `/readyz` |
 | `-tls-cert-file`, `-tls-key-file` | None | Certificate and private key of the `ext_authz` server and of the server for the filter. Without them, the servers use plain text, which is safe only in a mesh with mutual TLS. |
-| `-controller-address` | `controller.laminar-system.svc:9443` | Address of the controller |
-| `-controller-ca-file` | `/etc/laminar/ca/ca.crt` | CA certificate of the controller |
-| `-token-file` | `/var/run/secrets/laminar/token` | ServiceAccount token for the audience `laminar-controller` |
+| `-controller-address` | `controller.rhodamine-system.svc:9443` | Address of the controller |
+| `-controller-ca-file` | `/etc/rhodamine/ca/ca.crt` | CA certificate of the controller |
+| `-token-file` | `/var/run/secrets/rhodamine/token` | ServiceAccount token for the audience `rhodamine-controller` |
 | `-spiffe-socket` | None | Path of the socket of the SPIFFE Workload API. It replaces the CA certificate and the token. |
 | `-controller-spiffe-id` | None | SPIFFE ID of the controller. It is necessary with `-spiffe-socket`. |
 | `-policy-dir` | None | Directory with Cedar (`*.cedar`) and Rego v1 (`*.rego`) policies |
 | `-external-secrecy-tier` | `0` | Secrecy of a request without an envelope, if the mode of the route is optional or ingress |
 | `-external-integrity-tier` | `0` | Integrity of such a request |
-| `-forward-label` | `false` | Send the verified label to the upstream in `x-laminar-label-*` headers |
+| `-forward-label` | `false` | Send the verified label to the upstream in `x-rhodamine-label-*` headers |
 | `-max-nonces` | `1048576` | Maximum number of live envelopes in 20 seconds. The enforcer denies more. |
 
 ## Related documents

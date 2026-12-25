@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-name=${CLUSTER:-laminar}
+name=${CLUSTER:-rhodamine}
 kubeconfig=$PWD/_output/kubeconfig
 # kind cannot make its lock file in a directory that a Mac shares with the virtual machine.
 KUBECONFIG=$(mktemp)

@@ -1,8 +1,8 @@
 syntax = "proto3";
 
-package laminar.v1alpha1;
+package rhodamine.v1alpha1;
 
-option go_package = "github.com/isoyuki/laminar/api/proto/v1alpha1;laminarv1alpha1";
+option go_package = "github.com/isochore/rhodamine/api/proto/v1alpha1;rhodaminev1alpha1";
 
 // Label is a lattice element in configuration and event messages. Envelopes and
 // tunnel frames use the 16-byte big-endian form of docs/internals/wire-formats.md.

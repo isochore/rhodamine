@@ -20,7 +20,7 @@ use wire::pod::{Connection, Subject, Task};
 
 mod rpc {
     #![allow(clippy::all)]
-    include!(concat!(env!("OUT_DIR"), "/server/laminar.v1alpha1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/server/rhodamine.v1alpha1.rs"));
 }
 use rpc::node_local_server::{NodeLocal, NodeLocalServer};
 
@@ -131,7 +131,7 @@ async fn process_cannot_connect_to_the_inbound_listener() {
     let to = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     assert!(is_reset(&app, to).await);
     let metrics = host.node.metrics.text();
-    assert!(metrics.contains("laminar_wire_inbound_connections_total 0\n"));
+    assert!(metrics.contains("rhodamine_wire_inbound_connections_total 0\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -149,7 +149,7 @@ async fn connection_of_a_process_has_labels_until_it_ends() {
     let all = pod.reserve(&host.node, host.node.pod_memory).unwrap();
     assert!(is_reset(&client, external.at(80)).await);
     until_labels(&host, 0).await;
-    let refused = |count: usize| format!("laminar_wire_memory_refused_total {count}\n");
+    let refused = |count: usize| format!("rhodamine_wire_memory_refused_total {count}\n");
     assert!(host.node.metrics.text().contains(&refused(1)));
     let query = client.udp("dial", dns.at(53));
     query.send(b"no memory").await.unwrap();
@@ -265,7 +265,7 @@ async fn drain_waits_for_open_requests() {
     // Without a heartbeat for 3 seconds, the kernel sends the flows of this policy directly.
     tokio::time::sleep_until((start + Duration::from_millis(3500)).into()).await;
     assert_eq!(text(send(&mut http().await, get("/")).await).await, ok);
-    let connections = "laminar_wire_outbound_connections_total 5\n";
+    let connections = "rhodamine_wire_outbound_connections_total 5\n";
     assert!(host.node.metrics.text().contains(connections));
 
     let new_response = send(&mut new, get("/new")).await;

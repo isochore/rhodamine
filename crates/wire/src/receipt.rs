@@ -11,7 +11,7 @@ use time::format_description::well_known::Rfc3339;
 
 const PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
-const PREDICATE_TYPE: &str = "https://laminar.yukiku.me/attestation/declassification/v1";
+const PREDICATE_TYPE: &str = "https://rhodamine.isochore.github.io/attestation/declassification/v1";
 
 /// One operation of a declassifier.
 pub struct Declassification<'a> {

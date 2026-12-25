@@ -41,7 +41,7 @@ const REPORTS: usize = 8192;
 const FLUSH: Duration = Duration::from_secs(3);
 const MAX_CLIENTS: usize = 16;
 
-/// Node proxy of Laminar. It reads its configuration from the agent.
+/// Node proxy of Rhodamine. It reads its configuration from the agent.
 #[derive(Parser)]
 #[command(name = "wire", version)]
 struct Args {
@@ -49,10 +49,10 @@ struct Args {
     #[arg(long, env = "NODE_NAME")]
     node_name: String,
     /// Directory of the agent socket
-    #[arg(long, default_value = "/run/laminar")]
+    #[arg(long, default_value = "/run/rhodamine")]
     state_dir: PathBuf,
     /// Directory of the pinned maps
-    #[arg(long, default_value = "/sys/fs/bpf/laminar")]
+    #[arg(long, default_value = "/sys/fs/bpf/rhodamine")]
     pin_path: PathBuf,
     /// Address of /metrics
     #[arg(long, default_value = ":9465")]

@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: config.proto
 
-package laminarv1alpha1
+package rhodaminev1alpha1
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -567,7 +567,7 @@ func (*NodeReport_PodState) isNodeReport_Report() {}
 type PodState struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"` // "pod/<uid>"
-	State         PodState_State         `protobuf:"varint,2,opt,name=state,proto3,enum=laminar.v1alpha1.PodState_State" json:"state,omitempty"`
+	State         PodState_State         `protobuf:"varint,2,opt,name=state,proto3,enum=rhodamine.v1alpha1.PodState_State" json:"state,omitempty"`
 	Generation    uint64                 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"` // Pod.generation of the applied resource
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -626,7 +626,7 @@ func (x *PodState) GetGeneration() uint64 {
 
 type Hello struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
-	Role         Hello_Role             `protobuf:"varint,1,opt,name=role,proto3,enum=laminar.v1alpha1.Hello_Role" json:"role,omitempty"`
+	Role         Hello_Role             `protobuf:"varint,1,opt,name=role,proto3,enum=rhodamine.v1alpha1.Hello_Role" json:"role,omitempty"`
 	Version      string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
 	Capabilities *Capabilities          `protobuf:"bytes,3,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	// For ROLE_NODE only. The programs enforce without a break since this time and
@@ -716,7 +716,7 @@ func (x *Hello) GetAddresses() []string {
 type Capabilities struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kernel        string                 `protobuf:"bytes,1,opt,name=kernel,proto3" json:"kernel,omitempty"`
-	Hooks         Capabilities_Hooks     `protobuf:"varint,2,opt,name=hooks,proto3,enum=laminar.v1alpha1.Capabilities_Hooks" json:"hooks,omitempty"`
+	Hooks         Capabilities_Hooks     `protobuf:"varint,2,opt,name=hooks,proto3,enum=rhodamine.v1alpha1.Capabilities_Hooks" json:"hooks,omitempty"`
 	TaskScope     bool                   `protobuf:"varint,3,opt,name=task_scope,json=taskScope,proto3" json:"task_scope,omitempty"`
 	Geneve        bool                   `protobuf:"varint,4,opt,name=geneve,proto3" json:"geneve,omitempty"`
 	Architecture  string                 `protobuf:"bytes,5,opt,name=architecture,proto3" json:"architecture,omitempty"`
@@ -1223,7 +1223,7 @@ func (x *Dictionary) GetPreviousBits() map[string]uint32 {
 type PolicySet struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Policies            []string               `protobuf:"bytes,1,rep,name=policies,proto3" json:"policies,omitempty"` // <namespace>/<name>
-	Granularity         Granularity            `protobuf:"varint,2,opt,name=granularity,proto3,enum=laminar.v1alpha1.Granularity" json:"granularity,omitempty"`
+	Granularity         Granularity            `protobuf:"varint,2,opt,name=granularity,proto3,enum=rhodamine.v1alpha1.Granularity" json:"granularity,omitempty"`
 	StrictHeapIsolation bool                   `protobuf:"varint,3,opt,name=strict_heap_isolation,json=strictHeapIsolation,proto3" json:"strict_heap_isolation,omitempty"`
 	Rules               []*Rule                `protobuf:"bytes,4,rep,name=rules,proto3" json:"rules,omitempty"`       // rules[i].index == i + 1
 	Prefixes            []*Prefix              `protobuf:"bytes,5,rep,name=prefixes,proto3" json:"prefixes,omitempty"` // sorted by port, protocol, address, and length
@@ -1402,9 +1402,9 @@ type Rule struct {
 	OpaqueAudit   *Guard                 `protobuf:"bytes,6,opt,name=opaque_audit,json=opaqueAudit,proto3" json:"opaque_audit,omitempty"`
 	Redirect      bool                   `protobuf:"varint,7,opt,name=redirect,proto3" json:"redirect,omitempty"`
 	FailOpen      bool                   `protobuf:"varint,8,opt,name=fail_open,json=failOpen,proto3" json:"fail_open,omitempty"`
-	Protocol      Protocol               `protobuf:"varint,9,opt,name=protocol,proto3,enum=laminar.v1alpha1.Protocol" json:"protocol,omitempty"`
+	Protocol      Protocol               `protobuf:"varint,9,opt,name=protocol,proto3,enum=rhodamine.v1alpha1.Protocol" json:"protocol,omitempty"`
 	// All modes of the sources and guards, sorted. PASSTHROUGH is never in the list.
-	Tls           []TlsMode    `protobuf:"varint,10,rep,packed,name=tls,proto3,enum=laminar.v1alpha1.TlsMode" json:"tls,omitempty"`
+	Tls           []TlsMode    `protobuf:"varint,10,rep,packed,name=tls,proto3,enum=rhodamine.v1alpha1.TlsMode" json:"tls,omitempty"`
 	SinkGuards    []*SinkGuard `protobuf:"bytes,11,rep,name=sink_guards,json=sinkGuards,proto3" json:"sink_guards,omitempty"` // each guard, for L7 checks and for reports
 	Sources       []string     `protobuf:"bytes,12,rep,name=sources,proto3" json:"sources,omitempty"`                         // <namespace>/<policy>/<source>
 	unknownFields protoimpl.UnknownFields
@@ -1532,7 +1532,7 @@ type SinkGuard struct {
 	Bounds        *Guard                 `protobuf:"bytes,3,opt,name=bounds,proto3" json:"bounds,omitempty"`
 	HttpMethods   []string               `protobuf:"bytes,4,rep,name=http_methods,json=httpMethods,proto3" json:"http_methods,omitempty"` // empty = no condition
 	McpTools      []string               `protobuf:"bytes,5,rep,name=mcp_tools,json=mcpTools,proto3" json:"mcp_tools,omitempty"`          // globs; empty = no condition
-	Action        SinkGuard_Action       `protobuf:"varint,6,opt,name=action,proto3,enum=laminar.v1alpha1.SinkGuard_Action" json:"action,omitempty"`
+	Action        SinkGuard_Action       `protobuf:"varint,6,opt,name=action,proto3,enum=rhodamine.v1alpha1.SinkGuard_Action" json:"action,omitempty"`
 	Binding       string                 `protobuf:"bytes,7,opt,name=binding,proto3" json:"binding,omitempty"` // <namespace>/<name>
 	FailOpen      bool                   `protobuf:"varint,8,opt,name=fail_open,json=failOpen,proto3" json:"fail_open,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2217,13 +2217,13 @@ func (x *PublicKeys) GetKeys() []*PublicKey {
 
 type PublicKey struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
-	Node            string                 `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`                                // set by the controller from the authenticated identity
-	Usage           Usage                  `protobuf:"varint,2,opt,name=usage,proto3,enum=laminar.v1alpha1.Usage" json:"usage,omitempty"` // LIVE or STORED
+	Node            string                 `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`                                  // set by the controller from the authenticated identity
+	Usage           Usage                  `protobuf:"varint,2,opt,name=usage,proto3,enum=rhodamine.v1alpha1.Usage" json:"usage,omitempty"` // LIVE or STORED
 	Epoch           uint32                 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	Key             []byte                 `protobuf:"bytes,4,opt,name=key,proto3" json:"key,omitempty"` // Ed25519, 32 bytes
 	NotBeforeUnixMs int64                  `protobuf:"varint,5,opt,name=not_before_unix_ms,json=notBeforeUnixMs,proto3" json:"not_before_unix_ms,omitempty"`
 	NotAfterUnixMs  int64                  `protobuf:"varint,6,opt,name=not_after_unix_ms,json=notAfterUnixMs,proto3" json:"not_after_unix_ms,omitempty"` // end of verification
-	// Only in a report: the signature of this key for "laminar/node-key/v1", a zero
+	// Only in a report: the signature of this key for "rhodamine/node-key/v1", a zero
 	// byte, the usage in 1 byte, the epoch in 4 bytes (big endian), and the node name.
 	// It shows that the node has the private key.
 	Proof         []byte `protobuf:"bytes,7,opt,name=proof,proto3" json:"proof,omitempty"`
@@ -2604,7 +2604,7 @@ func (x *InterceptionCA) GetKeyPem() []byte {
 type Event struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Time      *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=time,proto3" json:"time,omitempty"`
-	Kind      Event_Kind             `protobuf:"varint,2,opt,name=kind,proto3,enum=laminar.v1alpha1.Event_Kind" json:"kind,omitempty"`
+	Kind      Event_Kind             `protobuf:"varint,2,opt,name=kind,proto3,enum=rhodamine.v1alpha1.Event_Kind" json:"kind,omitempty"`
 	Node      string                 `protobuf:"bytes,3,opt,name=node,proto3" json:"node,omitempty"`
 	PodUid    string                 `protobuf:"bytes,4,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
 	Namespace string                 `protobuf:"bytes,5,opt,name=namespace,proto3" json:"namespace,omitempty"`
@@ -3137,40 +3137,40 @@ var File_config_proto protoreflect.FileDescriptor
 
 const file_config_proto_rawDesc = "" +
 	"\n" +
-	"\fconfig.proto\x12\x10laminar.v1alpha1\x1a\n" +
-	"flow.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x9e\x02\n" +
+	"\fconfig.proto\x12\x12rhodamine.v1alpha1\x1a\n" +
+	"flow.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa8\x02\n" +
 	"\n" +
-	"NodeReport\x12/\n" +
-	"\x05hello\x18\x01 \x01(\v2\x17.laminar.v1alpha1.HelloH\x00R\x05hello\x122\n" +
-	"\x04keys\x18\x02 \x01(\v2\x1c.laminar.v1alpha1.PublicKeysH\x00R\x04keys\x12/\n" +
-	"\x05event\x18\x03 \x01(\v2\x17.laminar.v1alpha1.EventH\x00R\x05event\x125\n" +
-	"\areceipt\x18\x04 \x01(\v2\x19.laminar.v1alpha1.ReceiptH\x00R\areceipt\x129\n" +
-	"\tpod_state\x18\x05 \x01(\v2\x1a.laminar.v1alpha1.PodStateH\x00R\bpodStateB\b\n" +
-	"\x06report\"\xbf\x01\n" +
+	"NodeReport\x121\n" +
+	"\x05hello\x18\x01 \x01(\v2\x19.rhodamine.v1alpha1.HelloH\x00R\x05hello\x124\n" +
+	"\x04keys\x18\x02 \x01(\v2\x1e.rhodamine.v1alpha1.PublicKeysH\x00R\x04keys\x121\n" +
+	"\x05event\x18\x03 \x01(\v2\x19.rhodamine.v1alpha1.EventH\x00R\x05event\x127\n" +
+	"\areceipt\x18\x04 \x01(\v2\x1b.rhodamine.v1alpha1.ReceiptH\x00R\areceipt\x12;\n" +
+	"\tpod_state\x18\x05 \x01(\v2\x1c.rhodamine.v1alpha1.PodStateH\x00R\bpodStateB\b\n" +
+	"\x06report\"\xc1\x01\n" +
 	"\bPodState\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x126\n" +
-	"\x05state\x18\x02 \x01(\x0e2 .laminar.v1alpha1.PodState.StateR\x05state\x12\x1e\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x128\n" +
+	"\x05state\x18\x02 \x01(\x0e2\".rhodamine.v1alpha1.PodState.StateR\x05state\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generation\"G\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fSTATE_LISTENING\x10\x01\x12\x12\n" +
-	"\x0eSTATE_RELEASED\x10\x02\"\xc9\x02\n" +
-	"\x05Hello\x120\n" +
-	"\x04role\x18\x01 \x01(\x0e2\x1c.laminar.v1alpha1.Hello.RoleR\x04role\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\tR\aversion\x12B\n" +
-	"\fcapabilities\x18\x03 \x01(\v2\x1e.laminar.v1alpha1.CapabilitiesR\fcapabilities\x12\x17\n" +
+	"\x0eSTATE_RELEASED\x10\x02\"\xcd\x02\n" +
+	"\x05Hello\x122\n" +
+	"\x04role\x18\x01 \x01(\x0e2\x1e.rhodamine.v1alpha1.Hello.RoleR\x04role\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12D\n" +
+	"\fcapabilities\x18\x03 \x01(\v2 .rhodamine.v1alpha1.CapabilitiesR\fcapabilities\x12\x17\n" +
 	"\aboot_id\x18\x04 \x01(\tR\x06bootId\x12A\n" +
 	"\x0eenforced_since\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\renforcedSince\x12\x1c\n" +
 	"\taddresses\x18\x06 \x03(\tR\taddresses\"6\n" +
 	"\x04Role\x12\r\n" +
 	"\tROLE_NODE\x10\x00\x12\x10\n" +
 	"\fROLE_GATEWAY\x10\x01\x12\r\n" +
-	"\tROLE_WIRE\x10\x02\"\xf9\x01\n" +
+	"\tROLE_WIRE\x10\x02\"\xfb\x01\n" +
 	"\fCapabilities\x12\x16\n" +
-	"\x06kernel\x18\x01 \x01(\tR\x06kernel\x12:\n" +
-	"\x05hooks\x18\x02 \x01(\x0e2$.laminar.v1alpha1.Capabilities.HooksR\x05hooks\x12\x1d\n" +
+	"\x06kernel\x18\x01 \x01(\tR\x06kernel\x12<\n" +
+	"\x05hooks\x18\x02 \x01(\x0e2&.rhodamine.v1alpha1.Capabilities.HooksR\x05hooks\x12\x1d\n" +
 	"\n" +
 	"task_scope\x18\x03 \x01(\bR\ttaskScope\x12\x16\n" +
 	"\x06geneve\x18\x04 \x01(\bR\x06geneve\x12\"\n" +
@@ -3179,54 +3179,54 @@ const file_config_proto_rawDesc = "" +
 	"\n" +
 	"HOOKS_NONE\x10\x00\x12\x12\n" +
 	"\x0eHOOKS_FMOD_RET\x10\x01\x12\r\n" +
-	"\tHOOKS_LSM\x10\x02\"u\n" +
-	"\vConfigDelta\x124\n" +
-	"\aupserts\x18\x01 \x03(\v2\x1a.laminar.v1alpha1.ResourceR\aupserts\x12\x18\n" +
+	"\tHOOKS_LSM\x10\x02\"w\n" +
+	"\vConfigDelta\x126\n" +
+	"\aupserts\x18\x01 \x03(\v2\x1c.rhodamine.v1alpha1.ResourceR\aupserts\x12\x18\n" +
 	"\aremoved\x18\x02 \x03(\tR\aremoved\x12\x16\n" +
-	"\x06synced\x18\x03 \x01(\bR\x06synced\"\xcd\x05\n" +
+	"\x06synced\x18\x03 \x01(\bR\x06synced\"\xe3\x05\n" +
 	"\bResource\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12>\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12@\n" +
 	"\n" +
-	"dictionary\x18\x02 \x01(\v2\x1c.laminar.v1alpha1.DictionaryH\x00R\n" +
-	"dictionary\x12<\n" +
+	"dictionary\x18\x02 \x01(\v2\x1e.rhodamine.v1alpha1.DictionaryH\x00R\n" +
+	"dictionary\x12>\n" +
 	"\n" +
-	"policy_set\x18\x03 \x01(\v2\x1b.laminar.v1alpha1.PolicySetH\x00R\tpolicySet\x12)\n" +
-	"\x03pod\x18\x04 \x01(\v2\x15.laminar.v1alpha1.PodH\x00R\x03pod\x12,\n" +
-	"\x04peer\x18\x05 \x01(\v2\x16.laminar.v1alpha1.PeerH\x00R\x04peer\x125\n" +
-	"\aservice\x18\x06 \x01(\v2\x19.laminar.v1alpha1.ServiceH\x00R\aservice\x12<\n" +
+	"policy_set\x18\x03 \x01(\v2\x1d.rhodamine.v1alpha1.PolicySetH\x00R\tpolicySet\x12+\n" +
+	"\x03pod\x18\x04 \x01(\v2\x17.rhodamine.v1alpha1.PodH\x00R\x03pod\x12.\n" +
+	"\x04peer\x18\x05 \x01(\v2\x18.rhodamine.v1alpha1.PeerH\x00R\x04peer\x127\n" +
+	"\aservice\x18\x06 \x01(\v2\x1b.rhodamine.v1alpha1.ServiceH\x00R\aservice\x12>\n" +
 	"\n" +
-	"public_key\x18\a \x01(\v2\x1b.laminar.v1alpha1.PublicKeyH\x00R\tpublicKey\x12A\n" +
-	"\abinding\x18\b \x01(\v2%.laminar.v1alpha1.DeclassifierBindingH\x00R\abinding\x12Q\n" +
-	"\x11namespace_default\x18\t \x01(\v2\".laminar.v1alpha1.NamespaceDefaultH\x00R\x10namespaceDefault\x12<\n" +
+	"public_key\x18\a \x01(\v2\x1d.rhodamine.v1alpha1.PublicKeyH\x00R\tpublicKey\x12C\n" +
+	"\abinding\x18\b \x01(\v2'.rhodamine.v1alpha1.DeclassifierBindingH\x00R\abinding\x12S\n" +
+	"\x11namespace_default\x18\t \x01(\v2$.rhodamine.v1alpha1.NamespaceDefaultH\x00R\x10namespaceDefault\x12>\n" +
 	"\n" +
 	"geneve_key\x18\n" +
-	" \x01(\v2\x1b.laminar.v1alpha1.GeneveKeyH\x00R\tgeneveKey\x12K\n" +
-	"\x0finterception_ca\x18\v \x01(\v2 .laminar.v1alpha1.InterceptionCAH\x00R\x0einterceptionCa\x128\n" +
-	"\bsettings\x18\f \x01(\v2\x1a.laminar.v1alpha1.SettingsH\x00R\bsettingsB\x06\n" +
+	" \x01(\v2\x1d.rhodamine.v1alpha1.GeneveKeyH\x00R\tgeneveKey\x12M\n" +
+	"\x0finterception_ca\x18\v \x01(\v2\".rhodamine.v1alpha1.InterceptionCAH\x00R\x0einterceptionCa\x12:\n" +
+	"\bsettings\x18\f \x01(\v2\x1c.rhodamine.v1alpha1.SettingsH\x00R\bsettingsB\x06\n" +
 	"\x04kind\"{\n" +
 	"\bSettings\x12!\n" +
 	"\ftrust_domain\x18\x01 \x01(\tR\vtrustDomain\x12%\n" +
 	"\x0ecluster_domain\x18\x02 \x01(\tR\rclusterDomain\x12%\n" +
-	"\x0einternal_cidrs\x18\x03 \x03(\tR\rinternalCidrs\"\xd4\x02\n" +
+	"\x0einternal_cidrs\x18\x03 \x03(\tR\rinternalCidrs\"\xd8\x02\n" +
 	"\n" +
 	"Dictionary\x12\x14\n" +
-	"\x05epoch\x18\x01 \x01(\rR\x05epoch\x12:\n" +
-	"\x04bits\x18\x02 \x03(\v2&.laminar.v1alpha1.Dictionary.BitsEntryR\x04bits\x12%\n" +
-	"\x0eprevious_epoch\x18\x03 \x01(\rR\rpreviousEpoch\x12S\n" +
-	"\rprevious_bits\x18\x04 \x03(\v2..laminar.v1alpha1.Dictionary.PreviousBitsEntryR\fpreviousBits\x1a7\n" +
+	"\x05epoch\x18\x01 \x01(\rR\x05epoch\x12<\n" +
+	"\x04bits\x18\x02 \x03(\v2(.rhodamine.v1alpha1.Dictionary.BitsEntryR\x04bits\x12%\n" +
+	"\x0eprevious_epoch\x18\x03 \x01(\rR\rpreviousEpoch\x12U\n" +
+	"\rprevious_bits\x18\x04 \x03(\v20.rhodamine.v1alpha1.Dictionary.PreviousBitsEntryR\fpreviousBits\x1a7\n" +
 	"\tBitsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\x1a?\n" +
 	"\x11PreviousBitsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\x9f\x03\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xa7\x03\n" +
 	"\tPolicySet\x12\x1a\n" +
-	"\bpolicies\x18\x01 \x03(\tR\bpolicies\x12?\n" +
-	"\vgranularity\x18\x02 \x01(\x0e2\x1d.laminar.v1alpha1.GranularityR\vgranularity\x122\n" +
-	"\x15strict_heap_isolation\x18\x03 \x01(\bR\x13strictHeapIsolation\x12,\n" +
-	"\x05rules\x18\x04 \x03(\v2\x16.laminar.v1alpha1.RuleR\x05rules\x124\n" +
-	"\bprefixes\x18\x05 \x03(\v2\x18.laminar.v1alpha1.PrefixR\bprefixes\x120\n" +
-	"\x05fqdns\x18\x06 \x03(\v2\x1a.laminar.v1alpha1.FqdnRuleR\x05fqdns\x12#\n" +
+	"\bpolicies\x18\x01 \x03(\tR\bpolicies\x12A\n" +
+	"\vgranularity\x18\x02 \x01(\x0e2\x1f.rhodamine.v1alpha1.GranularityR\vgranularity\x122\n" +
+	"\x15strict_heap_isolation\x18\x03 \x01(\bR\x13strictHeapIsolation\x12.\n" +
+	"\x05rules\x18\x04 \x03(\v2\x18.rhodamine.v1alpha1.RuleR\x05rules\x126\n" +
+	"\bprefixes\x18\x05 \x03(\v2\x1a.rhodamine.v1alpha1.PrefixR\bprefixes\x122\n" +
+	"\x05fqdns\x18\x06 \x03(\v2\x1c.rhodamine.v1alpha1.FqdnRuleR\x05fqdns\x12#\n" +
 	"\rexternal_rule\x18\a \x01(\rR\fexternalRule\x12\x1b\n" +
 	"\tkernel_id\x18\b \x01(\rR\bkernelId\x12)\n" +
 	"\x10dictionary_epoch\x18\t \x01(\rR\x0fdictionaryEpoch\"\x80\x01\n" +
@@ -3234,29 +3234,29 @@ const file_config_proto_rawDesc = "" +
 	"\vmax_secrecy\x18\x01 \x01(\rR\n" +
 	"maxSecrecy\x12#\n" +
 	"\rmin_integrity\x18\x02 \x01(\rR\fminIntegrity\x121\n" +
-	"\x14allowed_compartments\x18\x03 \x01(\x06R\x13allowedCompartments\"\xa1\x04\n" +
+	"\x14allowed_compartments\x18\x03 \x01(\x06R\x13allowedCompartments\"\xb1\x04\n" +
 	"\x04Rule\x12\x14\n" +
-	"\x05index\x18\x01 \x01(\rR\x05index\x12/\n" +
-	"\x06source\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x06source\x121\n" +
-	"\aenforce\x18\x03 \x01(\v2\x17.laminar.v1alpha1.GuardR\aenforce\x12-\n" +
-	"\x05audit\x18\x04 \x01(\v2\x17.laminar.v1alpha1.GuardR\x05audit\x12>\n" +
-	"\x0eopaque_enforce\x18\x05 \x01(\v2\x17.laminar.v1alpha1.GuardR\ropaqueEnforce\x12:\n" +
-	"\fopaque_audit\x18\x06 \x01(\v2\x17.laminar.v1alpha1.GuardR\vopaqueAudit\x12\x1a\n" +
+	"\x05index\x18\x01 \x01(\rR\x05index\x121\n" +
+	"\x06source\x18\x02 \x01(\v2\x19.rhodamine.v1alpha1.LabelR\x06source\x123\n" +
+	"\aenforce\x18\x03 \x01(\v2\x19.rhodamine.v1alpha1.GuardR\aenforce\x12/\n" +
+	"\x05audit\x18\x04 \x01(\v2\x19.rhodamine.v1alpha1.GuardR\x05audit\x12@\n" +
+	"\x0eopaque_enforce\x18\x05 \x01(\v2\x19.rhodamine.v1alpha1.GuardR\ropaqueEnforce\x12<\n" +
+	"\fopaque_audit\x18\x06 \x01(\v2\x19.rhodamine.v1alpha1.GuardR\vopaqueAudit\x12\x1a\n" +
 	"\bredirect\x18\a \x01(\bR\bredirect\x12\x1b\n" +
-	"\tfail_open\x18\b \x01(\bR\bfailOpen\x126\n" +
-	"\bprotocol\x18\t \x01(\x0e2\x1a.laminar.v1alpha1.ProtocolR\bprotocol\x12+\n" +
+	"\tfail_open\x18\b \x01(\bR\bfailOpen\x128\n" +
+	"\bprotocol\x18\t \x01(\x0e2\x1c.rhodamine.v1alpha1.ProtocolR\bprotocol\x12-\n" +
 	"\x03tls\x18\n" +
-	" \x03(\x0e2\x19.laminar.v1alpha1.TlsModeR\x03tls\x12<\n" +
-	"\vsink_guards\x18\v \x03(\v2\x1b.laminar.v1alpha1.SinkGuardR\n" +
+	" \x03(\x0e2\x1b.rhodamine.v1alpha1.TlsModeR\x03tls\x12>\n" +
+	"\vsink_guards\x18\v \x03(\v2\x1d.rhodamine.v1alpha1.SinkGuardR\n" +
 	"sinkGuards\x12\x18\n" +
-	"\asources\x18\f \x03(\tR\asources\"\xd9\x02\n" +
+	"\asources\x18\f \x03(\tR\asources\"\xdd\x02\n" +
 	"\tSinkGuard\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
-	"\x05audit\x18\x02 \x01(\bR\x05audit\x12/\n" +
-	"\x06bounds\x18\x03 \x01(\v2\x17.laminar.v1alpha1.GuardR\x06bounds\x12!\n" +
+	"\x05audit\x18\x02 \x01(\bR\x05audit\x121\n" +
+	"\x06bounds\x18\x03 \x01(\v2\x19.rhodamine.v1alpha1.GuardR\x06bounds\x12!\n" +
 	"\fhttp_methods\x18\x04 \x03(\tR\vhttpMethods\x12\x1b\n" +
-	"\tmcp_tools\x18\x05 \x03(\tR\bmcpTools\x12:\n" +
-	"\x06action\x18\x06 \x01(\x0e2\".laminar.v1alpha1.SinkGuard.ActionR\x06action\x12\x18\n" +
+	"\tmcp_tools\x18\x05 \x03(\tR\bmcpTools\x12<\n" +
+	"\x06action\x18\x06 \x01(\x0e2$.rhodamine.v1alpha1.SinkGuard.ActionR\x06action\x12\x18\n" +
 	"\abinding\x18\a \x01(\tR\abinding\x12\x1b\n" +
 	"\tfail_open\x18\b \x01(\bR\bfailOpen\">\n" +
 	"\x06Action\x12\x0f\n" +
@@ -3272,7 +3272,7 @@ const file_config_proto_rawDesc = "" +
 	"\apattern\x18\x01 \x01(\tR\apattern\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
 	"\bprotocol\x18\x03 \x01(\rR\bprotocol\x12\x12\n" +
-	"\x04rule\x18\x04 \x01(\rR\x04rule\"\xc0\x05\n" +
+	"\x04rule\x18\x04 \x01(\rR\x04rule\"\xc8\x05\n" +
 	"\x03Pod\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
@@ -3281,9 +3281,9 @@ const file_config_proto_rawDesc = "" +
 	"\x03ips\x18\x05 \x03(\tR\x03ips\x12!\n" +
 	"\fhost_network\x18\x06 \x01(\bR\vhostNetwork\x12\x1d\n" +
 	"\n" +
-	"policy_set\x18\a \x01(\tR\tpolicySet\x121\n" +
-	"\ainitial\x18\b \x01(\v2\x17.laminar.v1alpha1.LabelR\ainitial\x12<\n" +
-	"\avolumes\x18\t \x03(\v2\".laminar.v1alpha1.Pod.VolumesEntryR\avolumes\x12\x18\n" +
+	"policy_set\x18\a \x01(\tR\tpolicySet\x123\n" +
+	"\ainitial\x18\b \x01(\v2\x19.rhodamine.v1alpha1.LabelR\ainitial\x12>\n" +
+	"\avolumes\x18\t \x03(\v2$.rhodamine.v1alpha1.Pod.VolumesEntryR\avolumes\x12\x18\n" +
 	"\abinding\x18\n" +
 	" \x01(\tR\abinding\x12)\n" +
 	"\x10image_overridden\x18\v \x01(\bR\x0fimageOverridden\x12\x1b\n" +
@@ -3295,16 +3295,16 @@ const file_config_proto_rawDesc = "" +
 	"\rimage_digests\x18\x10 \x03(\tR\fimageDigests\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x11 \x01(\x04R\n" +
-	"generation\x12<\n" +
-	"\ahistory\x18\x12 \x01(\v2\".laminar.v1alpha1.ContainerHistoryR\ahistory\x1aS\n" +
+	"generation\x12>\n" +
+	"\ahistory\x18\x12 \x01(\v2$.rhodamine.v1alpha1.ContainerHistoryR\ahistory\x1aU\n" +
 	"\fVolumesEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
-	"\x05value\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x05value:\x028\x01\"\xb1\x01\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
+	"\x05value\x18\x02 \x01(\v2\x19.rhodamine.v1alpha1.LabelR\x05value:\x028\x01\"\xb3\x01\n" +
 	"\x10ContainerHistory\x12\x10\n" +
 	"\x03ids\x18\x01 \x03(\tR\x03ids\x12\x12\n" +
 	"\x04seen\x18\x02 \x01(\rR\x04seen\x12\x12\n" +
-	"\x04made\x18\x03 \x01(\rR\x04made\x12@\n" +
-	"\x06images\x18\x04 \x03(\v2(.laminar.v1alpha1.ContainerHistory.ImageR\x06images\x1a!\n" +
+	"\x04made\x18\x03 \x01(\rR\x04made\x12B\n" +
+	"\x06images\x18\x04 \x03(\v2*.rhodamine.v1alpha1.ContainerHistory.ImageR\x06images\x1a!\n" +
 	"\x05Image\x12\x18\n" +
 	"\adigests\x18\x01 \x03(\tR\adigests\"c\n" +
 	"\x04Peer\x12\x0e\n" +
@@ -3312,27 +3312,27 @@ const file_config_proto_rawDesc = "" +
 	"\x04node\x18\x02 \x01(\tR\x04node\x12\x1f\n" +
 	"\vlease_scope\x18\x03 \x01(\bR\n" +
 	"leaseScope\x12\x16\n" +
-	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\xc2\x02\n" +
+	"\x06geneve\x18\x04 \x01(\bR\x06geneve\"\xc6\x02\n" +
 	"\aService\x12\x1f\n" +
 	"\vcluster_ips\x18\x01 \x03(\tR\n" +
 	"clusterIps\x12\x14\n" +
 	"\x05ports\x18\x02 \x03(\rR\x05ports\x12\x1d\n" +
 	"\n" +
-	"geneve_ips\x18\x03 \x03(\tR\tgeneveIps\x12A\n" +
-	"\tendpoints\x18\x04 \x03(\v2#.laminar.v1alpha1.Service.EndpointsR\tendpoints\x1a\x9d\x01\n" +
+	"geneve_ips\x18\x03 \x03(\tR\tgeneveIps\x12C\n" +
+	"\tendpoints\x18\x04 \x03(\v2%.rhodamine.v1alpha1.Service.EndpointsR\tendpoints\x1a\x9f\x01\n" +
 	"\tEndpoints\x12\x10\n" +
-	"\x03ips\x18\x01 \x03(\tR\x03ips\x12D\n" +
-	"\x05ports\x18\x02 \x03(\v2..laminar.v1alpha1.Service.Endpoints.PortsEntryR\x05ports\x1a8\n" +
+	"\x03ips\x18\x01 \x03(\tR\x03ips\x12F\n" +
+	"\x05ports\x18\x02 \x03(\v20.rhodamine.v1alpha1.Service.Endpoints.PortsEntryR\x05ports\x1a8\n" +
 	"\n" +
 	"PortsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"=\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"?\n" +
 	"\n" +
-	"PublicKeys\x12/\n" +
-	"\x04keys\x18\x01 \x03(\v2\x1b.laminar.v1alpha1.PublicKeyR\x04keys\"\xe4\x01\n" +
+	"PublicKeys\x121\n" +
+	"\x04keys\x18\x01 \x03(\v2\x1d.rhodamine.v1alpha1.PublicKeyR\x04keys\"\xe6\x01\n" +
 	"\tPublicKey\x12\x12\n" +
-	"\x04node\x18\x01 \x01(\tR\x04node\x12-\n" +
-	"\x05usage\x18\x02 \x01(\x0e2\x17.laminar.v1alpha1.UsageR\x05usage\x12\x14\n" +
+	"\x04node\x18\x01 \x01(\tR\x04node\x12/\n" +
+	"\x05usage\x18\x02 \x01(\x0e2\x19.rhodamine.v1alpha1.UsageR\x05usage\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\rR\x05epoch\x12\x10\n" +
 	"\x03key\x18\x04 \x01(\fR\x03key\x12+\n" +
 	"\x12not_before_unix_ms\x18\x05 \x01(\x03R\x0fnotBeforeUnixMs\x12)\n" +
@@ -3348,12 +3348,12 @@ const file_config_proto_rawDesc = "" +
 	"\rmax_integrity\x18\a \x01(\rR\fmaxIntegrity\x12\x1f\n" +
 	"\vmin_secrecy\x18\b \x01(\rR\n" +
 	"minSecrecy\x125\n" +
-	"\x16removable_compartments\x18\t \x01(\x06R\x15removableCompartments\"\x82\x01\n" +
+	"\x16removable_compartments\x18\t \x01(\x06R\x15removableCompartments\"\x84\x01\n" +
 	"\x10NamespaceDefault\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x1d\n" +
 	"\n" +
-	"policy_set\x18\x02 \x01(\tR\tpolicySet\x121\n" +
-	"\ainitial\x18\x03 \x01(\v2\x17.laminar.v1alpha1.LabelR\ainitial\"\x8b\x01\n" +
+	"policy_set\x18\x02 \x01(\tR\tpolicySet\x123\n" +
+	"\ainitial\x18\x03 \x01(\v2\x19.rhodamine.v1alpha1.LabelR\ainitial\"\x8b\x01\n" +
 	"\tGeneveKey\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\rR\x05epoch\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\fR\x03key\x12+\n" +
@@ -3361,16 +3361,16 @@ const file_config_proto_rawDesc = "" +
 	"\x11not_after_unix_ms\x18\x04 \x01(\x03R\x0enotAfterUnixMs\"R\n" +
 	"\x0eInterceptionCA\x12'\n" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x17\n" +
-	"\akey_pem\x18\x02 \x01(\fR\x06keyPem\"\xde\x04\n" +
+	"\akey_pem\x18\x02 \x01(\fR\x06keyPem\"\xe2\x04\n" +
 	"\x05Event\x12.\n" +
-	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x120\n" +
-	"\x04kind\x18\x02 \x01(\x0e2\x1c.laminar.v1alpha1.Event.KindR\x04kind\x12\x12\n" +
+	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x122\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1e.rhodamine.v1alpha1.Event.KindR\x04kind\x12\x12\n" +
 	"\x04node\x18\x03 \x01(\tR\x04node\x12\x17\n" +
 	"\apod_uid\x18\x04 \x01(\tR\x06podUid\x12\x1c\n" +
 	"\tnamespace\x18\x05 \x01(\tR\tnamespace\x12\x10\n" +
 	"\x03pod\x18\x06 \x01(\tR\x03pod\x12\x18\n" +
-	"\ablocked\x18\a \x01(\bR\ablocked\x12-\n" +
-	"\x05label\x18\b \x01(\v2\x17.laminar.v1alpha1.LabelR\x05label\x12 \n" +
+	"\ablocked\x18\a \x01(\bR\ablocked\x12/\n" +
+	"\x05label\x18\b \x01(\v2\x19.rhodamine.v1alpha1.LabelR\x05label\x12 \n" +
 	"\vdestination\x18\t \x01(\tR\vdestination\x12\x1a\n" +
 	"\bprotocol\x18\n" +
 	" \x01(\tR\bprotocol\x12\x16\n" +
@@ -3394,15 +3394,15 @@ const file_config_proto_rawDesc = "" +
 	"\x03pod\x18\x02 \x01(\tR\x03pod\x12\x18\n" +
 	"\ahistory\x18\x03 \x01(\rR\ahistory\x12\x16\n" +
 	"\x06follow\x18\x04 \x01(\bR\x06follow\"\x11\n" +
-	"\x0fListPodsRequest\"\xeb\x02\n" +
-	"\x10ListPodsResponse\x12<\n" +
-	"\x04pods\x18\x01 \x03(\v2(.laminar.v1alpha1.ListPodsResponse.EntryR\x04pods\x12B\n" +
-	"\fcapabilities\x18\x02 \x01(\v2\x1e.laminar.v1alpha1.CapabilitiesR\fcapabilities\x121\n" +
+	"\x0fListPodsRequest\"\xf3\x02\n" +
+	"\x10ListPodsResponse\x12>\n" +
+	"\x04pods\x18\x01 \x03(\v2*.rhodamine.v1alpha1.ListPodsResponse.EntryR\x04pods\x12D\n" +
+	"\fcapabilities\x18\x02 \x01(\v2 .rhodamine.v1alpha1.CapabilitiesR\fcapabilities\x121\n" +
 	"\x14controller_connected\x18\x03 \x01(\bR\x13controllerConnected\x12%\n" +
-	"\x0ewire_connected\x18\x04 \x01(\bR\rwireConnected\x1a{\n" +
-	"\x05Entry\x12'\n" +
-	"\x03pod\x18\x01 \x01(\v2\x15.laminar.v1alpha1.PodR\x03pod\x12-\n" +
-	"\x05label\x18\x02 \x01(\v2\x17.laminar.v1alpha1.LabelR\x05label\x12\x1a\n" +
+	"\x0ewire_connected\x18\x04 \x01(\bR\rwireConnected\x1a\x7f\n" +
+	"\x05Entry\x12)\n" +
+	"\x03pod\x18\x01 \x01(\v2\x17.rhodamine.v1alpha1.PodR\x03pod\x12/\n" +
+	"\x05label\x18\x02 \x01(\v2\x19.rhodamine.v1alpha1.LabelR\x05label\x12\x1a\n" +
 	"\bpolicies\x18\x03 \x03(\tR\bpolicies*S\n" +
 	"\vGranularity\x12\x17\n" +
 	"\x13GRANULARITY_SANDBOX\x10\x00\x12\x14\n" +
@@ -3415,13 +3415,13 @@ const file_config_proto_rawDesc = "" +
 	"\aTlsMode\x12\x18\n" +
 	"\x14TLS_MODE_PASSTHROUGH\x10\x00\x12\x16\n" +
 	"\x12TLS_MODE_ORIGINATE\x10\x01\x12\x16\n" +
-	"\x12TLS_MODE_INTERCEPT\x10\x022c\n" +
-	"\fControlPlane\x12S\n" +
-	"\x10StreamNodeConfig\x12\x1c.laminar.v1alpha1.NodeReport\x1a\x1d.laminar.v1alpha1.ConfigDelta(\x010\x012\xf1\x01\n" +
-	"\tNodeLocal\x12I\n" +
-	"\x06Attach\x12\x1c.laminar.v1alpha1.NodeReport\x1a\x1d.laminar.v1alpha1.ConfigDelta(\x010\x01\x12F\n" +
-	"\aObserve\x12 .laminar.v1alpha1.ObserveRequest\x1a\x17.laminar.v1alpha1.Event0\x01\x12Q\n" +
-	"\bListPods\x12!.laminar.v1alpha1.ListPodsRequest\x1a\".laminar.v1alpha1.ListPodsResponseB?Z=github.com/isoyuki/laminar/api/proto/v1alpha1;laminarv1alpha1b\x06proto3"
+	"\x12TLS_MODE_INTERCEPT\x10\x022g\n" +
+	"\fControlPlane\x12W\n" +
+	"\x10StreamNodeConfig\x12\x1e.rhodamine.v1alpha1.NodeReport\x1a\x1f.rhodamine.v1alpha1.ConfigDelta(\x010\x012\xfd\x01\n" +
+	"\tNodeLocal\x12M\n" +
+	"\x06Attach\x12\x1e.rhodamine.v1alpha1.NodeReport\x1a\x1f.rhodamine.v1alpha1.ConfigDelta(\x010\x01\x12J\n" +
+	"\aObserve\x12\".rhodamine.v1alpha1.ObserveRequest\x1a\x19.rhodamine.v1alpha1.Event0\x01\x12U\n" +
+	"\bListPods\x12#.rhodamine.v1alpha1.ListPodsRequest\x1a$.rhodamine.v1alpha1.ListPodsResponseBDZBgithub.com/isochore/rhodamine/api/proto/v1alpha1;rhodaminev1alpha1b\x06proto3"
 
 var (
 	file_config_proto_rawDescOnce sync.Once
@@ -3438,118 +3438,118 @@ func file_config_proto_rawDescGZIP() []byte {
 var file_config_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
 var file_config_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_config_proto_goTypes = []any{
-	(Granularity)(0),               // 0: laminar.v1alpha1.Granularity
-	(Protocol)(0),                  // 1: laminar.v1alpha1.Protocol
-	(TlsMode)(0),                   // 2: laminar.v1alpha1.TlsMode
-	(PodState_State)(0),            // 3: laminar.v1alpha1.PodState.State
-	(Hello_Role)(0),                // 4: laminar.v1alpha1.Hello.Role
-	(Capabilities_Hooks)(0),        // 5: laminar.v1alpha1.Capabilities.Hooks
-	(SinkGuard_Action)(0),          // 6: laminar.v1alpha1.SinkGuard.Action
-	(Event_Kind)(0),                // 7: laminar.v1alpha1.Event.Kind
-	(*NodeReport)(nil),             // 8: laminar.v1alpha1.NodeReport
-	(*PodState)(nil),               // 9: laminar.v1alpha1.PodState
-	(*Hello)(nil),                  // 10: laminar.v1alpha1.Hello
-	(*Capabilities)(nil),           // 11: laminar.v1alpha1.Capabilities
-	(*ConfigDelta)(nil),            // 12: laminar.v1alpha1.ConfigDelta
-	(*Resource)(nil),               // 13: laminar.v1alpha1.Resource
-	(*Settings)(nil),               // 14: laminar.v1alpha1.Settings
-	(*Dictionary)(nil),             // 15: laminar.v1alpha1.Dictionary
-	(*PolicySet)(nil),              // 16: laminar.v1alpha1.PolicySet
-	(*Guard)(nil),                  // 17: laminar.v1alpha1.Guard
-	(*Rule)(nil),                   // 18: laminar.v1alpha1.Rule
-	(*SinkGuard)(nil),              // 19: laminar.v1alpha1.SinkGuard
-	(*Prefix)(nil),                 // 20: laminar.v1alpha1.Prefix
-	(*FqdnRule)(nil),               // 21: laminar.v1alpha1.FqdnRule
-	(*Pod)(nil),                    // 22: laminar.v1alpha1.Pod
-	(*ContainerHistory)(nil),       // 23: laminar.v1alpha1.ContainerHistory
-	(*Peer)(nil),                   // 24: laminar.v1alpha1.Peer
-	(*Service)(nil),                // 25: laminar.v1alpha1.Service
-	(*PublicKeys)(nil),             // 26: laminar.v1alpha1.PublicKeys
-	(*PublicKey)(nil),              // 27: laminar.v1alpha1.PublicKey
-	(*DeclassifierBinding)(nil),    // 28: laminar.v1alpha1.DeclassifierBinding
-	(*NamespaceDefault)(nil),       // 29: laminar.v1alpha1.NamespaceDefault
-	(*GeneveKey)(nil),              // 30: laminar.v1alpha1.GeneveKey
-	(*InterceptionCA)(nil),         // 31: laminar.v1alpha1.InterceptionCA
-	(*Event)(nil),                  // 32: laminar.v1alpha1.Event
-	(*Receipt)(nil),                // 33: laminar.v1alpha1.Receipt
-	(*ObserveRequest)(nil),         // 34: laminar.v1alpha1.ObserveRequest
-	(*ListPodsRequest)(nil),        // 35: laminar.v1alpha1.ListPodsRequest
-	(*ListPodsResponse)(nil),       // 36: laminar.v1alpha1.ListPodsResponse
-	nil,                            // 37: laminar.v1alpha1.Dictionary.BitsEntry
-	nil,                            // 38: laminar.v1alpha1.Dictionary.PreviousBitsEntry
-	nil,                            // 39: laminar.v1alpha1.Pod.VolumesEntry
-	(*ContainerHistory_Image)(nil), // 40: laminar.v1alpha1.ContainerHistory.Image
-	(*Service_Endpoints)(nil),      // 41: laminar.v1alpha1.Service.Endpoints
-	nil,                            // 42: laminar.v1alpha1.Service.Endpoints.PortsEntry
-	(*ListPodsResponse_Entry)(nil), // 43: laminar.v1alpha1.ListPodsResponse.Entry
+	(Granularity)(0),               // 0: rhodamine.v1alpha1.Granularity
+	(Protocol)(0),                  // 1: rhodamine.v1alpha1.Protocol
+	(TlsMode)(0),                   // 2: rhodamine.v1alpha1.TlsMode
+	(PodState_State)(0),            // 3: rhodamine.v1alpha1.PodState.State
+	(Hello_Role)(0),                // 4: rhodamine.v1alpha1.Hello.Role
+	(Capabilities_Hooks)(0),        // 5: rhodamine.v1alpha1.Capabilities.Hooks
+	(SinkGuard_Action)(0),          // 6: rhodamine.v1alpha1.SinkGuard.Action
+	(Event_Kind)(0),                // 7: rhodamine.v1alpha1.Event.Kind
+	(*NodeReport)(nil),             // 8: rhodamine.v1alpha1.NodeReport
+	(*PodState)(nil),               // 9: rhodamine.v1alpha1.PodState
+	(*Hello)(nil),                  // 10: rhodamine.v1alpha1.Hello
+	(*Capabilities)(nil),           // 11: rhodamine.v1alpha1.Capabilities
+	(*ConfigDelta)(nil),            // 12: rhodamine.v1alpha1.ConfigDelta
+	(*Resource)(nil),               // 13: rhodamine.v1alpha1.Resource
+	(*Settings)(nil),               // 14: rhodamine.v1alpha1.Settings
+	(*Dictionary)(nil),             // 15: rhodamine.v1alpha1.Dictionary
+	(*PolicySet)(nil),              // 16: rhodamine.v1alpha1.PolicySet
+	(*Guard)(nil),                  // 17: rhodamine.v1alpha1.Guard
+	(*Rule)(nil),                   // 18: rhodamine.v1alpha1.Rule
+	(*SinkGuard)(nil),              // 19: rhodamine.v1alpha1.SinkGuard
+	(*Prefix)(nil),                 // 20: rhodamine.v1alpha1.Prefix
+	(*FqdnRule)(nil),               // 21: rhodamine.v1alpha1.FqdnRule
+	(*Pod)(nil),                    // 22: rhodamine.v1alpha1.Pod
+	(*ContainerHistory)(nil),       // 23: rhodamine.v1alpha1.ContainerHistory
+	(*Peer)(nil),                   // 24: rhodamine.v1alpha1.Peer
+	(*Service)(nil),                // 25: rhodamine.v1alpha1.Service
+	(*PublicKeys)(nil),             // 26: rhodamine.v1alpha1.PublicKeys
+	(*PublicKey)(nil),              // 27: rhodamine.v1alpha1.PublicKey
+	(*DeclassifierBinding)(nil),    // 28: rhodamine.v1alpha1.DeclassifierBinding
+	(*NamespaceDefault)(nil),       // 29: rhodamine.v1alpha1.NamespaceDefault
+	(*GeneveKey)(nil),              // 30: rhodamine.v1alpha1.GeneveKey
+	(*InterceptionCA)(nil),         // 31: rhodamine.v1alpha1.InterceptionCA
+	(*Event)(nil),                  // 32: rhodamine.v1alpha1.Event
+	(*Receipt)(nil),                // 33: rhodamine.v1alpha1.Receipt
+	(*ObserveRequest)(nil),         // 34: rhodamine.v1alpha1.ObserveRequest
+	(*ListPodsRequest)(nil),        // 35: rhodamine.v1alpha1.ListPodsRequest
+	(*ListPodsResponse)(nil),       // 36: rhodamine.v1alpha1.ListPodsResponse
+	nil,                            // 37: rhodamine.v1alpha1.Dictionary.BitsEntry
+	nil,                            // 38: rhodamine.v1alpha1.Dictionary.PreviousBitsEntry
+	nil,                            // 39: rhodamine.v1alpha1.Pod.VolumesEntry
+	(*ContainerHistory_Image)(nil), // 40: rhodamine.v1alpha1.ContainerHistory.Image
+	(*Service_Endpoints)(nil),      // 41: rhodamine.v1alpha1.Service.Endpoints
+	nil,                            // 42: rhodamine.v1alpha1.Service.Endpoints.PortsEntry
+	(*ListPodsResponse_Entry)(nil), // 43: rhodamine.v1alpha1.ListPodsResponse.Entry
 	(*timestamppb.Timestamp)(nil),  // 44: google.protobuf.Timestamp
-	(*Label)(nil),                  // 45: laminar.v1alpha1.Label
-	(Usage)(0),                     // 46: laminar.v1alpha1.Usage
+	(*Label)(nil),                  // 45: rhodamine.v1alpha1.Label
+	(Usage)(0),                     // 46: rhodamine.v1alpha1.Usage
 }
 var file_config_proto_depIdxs = []int32{
-	10, // 0: laminar.v1alpha1.NodeReport.hello:type_name -> laminar.v1alpha1.Hello
-	26, // 1: laminar.v1alpha1.NodeReport.keys:type_name -> laminar.v1alpha1.PublicKeys
-	32, // 2: laminar.v1alpha1.NodeReport.event:type_name -> laminar.v1alpha1.Event
-	33, // 3: laminar.v1alpha1.NodeReport.receipt:type_name -> laminar.v1alpha1.Receipt
-	9,  // 4: laminar.v1alpha1.NodeReport.pod_state:type_name -> laminar.v1alpha1.PodState
-	3,  // 5: laminar.v1alpha1.PodState.state:type_name -> laminar.v1alpha1.PodState.State
-	4,  // 6: laminar.v1alpha1.Hello.role:type_name -> laminar.v1alpha1.Hello.Role
-	11, // 7: laminar.v1alpha1.Hello.capabilities:type_name -> laminar.v1alpha1.Capabilities
-	44, // 8: laminar.v1alpha1.Hello.enforced_since:type_name -> google.protobuf.Timestamp
-	5,  // 9: laminar.v1alpha1.Capabilities.hooks:type_name -> laminar.v1alpha1.Capabilities.Hooks
-	13, // 10: laminar.v1alpha1.ConfigDelta.upserts:type_name -> laminar.v1alpha1.Resource
-	15, // 11: laminar.v1alpha1.Resource.dictionary:type_name -> laminar.v1alpha1.Dictionary
-	16, // 12: laminar.v1alpha1.Resource.policy_set:type_name -> laminar.v1alpha1.PolicySet
-	22, // 13: laminar.v1alpha1.Resource.pod:type_name -> laminar.v1alpha1.Pod
-	24, // 14: laminar.v1alpha1.Resource.peer:type_name -> laminar.v1alpha1.Peer
-	25, // 15: laminar.v1alpha1.Resource.service:type_name -> laminar.v1alpha1.Service
-	27, // 16: laminar.v1alpha1.Resource.public_key:type_name -> laminar.v1alpha1.PublicKey
-	28, // 17: laminar.v1alpha1.Resource.binding:type_name -> laminar.v1alpha1.DeclassifierBinding
-	29, // 18: laminar.v1alpha1.Resource.namespace_default:type_name -> laminar.v1alpha1.NamespaceDefault
-	30, // 19: laminar.v1alpha1.Resource.geneve_key:type_name -> laminar.v1alpha1.GeneveKey
-	31, // 20: laminar.v1alpha1.Resource.interception_ca:type_name -> laminar.v1alpha1.InterceptionCA
-	14, // 21: laminar.v1alpha1.Resource.settings:type_name -> laminar.v1alpha1.Settings
-	37, // 22: laminar.v1alpha1.Dictionary.bits:type_name -> laminar.v1alpha1.Dictionary.BitsEntry
-	38, // 23: laminar.v1alpha1.Dictionary.previous_bits:type_name -> laminar.v1alpha1.Dictionary.PreviousBitsEntry
-	0,  // 24: laminar.v1alpha1.PolicySet.granularity:type_name -> laminar.v1alpha1.Granularity
-	18, // 25: laminar.v1alpha1.PolicySet.rules:type_name -> laminar.v1alpha1.Rule
-	20, // 26: laminar.v1alpha1.PolicySet.prefixes:type_name -> laminar.v1alpha1.Prefix
-	21, // 27: laminar.v1alpha1.PolicySet.fqdns:type_name -> laminar.v1alpha1.FqdnRule
-	45, // 28: laminar.v1alpha1.Rule.source:type_name -> laminar.v1alpha1.Label
-	17, // 29: laminar.v1alpha1.Rule.enforce:type_name -> laminar.v1alpha1.Guard
-	17, // 30: laminar.v1alpha1.Rule.audit:type_name -> laminar.v1alpha1.Guard
-	17, // 31: laminar.v1alpha1.Rule.opaque_enforce:type_name -> laminar.v1alpha1.Guard
-	17, // 32: laminar.v1alpha1.Rule.opaque_audit:type_name -> laminar.v1alpha1.Guard
-	1,  // 33: laminar.v1alpha1.Rule.protocol:type_name -> laminar.v1alpha1.Protocol
-	2,  // 34: laminar.v1alpha1.Rule.tls:type_name -> laminar.v1alpha1.TlsMode
-	19, // 35: laminar.v1alpha1.Rule.sink_guards:type_name -> laminar.v1alpha1.SinkGuard
-	17, // 36: laminar.v1alpha1.SinkGuard.bounds:type_name -> laminar.v1alpha1.Guard
-	6,  // 37: laminar.v1alpha1.SinkGuard.action:type_name -> laminar.v1alpha1.SinkGuard.Action
-	45, // 38: laminar.v1alpha1.Pod.initial:type_name -> laminar.v1alpha1.Label
-	39, // 39: laminar.v1alpha1.Pod.volumes:type_name -> laminar.v1alpha1.Pod.VolumesEntry
-	23, // 40: laminar.v1alpha1.Pod.history:type_name -> laminar.v1alpha1.ContainerHistory
-	40, // 41: laminar.v1alpha1.ContainerHistory.images:type_name -> laminar.v1alpha1.ContainerHistory.Image
-	41, // 42: laminar.v1alpha1.Service.endpoints:type_name -> laminar.v1alpha1.Service.Endpoints
-	27, // 43: laminar.v1alpha1.PublicKeys.keys:type_name -> laminar.v1alpha1.PublicKey
-	46, // 44: laminar.v1alpha1.PublicKey.usage:type_name -> laminar.v1alpha1.Usage
-	45, // 45: laminar.v1alpha1.NamespaceDefault.initial:type_name -> laminar.v1alpha1.Label
-	44, // 46: laminar.v1alpha1.Event.time:type_name -> google.protobuf.Timestamp
-	7,  // 47: laminar.v1alpha1.Event.kind:type_name -> laminar.v1alpha1.Event.Kind
-	45, // 48: laminar.v1alpha1.Event.label:type_name -> laminar.v1alpha1.Label
-	43, // 49: laminar.v1alpha1.ListPodsResponse.pods:type_name -> laminar.v1alpha1.ListPodsResponse.Entry
-	11, // 50: laminar.v1alpha1.ListPodsResponse.capabilities:type_name -> laminar.v1alpha1.Capabilities
-	45, // 51: laminar.v1alpha1.Pod.VolumesEntry.value:type_name -> laminar.v1alpha1.Label
-	42, // 52: laminar.v1alpha1.Service.Endpoints.ports:type_name -> laminar.v1alpha1.Service.Endpoints.PortsEntry
-	22, // 53: laminar.v1alpha1.ListPodsResponse.Entry.pod:type_name -> laminar.v1alpha1.Pod
-	45, // 54: laminar.v1alpha1.ListPodsResponse.Entry.label:type_name -> laminar.v1alpha1.Label
-	8,  // 55: laminar.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> laminar.v1alpha1.NodeReport
-	8,  // 56: laminar.v1alpha1.NodeLocal.Attach:input_type -> laminar.v1alpha1.NodeReport
-	34, // 57: laminar.v1alpha1.NodeLocal.Observe:input_type -> laminar.v1alpha1.ObserveRequest
-	35, // 58: laminar.v1alpha1.NodeLocal.ListPods:input_type -> laminar.v1alpha1.ListPodsRequest
-	12, // 59: laminar.v1alpha1.ControlPlane.StreamNodeConfig:output_type -> laminar.v1alpha1.ConfigDelta
-	12, // 60: laminar.v1alpha1.NodeLocal.Attach:output_type -> laminar.v1alpha1.ConfigDelta
-	32, // 61: laminar.v1alpha1.NodeLocal.Observe:output_type -> laminar.v1alpha1.Event
-	36, // 62: laminar.v1alpha1.NodeLocal.ListPods:output_type -> laminar.v1alpha1.ListPodsResponse
+	10, // 0: rhodamine.v1alpha1.NodeReport.hello:type_name -> rhodamine.v1alpha1.Hello
+	26, // 1: rhodamine.v1alpha1.NodeReport.keys:type_name -> rhodamine.v1alpha1.PublicKeys
+	32, // 2: rhodamine.v1alpha1.NodeReport.event:type_name -> rhodamine.v1alpha1.Event
+	33, // 3: rhodamine.v1alpha1.NodeReport.receipt:type_name -> rhodamine.v1alpha1.Receipt
+	9,  // 4: rhodamine.v1alpha1.NodeReport.pod_state:type_name -> rhodamine.v1alpha1.PodState
+	3,  // 5: rhodamine.v1alpha1.PodState.state:type_name -> rhodamine.v1alpha1.PodState.State
+	4,  // 6: rhodamine.v1alpha1.Hello.role:type_name -> rhodamine.v1alpha1.Hello.Role
+	11, // 7: rhodamine.v1alpha1.Hello.capabilities:type_name -> rhodamine.v1alpha1.Capabilities
+	44, // 8: rhodamine.v1alpha1.Hello.enforced_since:type_name -> google.protobuf.Timestamp
+	5,  // 9: rhodamine.v1alpha1.Capabilities.hooks:type_name -> rhodamine.v1alpha1.Capabilities.Hooks
+	13, // 10: rhodamine.v1alpha1.ConfigDelta.upserts:type_name -> rhodamine.v1alpha1.Resource
+	15, // 11: rhodamine.v1alpha1.Resource.dictionary:type_name -> rhodamine.v1alpha1.Dictionary
+	16, // 12: rhodamine.v1alpha1.Resource.policy_set:type_name -> rhodamine.v1alpha1.PolicySet
+	22, // 13: rhodamine.v1alpha1.Resource.pod:type_name -> rhodamine.v1alpha1.Pod
+	24, // 14: rhodamine.v1alpha1.Resource.peer:type_name -> rhodamine.v1alpha1.Peer
+	25, // 15: rhodamine.v1alpha1.Resource.service:type_name -> rhodamine.v1alpha1.Service
+	27, // 16: rhodamine.v1alpha1.Resource.public_key:type_name -> rhodamine.v1alpha1.PublicKey
+	28, // 17: rhodamine.v1alpha1.Resource.binding:type_name -> rhodamine.v1alpha1.DeclassifierBinding
+	29, // 18: rhodamine.v1alpha1.Resource.namespace_default:type_name -> rhodamine.v1alpha1.NamespaceDefault
+	30, // 19: rhodamine.v1alpha1.Resource.geneve_key:type_name -> rhodamine.v1alpha1.GeneveKey
+	31, // 20: rhodamine.v1alpha1.Resource.interception_ca:type_name -> rhodamine.v1alpha1.InterceptionCA
+	14, // 21: rhodamine.v1alpha1.Resource.settings:type_name -> rhodamine.v1alpha1.Settings
+	37, // 22: rhodamine.v1alpha1.Dictionary.bits:type_name -> rhodamine.v1alpha1.Dictionary.BitsEntry
+	38, // 23: rhodamine.v1alpha1.Dictionary.previous_bits:type_name -> rhodamine.v1alpha1.Dictionary.PreviousBitsEntry
+	0,  // 24: rhodamine.v1alpha1.PolicySet.granularity:type_name -> rhodamine.v1alpha1.Granularity
+	18, // 25: rhodamine.v1alpha1.PolicySet.rules:type_name -> rhodamine.v1alpha1.Rule
+	20, // 26: rhodamine.v1alpha1.PolicySet.prefixes:type_name -> rhodamine.v1alpha1.Prefix
+	21, // 27: rhodamine.v1alpha1.PolicySet.fqdns:type_name -> rhodamine.v1alpha1.FqdnRule
+	45, // 28: rhodamine.v1alpha1.Rule.source:type_name -> rhodamine.v1alpha1.Label
+	17, // 29: rhodamine.v1alpha1.Rule.enforce:type_name -> rhodamine.v1alpha1.Guard
+	17, // 30: rhodamine.v1alpha1.Rule.audit:type_name -> rhodamine.v1alpha1.Guard
+	17, // 31: rhodamine.v1alpha1.Rule.opaque_enforce:type_name -> rhodamine.v1alpha1.Guard
+	17, // 32: rhodamine.v1alpha1.Rule.opaque_audit:type_name -> rhodamine.v1alpha1.Guard
+	1,  // 33: rhodamine.v1alpha1.Rule.protocol:type_name -> rhodamine.v1alpha1.Protocol
+	2,  // 34: rhodamine.v1alpha1.Rule.tls:type_name -> rhodamine.v1alpha1.TlsMode
+	19, // 35: rhodamine.v1alpha1.Rule.sink_guards:type_name -> rhodamine.v1alpha1.SinkGuard
+	17, // 36: rhodamine.v1alpha1.SinkGuard.bounds:type_name -> rhodamine.v1alpha1.Guard
+	6,  // 37: rhodamine.v1alpha1.SinkGuard.action:type_name -> rhodamine.v1alpha1.SinkGuard.Action
+	45, // 38: rhodamine.v1alpha1.Pod.initial:type_name -> rhodamine.v1alpha1.Label
+	39, // 39: rhodamine.v1alpha1.Pod.volumes:type_name -> rhodamine.v1alpha1.Pod.VolumesEntry
+	23, // 40: rhodamine.v1alpha1.Pod.history:type_name -> rhodamine.v1alpha1.ContainerHistory
+	40, // 41: rhodamine.v1alpha1.ContainerHistory.images:type_name -> rhodamine.v1alpha1.ContainerHistory.Image
+	41, // 42: rhodamine.v1alpha1.Service.endpoints:type_name -> rhodamine.v1alpha1.Service.Endpoints
+	27, // 43: rhodamine.v1alpha1.PublicKeys.keys:type_name -> rhodamine.v1alpha1.PublicKey
+	46, // 44: rhodamine.v1alpha1.PublicKey.usage:type_name -> rhodamine.v1alpha1.Usage
+	45, // 45: rhodamine.v1alpha1.NamespaceDefault.initial:type_name -> rhodamine.v1alpha1.Label
+	44, // 46: rhodamine.v1alpha1.Event.time:type_name -> google.protobuf.Timestamp
+	7,  // 47: rhodamine.v1alpha1.Event.kind:type_name -> rhodamine.v1alpha1.Event.Kind
+	45, // 48: rhodamine.v1alpha1.Event.label:type_name -> rhodamine.v1alpha1.Label
+	43, // 49: rhodamine.v1alpha1.ListPodsResponse.pods:type_name -> rhodamine.v1alpha1.ListPodsResponse.Entry
+	11, // 50: rhodamine.v1alpha1.ListPodsResponse.capabilities:type_name -> rhodamine.v1alpha1.Capabilities
+	45, // 51: rhodamine.v1alpha1.Pod.VolumesEntry.value:type_name -> rhodamine.v1alpha1.Label
+	42, // 52: rhodamine.v1alpha1.Service.Endpoints.ports:type_name -> rhodamine.v1alpha1.Service.Endpoints.PortsEntry
+	22, // 53: rhodamine.v1alpha1.ListPodsResponse.Entry.pod:type_name -> rhodamine.v1alpha1.Pod
+	45, // 54: rhodamine.v1alpha1.ListPodsResponse.Entry.label:type_name -> rhodamine.v1alpha1.Label
+	8,  // 55: rhodamine.v1alpha1.ControlPlane.StreamNodeConfig:input_type -> rhodamine.v1alpha1.NodeReport
+	8,  // 56: rhodamine.v1alpha1.NodeLocal.Attach:input_type -> rhodamine.v1alpha1.NodeReport
+	34, // 57: rhodamine.v1alpha1.NodeLocal.Observe:input_type -> rhodamine.v1alpha1.ObserveRequest
+	35, // 58: rhodamine.v1alpha1.NodeLocal.ListPods:input_type -> rhodamine.v1alpha1.ListPodsRequest
+	12, // 59: rhodamine.v1alpha1.ControlPlane.StreamNodeConfig:output_type -> rhodamine.v1alpha1.ConfigDelta
+	12, // 60: rhodamine.v1alpha1.NodeLocal.Attach:output_type -> rhodamine.v1alpha1.ConfigDelta
+	32, // 61: rhodamine.v1alpha1.NodeLocal.Observe:output_type -> rhodamine.v1alpha1.Event
+	36, // 62: rhodamine.v1alpha1.NodeLocal.ListPods:output_type -> rhodamine.v1alpha1.ListPodsResponse
 	59, // [59:63] is the sub-list for method output_type
 	55, // [55:59] is the sub-list for method input_type
 	55, // [55:55] is the sub-list for extension type_name

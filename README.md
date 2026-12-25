@@ -1,11 +1,11 @@
-# Laminar
+# Rhodamine
 
-Laminar is information flow control for Kubernetes. It keeps a label for each pod that records how secret and how trusted the data is that the pod received. If the pod sends data to a destination that doesn't accept this label, Laminar stops the flow.
+Rhodamine is information flow control for Kubernetes. It keeps a label for each pod that records how secret and how trusted the data is that the pod received. If the pod sends data to a destination that doesn't accept this label, Rhodamine stops the flow.
 
 Your containers don't change. eBPF programs and a node proxy do the work outside the application.
 
 > [!NOTE]
-> Laminar is beta software with a `v1alpha1` API. [Getting started](docs/getting-started.md) runs it in a local cluster, and [Installation](docs/installation.md) uses the images of a release.
+> Rhodamine is beta software with a `v1alpha1` API. [Getting started](docs/getting-started.md) runs it in a local cluster, and [Installation](docs/installation.md) uses the images of a release.
 
 ## The problem
 
@@ -17,12 +17,12 @@ An AI agent or a service often has these three things at the same time:
 
 A prompt injection or a server-side request forgery (SSRF) attack uses the full authority of such a pod. NetworkPolicy, mTLS, and OPA permit the attack, because the identity of the pod is correct. They don't know what the pod read before.
 
-## What Laminar does
+## What Rhodamine does
 
-With Laminar, the authority of a pod decreases when it reads sensitive or untrusted data:
+With Rhodamine, the authority of a pod decreases when it reads sensitive or untrusted data:
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: support-agent
@@ -94,7 +94,7 @@ The eBPF programs join the label of new data into the label of the pod before th
 | Guards at an Envoy or Istio gateway, with Cedar or OPA | [Gateways](docs/guides/gateways.md) |
 | Lease SDKs for Go, Rust, and Python | [Go](sdk/go), [Rust](sdk/rust), [Python](sdk/python) |
 
-Laminar doesn't examine the content of data, and it doesn't protect against a person who has root on a node. Read the [limits](docs/limits.md) before you use it for a security boundary.
+Rhodamine doesn't examine the content of data, and it doesn't protect against a person who has root on a node. Read the [limits](docs/limits.md) before you use it for a security boundary.
 
 ## Requirements
 
@@ -108,7 +108,7 @@ You don't need a service mesh, a kernel module, or a kernel boot parameter. [Ins
 
 * [Getting started](docs/getting-started.md): stop a data leak in a local cluster
 * [Information flow control](docs/concepts/information-flow-control.md): the model, its history, and an attack step by step
-* [Threat model](docs/internals/threat-model.md): what Laminar trusts, what it stops, and what remains
+* [Threat model](docs/internals/threat-model.md): what Rhodamine trusts, what it stops, and what remains
 * [Design decisions](docs/internals/design-decisions.md): the reasons for the design
 * [All documents](docs/README.md)
 

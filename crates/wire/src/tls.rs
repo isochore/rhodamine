@@ -31,10 +31,10 @@ use crate::tunnel::Link;
 use crate::web::Dial;
 
 /// The ALPN value of the tunnel.
-pub const TUNNEL: &[u8] = b"laminar/1";
+pub const TUNNEL: &[u8] = b"rhodamine/1";
 
 /// The exporter label of the keys of a tunnel (RFC 5705 section 4).
-const EXPORTER: &[u8] = b"EXPERIMENTAL laminar/flow/v1";
+const EXPORTER: &[u8] = b"EXPERIMENTAL rhodamine/flow/v1";
 /// The exporter contexts: the side that sends the data.
 const CLIENT: &[u8] = b"client";
 const SERVER: &[u8] = b"server";

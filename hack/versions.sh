@@ -14,8 +14,8 @@ expect() {
   status=1
 }
 
-expect deploy/helm/laminar/Chart.yaml "version: $version"
-expect deploy/helm/laminar/Chart.yaml "appVersion: $version"
+expect deploy/helm/rhodamine/Chart.yaml "version: $version"
+expect deploy/helm/rhodamine/Chart.yaml "appVersion: $version"
 expect sdk/python/pyproject.toml "version = \"$python\""
 expect sdk/rust/Cargo.toml "version.workspace = true"
 exit "$status"

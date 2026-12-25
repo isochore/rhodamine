@@ -186,8 +186,8 @@ Each request has its own check, also on a connection with many requests:
 
 ```text
 request(r from the application):
-    lease = lease of the header x-laminar-lease, if it is active
-    remove all headers x-laminar-* and ce-laminarflow
+    lease = lease of the header x-rhodamine-lease, if it is active
+    remove all headers x-rhodamine-* and ce-rhodamineflow
     read the body into memory, if its content is necessary for a guard or for an envelope
     label = label(lease)                               see "Leases"
     traffic = method, and the names of the MCP tools
@@ -203,7 +203,7 @@ request(r from the application):
     a = answer of the server
     subject = subject join source label join label of the tunnel
     if a has an envelope: check it with the nonce of r, and join its label; if it is not valid: 502
-    remove all headers x-laminar-*
+    remove all headers x-rhodamine-*
     send a; for each part of the body: receive(part)
 ```
 
@@ -239,7 +239,7 @@ serve opaque data:
 
 A tunnel is mandatory for a governed client. If the proxy accepted a plain connection, the data would come without a label. A plain connection occurs in the first seconds of a new server pod. The node of the client does not know yet that this pod is governed. The client must then connect again. The opposite case is in [Client that is new](#client-that-is-new).
 
-A client controls when its first bytes arrive, and the proxy of the client controls `HELLO`. Data can thus be opaque although it is HTTP. The application would then get a request with false `x-laminar-*` headers and without a lease. The proxy thus looks for a request line in opaque data too, and resets the connection before the application gets the end of this line. This has no time limit. It does not delay other data. Other protocols do not start with such a line.
+A client controls when its first bytes arrive, and the proxy of the client controls `HELLO`. Data can thus be opaque although it is HTTP. The application would then get a request with false `x-rhodamine-*` headers and without a lease. The proxy thus looks for a request line in opaque data too, and resets the connection before the application gets the end of this line. This has no time limit. It does not delay other data. Other protocols do not start with such a line.
 
 For HTTP, the proxy does these steps for each request:
 
@@ -328,7 +328,7 @@ request arrives:
     id = 16 random bytes, as 32 hexadecimal digits
     lease[id].label = bottom
     lease[id].high_water_mark = join of the labels of all active leases
-    send the request to the application with x-laminar-lease: id
+    send the request to the application with x-rhodamine-lease: id
 
 data with label s arrives for lease k:
     lease[k].label = lease[k].label join s

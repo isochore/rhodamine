@@ -38,7 +38,7 @@ macro_rules! metrics {
                 let labels = Vec::from_iter(rejected.iter().map(|(r, n)| (format!("{{reason=\"{r}\"}}"), *n as f64)));
                 sample(
                     &mut out,
-                    "laminar_wire_envelopes_rejected_total",
+                    "rhodamine_wire_envelopes_rejected_total",
                     "counter",
                     "Envelopes that the proxy rejected, and connections without a necessary tunnel.",
                     labels.iter().map(|(l, n)| (l.as_str(), *n)),
@@ -50,7 +50,7 @@ macro_rules! metrics {
                 values.push(("_count".into(), clock.count as f64));
                 sample(
                     &mut out,
-                    "laminar_wire_clock_difference_seconds",
+                    "rhodamine_wire_clock_difference_seconds",
                     "histogram",
                     "Absolute difference between the time of a signed envelope and the local clock.",
                     values.iter().map(|(l, n)| (l.as_str(), *n)),
@@ -62,15 +62,15 @@ macro_rules! metrics {
 }
 
 metrics! {
-    outbound_connections "counter" "laminar_wire_outbound_connections_total" "Connections from governed applications.";
-    inbound_connections "counter" "laminar_wire_inbound_connections_total" "Connections to governed applications.";
-    memory_refused "counter" "laminar_wire_memory_refused_total" "Connections and messages above the memory limit of a pod.";
-    requests "counter" "laminar_wire_http_requests_total" "HTTP requests in both directions.";
-    blocked "counter" "laminar_wire_violations_blocked_total" "Flows that a guard stopped.";
-    audited "counter" "laminar_wire_violations_audited_total" "Flows that violate a guard in audit mode.";
-    declassified "counter" "laminar_wire_declassifications_total" "Outputs of local declassifiers.";
-    reports_dropped "counter" "laminar_wire_reports_dropped_total" "Events and receipts that found a full queue, or that were above the limit of their pod.";
-    connected "gauge" "laminar_wire_agent_connected" "1 while the stream to the agent is open.";
+    outbound_connections "counter" "rhodamine_wire_outbound_connections_total" "Connections from governed applications.";
+    inbound_connections "counter" "rhodamine_wire_inbound_connections_total" "Connections to governed applications.";
+    memory_refused "counter" "rhodamine_wire_memory_refused_total" "Connections and messages above the memory limit of a pod.";
+    requests "counter" "rhodamine_wire_http_requests_total" "HTTP requests in both directions.";
+    blocked "counter" "rhodamine_wire_violations_blocked_total" "Flows that a guard stopped.";
+    audited "counter" "rhodamine_wire_violations_audited_total" "Flows that violate a guard in audit mode.";
+    declassified "counter" "rhodamine_wire_declassifications_total" "Outputs of local declassifiers.";
+    reports_dropped "counter" "rhodamine_wire_reports_dropped_total" "Events and receipts that found a full queue, or that were above the limit of their pod.";
+    connected "gauge" "rhodamine_wire_agent_connected" "1 while the stream to the agent is open.";
 }
 
 fn sample<'a>(

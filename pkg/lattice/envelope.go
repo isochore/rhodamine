@@ -12,15 +12,15 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 // FlowHeader is the HTTP header that carries an envelope.
-const FlowHeader = "x-laminar-flow-bin"
+const FlowHeader = "x-rhodamine-flow-bin"
 
 const (
 	envelopeVersion = 1
-	signatureDomain = "laminar/flow/v1\x00"
+	signatureDomain = "rhodamine/flow/v1\x00"
 	maxHeaderBytes  = 8 << 10
 	// destinationBytes is the size of an IPv6 address and a port.
 	destinationBytes = 18

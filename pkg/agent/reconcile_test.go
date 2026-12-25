@@ -39,10 +39,10 @@ import (
 	"google.golang.org/protobuf/proto"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/datapath"
-	"github.com/isoyuki/laminar/pkg/lattice"
-	limits "github.com/isoyuki/laminar/pkg/policy"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/datapath"
+	"github.com/isochore/rhodamine/pkg/lattice"
+	limits "github.com/isochore/rhodamine/pkg/policy"
 )
 
 // testRuntime is a container runtime. The test changes it only between scans.

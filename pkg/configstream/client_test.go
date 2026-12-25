@@ -39,7 +39,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 )
 
 // controller records what each stream sends, sends its deltas, and ends the
@@ -189,7 +189,7 @@ func TestRunConnectsAgain(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
 	for _, token := range []string{"Bearer first", "Bearer second"} {
-		want := []string{token, "*laminarv1alpha1.NodeReport_Hello", "*laminarv1alpha1.NodeReport_Keys"}
+		want := []string{token, "*rhodaminev1alpha1.NodeReport_Hello", "*rhodaminev1alpha1.NodeReport_Keys"}
 		if diff := cmp.Diff(want, <-server.streams); diff != "" {
 			t.Errorf("the controller got other data (-want +got):\n%s", diff)
 		}

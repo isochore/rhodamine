@@ -4,16 +4,16 @@ kind: ServiceAccount
 metadata:
   name: controller
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: controller
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 spec:
-  selector: {{- include "laminar.selector" $id | nindent 4 }}
+  selector: {{- include "rhodamine.selector" $id | nindent 4 }}
   ports:
     - {name: grpc, port: 9443, targetPort: grpc, appProtocol: grpc}
 ---
@@ -22,25 +22,25 @@ kind: PodDisruptionBudget
 metadata:
   name: controller
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 spec:
   maxUnavailable: 1
   selector:
-    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+    matchLabels: {{- include "rhodamine.selector" $id | nindent 6 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: controller
   namespace: {{ .Release.Namespace }}
-  labels: {{- include "laminar.labels" $id | nindent 4 }}
+  labels: {{- include "rhodamine.labels" $id | nindent 4 }}
 spec:
   replicas: {{ .Values.controller.replicas }}
   selector:
-    matchLabels: {{- include "laminar.selector" $id | nindent 6 }}
+    matchLabels: {{- include "rhodamine.selector" $id | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "laminar.labels" $id | nindent 8 }}
+      labels: {{- include "rhodamine.labels" $id | nindent 8 }}
       annotations:
         kubectl.kubernetes.io/default-container: controller
     spec:
@@ -51,11 +51,11 @@ spec:
       {{- with .Values.controller.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- include "laminar.spread" $id | nindent 6 }}
-      {{- include "laminar.pullSecrets" . | nindent 6 }}
+      {{- include "rhodamine.spread" $id | nindent 6 }}
+      {{- include "rhodamine.pullSecrets" . | nindent 6 }}
       containers:
         - name: controller
-          {{- include "laminar.image" $id | nindent 10 }}
+          {{- include "rhodamine.image" $id | nindent 10 }}
           args:
             - --agent-service-account=agent
             - --enforcer-service-account=enforcer
@@ -80,18 +80,18 @@ spec:
           ports:
             - {name: grpc, containerPort: 9443}
             - {name: metrics, containerPort: 9466}
-          {{- include "laminar.preStop" . | nindent 10 }}
+          {{- include "rhodamine.preStop" . | nindent 10 }}
           livenessProbe:
             httpGet: {path: /healthz, port: metrics}
           readinessProbe:
             httpGet: {path: /readyz, port: metrics}
             periodSeconds: 2
-          {{- include "laminar.restricted" . | nindent 10 }}
+          {{- include "rhodamine.restricted" . | nindent 10 }}
           resources: {{- toYaml .Values.controller.resources | nindent 12 }}
           {{- if .Values.spiffe.enabled }}
           volumeMounts:
             - {name: spiffe, mountPath: /run/spiffe, readOnly: true}
           {{- end }}
       {{- if .Values.spiffe.enabled }}
-      volumes: {{- include "laminar.spiffeVolume" . | nindent 8 }}
+      volumes: {{- include "rhodamine.spiffeVolume" . | nindent 8 }}
       {{- end }}

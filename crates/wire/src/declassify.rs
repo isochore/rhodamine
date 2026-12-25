@@ -27,7 +27,7 @@ use crate::web::{self, Dial, Security, Target, Upstream};
 
 /// The header in which a declassifier asks for a smaller change, for example
 /// `secrecy=64, integrity=128, compartments=CustomerPII Finance`.
-pub const REQUEST_HEADER: &str = "x-laminar-declassify";
+pub const REQUEST_HEADER: &str = "x-rhodamine-declassify";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The request that a declassifier changed.

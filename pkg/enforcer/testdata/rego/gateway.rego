@@ -1,4 +1,4 @@
-package laminar
+package rhodamine
 
 default allow := false
 
@@ -7,16 +7,16 @@ allow if not forbidden
 # Block changes when integrity is low. GET and HEAD stay available.
 forbidden if {
 	input.action in {"http:POST", "http:PUT", "http:PATCH", "http:DELETE"}
-	input.context.laminar.integrity_tier < 128
+	input.context.rhodamine.integrity_tier < 128
 }
 
 # Block external egress after the workload reads customer data.
 forbidden if {
 	input.resource == "external-internet-egress"
-	input.context.laminar.secrecy_tier > 64
+	input.context.rhodamine.secrecy_tier > 64
 }
 
 forbidden if {
 	input.resource == "external-internet-egress"
-	"CustomerPII" in input.context.laminar.compartments
+	"CustomerPII" in input.context.rhodamine.compartments
 }

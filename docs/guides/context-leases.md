@@ -15,11 +15,11 @@ Use `ContextLeaseScope` if all of these statements are true:
 Use `SandboxScope`, the default, for all other pods. It needs no change to the application.
 
 > [!IMPORTANT]
-> A server that reads sensitive data on a connection that is not HTTP gets no benefit from leases for that data. PostgreSQL is an example. Laminar cannot assign such data to one request, so all leases of the pod get its label. The label stays until the pod is deleted.
+> A server that reads sensitive data on a connection that is not HTTP gets no benefit from leases for that data. PostgreSQL is an example. Rhodamine cannot assign such data to one request, so all leases of the pod get its label. The label stays until the pod is deleted.
 
 ## What a lease is
 
-For each inbound HTTP request, the wire proxy starts a lease and adds the header `x-laminar-lease` to the request. The value is a random number of 128 bits, in 32 hexadecimal characters. The proxy first removes all `x-laminar-*` headers that the client sent, so a client cannot select a lease.
+For each inbound HTTP request, the wire proxy starts a lease and adds the header `x-rhodamine-lease` to the request. The value is a random number of 128 bits, in 32 hexadecimal characters. The proxy first removes all `x-rhodamine-*` headers that the client sent, so a client cannot select a lease.
 
 1. The application receives the request with its lease.
 2. The application sends an outbound request with the same header. The proxy finds the lease, uses its label for the guards and the envelope, and removes the header.
@@ -42,7 +42,7 @@ A request or a response in a lease carries the join of three labels:
 | :--- | :--- |
 | The label of the lease | The inbound request, and the responses to outbound requests that carried the lease |
 | The high-water mark | The labels of all leases that were active at any time during this lease |
-| The direct label of the pod | All input that Laminar cannot assign to a lease |
+| The direct label of the pod | All input that Rhodamine cannot assign to a lease |
 
 The high-water mark is necessary because requests in one process share memory. If request A is active while request B reads customer data, a fault in the application can copy that data into the response of A. Thus A also gets the label of B, and keeps it after B ends. A lease that starts later does not get it.
 
@@ -61,14 +61,14 @@ The direct label contains the label of each of these inputs:
 
 If the runtime isolates the memory of each request, for example with one WebAssembly instance for each request, set `strictHeapIsolation: false`. Requests then do not get the high-water mark. The direct label still applies.
 
-Laminar cannot check this statement about the runtime. If it is false, one request can send the data of a different request without its label.
+Rhodamine cannot check this statement about the runtime. If it is false, one request can send the data of a different request without its label.
 
 ## Configure a policy
 
 This policy gives the compartment `CustomerPII` to the responses of the Service `customers`. After a lease receives such a response, the proxy denies its requests to the Service `prices`.
 
 ```yaml
-apiVersion: laminar.yukiku.me/v1alpha1
+apiVersion: rhodamine.isochore.github.io/v1alpha1
 kind: FlowLatticePolicy
 metadata:
   name: quotes
@@ -97,10 +97,10 @@ spec:
         minIntegrityTier: 0
 ```
 
-`laminarctl policy lint` checks the policy and its dictionary:
+`rhodaminectl policy lint` checks the policy and its dictionary:
 
 ```sh
-laminarctl policy lint -f policy.yaml -f dictionary.yaml
+rhodaminectl policy lint -f policy.yaml -f dictionary.yaml
 ```
 
 If more than one policy selects a pod, the strictest granularity applies, in the order `SandboxScope`, `ContextLeaseScope`, `TaskScope`. The high-water mark applies unless each policy with `ContextLeaseScope` sets `strictHeapIsolation: false`.
@@ -118,7 +118,7 @@ Install the SDKs from the repository. The project does not publish them to PyPI 
 ### Go
 
 ```sh
-go get github.com/isoyuki/laminar/sdk/go
+go get github.com/isochore/rhodamine/sdk/go
 ```
 
 ```go
@@ -131,7 +131,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/isoyuki/laminar/sdk/go/lease"
+	"github.com/isochore/rhodamine/sdk/go/lease"
 )
 
 func handler(prices string) http.Handler {
@@ -188,7 +188,7 @@ conn, err := grpc.NewClient(address,
 The package needs Python 3.10 or later. It has no dependencies. The extras `httpx` and `requests` install the related client.
 
 ```sh
-pip install 'laminar-sdk[httpx] @ git+https://github.com/isoyuki/laminar#subdirectory=sdk/python'
+pip install 'rhodamine-sdk[httpx] @ git+https://github.com/isochore/rhodamine#subdirectory=sdk/python'
 ```
 
 This example also needs Starlette. `ASGIMiddleware` accepts each ASGI application.
@@ -202,8 +202,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from laminar_sdk import ASGIMiddleware
-from laminar_sdk.httpx import add_lease_async
+from rhodamine_sdk import ASGIMiddleware
+from rhodamine_sdk.httpx import add_lease_async
 
 PRICES = "http://prices:8080/"
 client = httpx.AsyncClient(event_hooks={"request": [add_lease_async]})
@@ -219,12 +219,12 @@ app = ASGIMiddleware(Starlette(routes=[Route("/", quote)]))
 
 | Interface | Function |
 | :--- | :--- |
-| `laminar_sdk.ASGIMiddleware` | Keeps the lease of each request of an ASGI application |
-| `laminar_sdk.WSGIMiddleware` | Keeps the lease of each request of a WSGI application |
-| `laminar_sdk.httpx.add_lease_async` | Request hook for `httpx.AsyncClient` |
-| `laminar_sdk.httpx.add_lease` | Request hook for `httpx.Client` |
-| `laminar_sdk.requests.LeaseAdapter` | Adapter for `requests.Session`. Mount it for `http://`, and for `https://` if necessary. |
-| `laminar_sdk.current_lease()` | The lease for other clients. Send it in the header `laminar_sdk.HEADER`. |
+| `rhodamine_sdk.ASGIMiddleware` | Keeps the lease of each request of an ASGI application |
+| `rhodamine_sdk.WSGIMiddleware` | Keeps the lease of each request of a WSGI application |
+| `rhodamine_sdk.httpx.add_lease_async` | Request hook for `httpx.AsyncClient` |
+| `rhodamine_sdk.httpx.add_lease` | Request hook for `httpx.Client` |
+| `rhodamine_sdk.requests.LeaseAdapter` | Adapter for `requests.Session`. Mount it for `http://`, and for `https://` if necessary. |
+| `rhodamine_sdk.current_lease()` | The lease for other clients. Send it in the header `rhodamine_sdk.HEADER`. |
 
 The lease is in a `contextvars.ContextVar`. `asyncio.create_task` and `asyncio.to_thread` copy it. `loop.run_in_executor` does not copy it, so give it `contextvars.copy_context().run`. A new `threading.Thread` also does not copy it, except in a free-threaded build of Python.
 
@@ -233,7 +233,7 @@ The lease is in a `contextvars.ContextVar`. `asyncio.create_task` and `asyncio.t
 The crate has middleware for `tower` services, such as `axum` and `tonic` servers.
 
 ```sh
-cargo add laminar-sdk --git https://github.com/isoyuki/laminar
+cargo add rhodamine-sdk --git https://github.com/isochore/rhodamine
 ```
 
 ```rust
@@ -246,7 +246,7 @@ use axum::response::Response;
 use axum::{Router, routing::get};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
-use laminar_sdk::{LeaseLayer, with_lease};
+use rhodamine_sdk::{LeaseLayer, with_lease};
 
 type Prices = (Client<HttpConnector, Body>, Uri);
 
@@ -280,12 +280,12 @@ async fn main() -> std::io::Result<()> {
 The lease is in a task-local value, and `tokio::spawn` does not copy it. Give the lease to a new task with `scope`:
 
 ```rust
-tokio::spawn(laminar_sdk::scope(laminar_sdk::current_lease(), work()));
+tokio::spawn(rhodamine_sdk::scope(rhodamine_sdk::current_lease(), work()));
 ```
 
 ### Other languages
 
-Read the header `x-laminar-lease` of the inbound request, and send it with the same value in each outbound request for that inbound request. The gRPC metadata key has the same name.
+Read the header `x-rhodamine-lease` of the inbound request, and send it with the same value in each outbound request for that inbound request. The gRPC metadata key has the same name.
 
 ## Limits
 

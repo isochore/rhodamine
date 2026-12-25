@@ -1,6 +1,6 @@
 # Architecture
 
-Laminar has a control plane in one namespace and two programs on each node. The control plane compiles policies. The node programs give a [label](labels.md) to the data that each pod receives, and stop the flows that a guard does not accept. A pod that at least one policy selects is a governed pod.
+Rhodamine has a control plane in one namespace and two programs on each node. The control plane compiles policies. The node programs give a [label](labels.md) to the data that each pod receives, and stop the flows that a guard does not accept. A pod that at least one policy selects is a governed pod.
 
 This document describes the components, the start of a pod, and the path of a packet and of an HTTP request. It also gives the behavior when a component stops. [Design decisions](../internals/design-decisions.md) has the reasons for the design. [Kernel datapath](../internals/datapath.md), [Wire proxy](../internals/wire-proxy.md), and [Control plane](../internals/control-plane.md) describe each part in detail, and [Wire formats](../internals/wire-formats.md) has the layouts.
 
@@ -9,7 +9,7 @@ This document describes the components, the start of a pod, and the path of a pa
 ```mermaid
 flowchart TB
     API["Kubernetes API"]
-    subgraph SYS["Namespace laminar-system"]
+    subgraph SYS["Namespace rhodamine-system"]
         CTRL["controller"]
         ENF["enforcer (optional)"]
     end
@@ -41,7 +41,7 @@ flowchart TB
 
 | Component | Runs as | Function |
 | :--- | :--- | :--- |
-| controller | Deployment | Compiles policies into policy sets, and finds the label of each pod at its start. It stores the public keys of the nodes, and sends the configuration to the agents and the enforcers. Each replica can serve them, and writes the `FlowNode` objects of its agents. Only the leader writes the status of the other objects, the Secrets of Laminar, and the ConfigMaps with CA certificates. |
+| controller | Deployment | Compiles policies into policy sets, and finds the label of each pod at its start. It stores the public keys of the nodes, and sends the configuration to the agents and the enforcers. Each replica can serve them, and writes the `FlowNode` objects of its agents. Only the leader writes the status of the other objects, the Secrets of Rhodamine, and the ConfigMaps with CA certificates. |
 | agent | Container of the DaemonSet `node` | Loads the eBPF programs, registers the pods of its node, writes rules to the kernel, and collects the events. It is the only client of the controller on a node. |
 | wire proxy | Container of the DaemonSet `node` | Reads HTTP, gRPC, Model Context Protocol (MCP), Agent2Agent (A2A), CloudEvents, Kafka, NATS, and DNS. It applies the guards that need the content of a request, and signs labels. |
 | eBPF programs | In the kernel of each node | Join labels and apply guards at each packet and at each connection. They continue to run when the agent stops. |
@@ -75,7 +75,7 @@ A packet thus gets the rules of the old set or of the new set, and never a mixtu
 
 ## State in the kernel
 
-The agent pins the programs and the maps in `/sys/fs/bpf/laminar`. These maps have the most important state:
+The agent pins the programs and the maps in `/sys/fs/bpf/rhodamine`. These maps have the most important state:
 
 | Map | Content |
 | :--- | :--- |
@@ -120,13 +120,13 @@ The containers of the pod can start while this occurs. An application that conne
 The agent finds the configuration in this order:
 
 1. The controller sent the pod with this UID. It also sends a pod that no policy selects. Such a pod has no policy set, and thus no guards. For a [static pod](../guides/secrets-and-volumes.md#static-pods-and-mirror-pods), the agent uses the namespace and the name in place of the UID.
-2. The agent knows no policy of the namespace, and the namespace is that of Laminar or is in `agent.bootstrapNamespaces`. The agent registers the pod immediately, without a policy set.
+2. The agent knows no policy of the namespace, and the namespace is that of Rhodamine or is in `agent.bootstrapNamespaces`. The agent registers the pod immediately, without a policy set.
 3. The controller did not send the pod in 5 seconds. The agent does not wait if its last connection to the controller ended more than 5 seconds ago. The pod gets the default of its namespace. This is a policy set with all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in it. If the agent knows no policy of the namespace, the pod gets no policy set.
 4. A policy of the namespace does not compile. The controller does not send a pod that this policy selects, and the default of the namespace has no policy set. The policies of a namespace can also be above a [limit](../limits.md#policies-and-services-of-one-namespace). The same then applies to each pod for which the controller has no policy set. The agent does not register such a pod, and the pod stays without a network. A pod that runs keeps its last policy set, but it is not an attested [declassifier](../guides/declassification.md).
 
 An agent that never had a configuration registers only these pods, without a policy set:
 
-* the pods in the namespace of Laminar and in the namespaces of `agent.bootstrapNamespaces`. The default is `kube-system`. The controller, the CNI, and the cluster DNS can thus start on a new cluster.
+* the pods in the namespace of Rhodamine and in the namespaces of `agent.bootstrapNamespaces`. The default is `kube-system`. The controller, the CNI, and the cluster DNS can thus start on a new cluster.
 * the pods that have a running container when the agent loads the programs into the kernel. An installation thus does not stop them. They get their policy set after the first configuration arrives.
 
 The container runtime can give the address of a stopped pod to a new pod while the stopped pod still exists in the API. If two pods have the same address, the kernel uses the label of the pod that runs.
@@ -191,7 +191,7 @@ A different process in the same network namespace can take one of the ports whil
 
 A packet that goes directly to a governed pod has no space for a label. The kernel thus permits it only if the sender has no label. A pod with a label can send TCP to a governed pod through the tunnel of the wire proxy, but it cannot send UDP.
 
-If the CNI has a Geneve device, Laminar can add the label to each packet that is not TCP as a Geneve option. With TCP, only the wire proxy carries a label. The option makes a packet 32 bytes larger, so [the MTU of the pods must be lower](../limits.md#traffic-between-governed-pods). The program runs at the Geneve device of the node. The option has an authentication tag, so a sender on the underlay network cannot forge it. The receiver joins the label before the pod gets the packet.
+If the CNI has a Geneve device, Rhodamine can add the label to each packet that is not TCP as a Geneve option. With TCP, only the wire proxy carries a label. The option makes a packet 32 bytes larger, so [the MTU of the pods must be lower](../limits.md#traffic-between-governed-pods). The program runs at the Geneve device of the node. The option has an authentication tag, so a sender on the underlay network cannot forge it. The receiver joins the label before the pod gets the packet.
 
 This needs Linux 6.6 and `agent.geneve: true`, and each node reports if it can do it. The kernel then permits a direct packet with a label if both nodes use the option. Such a receiver also drops a packet that comes from a governed pod of such a sender without a correct option. The kernel gives a direct packet to a pod only if a correct option from the same address arrived in the last second. A receiver that lost its programs thus cannot use an old label for a longer time. See [New Geneve device of the CNI](../limits.md#new-geneve-device-of-the-cni).
 
@@ -210,7 +210,7 @@ sequenceDiagram
     participant WB as wire proxy, node B
     participant S as Server application
     C->>WA: Request. The kernel changes the destination.
-    Note over WA: Removes x-laminar-* headers<br/>Finds the lease, the method, and the MCP tool<br/>Compares the label with the guards
+    Note over WA: Removes x-rhodamine-* headers<br/>Finds the lease, the method, and the MCP tool<br/>Compares the label with the guards
     WA->>WB: Opens a TLS 1.3 tunnel, sends its label
     Note over WB: Checks that the key belongs to<br/>the node of the client address
     WA->>WB: Request with an envelope
@@ -227,7 +227,7 @@ sequenceDiagram
 
 1. The proxy accepts the connection and reads the original destination from its socket. It resets a connection that has none.
 2. It finds the protocol from the first bytes: HTTP/1, HTTP/2, TLS, or a protocol that it does not know. A server can speak first, so the proxy opens the connection to the server before it knows the protocol. The guards of the destination must accept the label for each type of traffic. The proxy does this immediately for a server that is not a governed pod, and after 10 milliseconds without data for a governed pod.
-3. For each HTTP request, it removes all `x-laminar-*` headers of the application. It keeps the value of `x-laminar-lease`, which selects the [lease](../guides/context-leases.md).
+3. For each HTTP request, it removes all `x-rhodamine-*` headers of the application. It keeps the value of `x-rhodamine-lease`, which selects the [lease](../guides/context-leases.md).
 4. It reads the label and compares it with each guard of the destination. If a guard does not accept the label, the proxy answers with HTTP 403, or sends the request to a [declassifier](../guides/declassification.md).
 5. It selects an endpoint of the Service and connects to it from the network namespace of the pod. The server thus sees the address of the pod, and a NetworkPolicy continues to apply. If the pod is new, the node of the server possibly does not know its address, and the application answers in place of the proxy. The proxy sends no data in this condition, and tries again for about 3 seconds.
 6. It compares the label again, because the connection took time, and sends the request. If the destination is in the cluster, it adds an [envelope](../internals/envelope.md) with the label. An envelope binds a label to one message. It does not send labels to destinations outside the cluster.
@@ -254,7 +254,7 @@ A client without a policy connects directly to the server, except in `ContextLea
 
 | Component | Continues | Stops |
 | :--- | :--- | :--- |
-| controller | All labels and guards. The agents keep the last configuration, also after a restart, because they have a copy in `/run/laminar`. | Changes of policies, Services, and pod addresses do not arrive. After 5 seconds, a new pod gets the default of its namespace. The status of objects does not change. |
+| controller | All labels and guards. The agents keep the last configuration, also after a restart, because they have a copy in `/run/rhodamine`. | Changes of policies, Services, and pod addresses do not arrive. After 5 seconds, a new pod gets the default of its namespace. The status of objects does not change. |
 | agent | All labels and guards of registered pods, and the wire proxy with its last configuration | New pods have no network. Events are not exported. Changes do not arrive. A declassifier cannot lower a label, because only the agent knows its image. |
 | wire proxy | The kernel checks, and all direct flows | The flows that need the proxy fail, and open connections through it end. See [Failure mode](policies.md#failure-mode) for `FailOpenWithAlert`. |
 | enforcer | The Envoy filter, with its last configuration | A gateway with `ext_authz` denies all requests. |
@@ -274,7 +274,7 @@ The proxy keeps its keys, leases, and connections only in memory. When it receiv
 
 A new agent replaces each program in one step, and the maps stay. Pods keep their labels, and open connections continue. If the memory layout of a map changed, the agent copies the map. The old and the new programs run together until the copy is complete.
 
-The programs also continue to run when the DaemonSet `node` does not exist. `helm uninstall` thus starts a Job that removes them from each node before Helm deletes the DaemonSet. After that, the pods have no labels and no guards. See [Remove Laminar](../operations/upgrade.md#remove-laminar).
+The programs also continue to run when the DaemonSet `node` does not exist. `helm uninstall` thus starts a Job that removes them from each node before Helm deletes the DaemonSet. After that, the pods have no labels and no guards. See [Remove Rhodamine](../operations/upgrade.md#remove-rhodamine).
 
 ## Capabilities of a node
 
@@ -286,7 +286,7 @@ The agent examines the kernel at its start and does not compare version numbers.
 | `TaskScope` | Process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
 | Geneve | `tcx`, which is in Linux 6.6 | A pod with a label cannot send UDP to a governed pod. |
 
-All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF (the type information of the kernel). The command `laminarctl check` examines a cluster before the installation.
+All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF (the type information of the kernel). The command `rhodaminectl check` examines a cluster before the installation.
 
 ## Related documents
 

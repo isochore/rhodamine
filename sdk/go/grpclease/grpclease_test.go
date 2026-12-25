@@ -13,8 +13,8 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/isoyuki/laminar/sdk/go/grpclease"
-	"github.com/isoyuki/laminar/sdk/go/lease"
+	"github.com/isochore/rhodamine/sdk/go/grpclease"
+	"github.com/isochore/rhodamine/sdk/go/lease"
 )
 
 // service runs one function for unary calls and for streams. The answer is an

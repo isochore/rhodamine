@@ -15,7 +15,7 @@ use crate::cloudevents::from_base64;
 use crate::jsonrpc::parse;
 use crate::kafka::{MessageHooks, TWO_ENVELOPES};
 
-const HEADER: &str = "x-laminar-flow-bin";
+const HEADER: &str = "x-rhodamine-flow-bin";
 const VERSION: &str = "NATS/1.0";
 const MAX_LINE: usize = 64 << 10;
 const MAX_PAYLOAD: usize = 64 << 20;
@@ -568,7 +568,7 @@ mod tests {
                 message(
                     "HPUB",
                     "b",
-                    &["X-Laminar-Flow-Bin : Zm9y", "ce-id: 7", "K:v"],
+                    &["X-Rhodamine-Flow-Bin : Zm9y", "ce-id: 7", "K:v"],
                     "",
                 ),
                 message("HPUB", "b", &["ce-id: 7", "K:v", &b], ""),
@@ -724,7 +724,7 @@ mod tests {
         let hooks = Recorder::default();
         let delivered = [
             message("HMSG", "b 1", &[&envelope("other", "", b"x")], "x"),
-            message("HMSG", "b 1", &["x-laminar-flow-bin: !"], "x"),
+            message("HMSG", "b 1", &["x-rhodamine-flow-bin: !"], "x"),
             message("HMSG", "b 1", &["ce-id: undecided"], "x"),
             message(
                 "HMSG",
@@ -750,7 +750,7 @@ mod tests {
 
     #[tokio::test]
     async fn fails_closed() {
-        let break_in_value = message("HPUB", "a", &["K: v\nx-laminar-flow-bin: Zm9y"], "");
+        let break_in_value = message("HPUB", "a", &["K: v\nx-rhodamine-flow-bin: Zm9y"], "");
         let trace = message("HPUB", "a", &["K: secret", "Nats-Trace-Dest: b"], "");
         let no_headers = "INFO {\"headers\":false,\"max_payload\":1}\r\n";
         for (case, from_client, from_server) in [
@@ -833,7 +833,7 @@ mod tests {
                 CONNECT, "PUB a 2\r\nhi\r\n", "HPUB a 12 12\r\nNATS/1.0\r\n\r\n\r\n", "HPUB",
                 "MSG a 1 2\r\nhi\r\n", "HMSG a 1 12 13\r\nNATS/1.0\r\n\r\nx\r\n", "INFO {}\r\n",
                 " ", "\r\n", "\n", "NATS/1.0", ":", "0", "9", "-1", "+OK", "\u{e9}", INFO,
-                "x-laminar-flow-bin: Zm9y\r\n", "a", "\t", "PUB a 9\r\n{\"\\\"{}\":[\r\n",
+                "x-rhodamine-flow-bin: Zm9y\r\n", "a", "\t", "PUB a 9\r\n{\"\\\"{}\":[\r\n",
             ]), 0..16),
         ) {
             let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();

@@ -3,18 +3,18 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: laminar-controller
+  name: rhodamine-controller
 rules:
-  - apiGroups: [laminar.yukiku.me]
+  - apiGroups: [rhodamine.isochore.github.io]
     resources: [flowlatticepolicies, declassifierbindings, compartmentdictionaries]
     verbs: [get, list, watch]
-  - apiGroups: [laminar.yukiku.me]
+  - apiGroups: [rhodamine.isochore.github.io]
     resources: [flowlatticepolicies/status, declassifierbindings/status, compartmentdictionaries/status]
     verbs: [patch]
-  - apiGroups: [laminar.yukiku.me]
+  - apiGroups: [rhodamine.isochore.github.io]
     resources: [flownodes]
     verbs: [get, list, watch, create, delete]
-  - apiGroups: [laminar.yukiku.me]
+  - apiGroups: [rhodamine.isochore.github.io]
     resources: [flownodes/status]
     verbs: [update]
   - apiGroups: [""]
@@ -35,7 +35,7 @@ rules:
     verbs: [list, create]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [laminar-interception-ca]
+    resourceNames: [rhodamine-interception-ca]
     verbs: [patch, delete]
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
@@ -44,11 +44,11 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: laminar-controller
+  name: rhodamine-controller
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: laminar-controller
+  name: rhodamine-controller
 subjects:
   - kind: ServiceAccount
     name: controller

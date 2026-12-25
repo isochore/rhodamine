@@ -30,17 +30,17 @@ const (
 func cleanupCommand(o *options) *cobra.Command {
 	var timeout time.Duration
 	c := &cobra.Command{
-		Use: "cleanup", Short: "Remove the pinned programs from each node, before the removal of Laminar", Args: cobra.NoArgs,
+		Use: "cleanup", Short: "Remove the pinned programs from each node, before the removal of Rhodamine", Args: cobra.NoArgs,
 		Long: `Remove the pinned programs and maps from each node.
 
 Without this step, the kernel continues to enforce the last rules after the
-removal of Laminar. The command replaces the pods of the DaemonSet with pods that
+removal of Rhodamine. The command replaces the pods of the DaemonSet with pods that
 only remove the programs, so all enforcement stops. When all nodes are clean, it
 deletes the DaemonSet. If a node is not clean in time, the DaemonSet stays, and a
 second run continues.
 
 "helm uninstall" runs this command before it removes the release. If that failed,
-"helm rollback" to the last revision starts Laminar again. If you ran the command
+"helm rollback" to the last revision starts Rhodamine again. If you ran the command
 yourself, "helm upgrade" does the same.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kube, _, err := o.connect(cmd.ErrOrStderr())

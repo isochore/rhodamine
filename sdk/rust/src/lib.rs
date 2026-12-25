@@ -10,7 +10,7 @@ use tower_layer::Layer;
 use tower_service::Service;
 
 /// The HTTP header and the gRPC metadata key of a lease.
-pub const LEASE_HEADER: HeaderName = HeaderName::from_static("x-laminar-lease");
+pub const LEASE_HEADER: HeaderName = HeaderName::from_static("x-rhodamine-lease");
 
 tokio::task_local! {
     static LEASE: Option<HeaderValue>;

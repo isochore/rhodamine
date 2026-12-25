@@ -24,9 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// TokenAudience is the audience of the ServiceAccount tokens that the controller
+// Audience is the audience of the ServiceAccount tokens that the controller
 // accepts.
-const TokenAudience = "laminar-controller"
+const Audience = "rhodamine-controller"
 
 // Claims of a ServiceAccount token that is bound to a pod.
 const (
@@ -75,12 +75,12 @@ func tokenAuthenticator(c client.Client, live client.Reader, opts Options) authe
 		if !ok || token == "" {
 			return identity{}, errUnauthenticated
 		}
-		review := &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{TokenAudience}}}
+		review := &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{Audience}}}
 		if err := c.Create(ctx, review); err != nil {
 			slog.ErrorContext(ctx, "the API server did not review a token", "error", err)
 			return identity{}, status.Error(codes.Unavailable, "the controller cannot review the token now")
 		}
-		if !review.Status.Authenticated || !slices.Contains(review.Status.Audiences, TokenAudience) {
+		if !review.Status.Authenticated || !slices.Contains(review.Status.Audiences, Audience) {
 			return identity{}, errUnauthenticated
 		}
 		account, ok := strings.CutPrefix(review.Status.User.Username, prefix)
@@ -121,7 +121,7 @@ func boundPod(ctx context.Context, live client.Reader, namespace, account string
 }
 
 // spiffeAuthenticator reads the identity from the SVID that the TLS handshake
-// verified: /laminar/node/<node> or /laminar/gateway in the trust domain.
+// verified: /rhodamine/node/<node> or /rhodamine/gateway in the trust domain.
 func spiffeAuthenticator(ctx context.Context) (identity, error) {
 	id, ok := grpccredentials.PeerIDFromContext(ctx)
 	if !ok {
@@ -135,10 +135,10 @@ func spiffeAuthenticator(ctx context.Context) (identity, error) {
 }
 
 func identityFromPath(path string) (identity, error) {
-	if path == "/laminar/gateway" {
+	if path == "/rhodamine/gateway" {
 		return identity{gateway: true}, nil
 	}
-	node, ok := strings.CutPrefix(path, "/laminar/node/")
+	node, ok := strings.CutPrefix(path, "/rhodamine/node/")
 	if !ok {
 		return identity{}, errors.New("the SPIFFE ID is not a node or a gateway")
 	}

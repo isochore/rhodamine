@@ -12,7 +12,7 @@ import (
 
 // The reference must have each value of the chart one time, with its default.
 func TestReference(t *testing.T) {
-	values, err := os.ReadFile("laminar/values.yaml")
+	values, err := os.ReadFile("rhodamine/values.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

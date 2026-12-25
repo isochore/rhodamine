@@ -25,9 +25,9 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
-	"github.com/isoyuki/laminar/pkg/configstream"
-	"github.com/isoyuki/laminar/pkg/datapath"
+	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
+	"github.com/isochore/rhodamine/pkg/datapath"
 )
 
 const (
@@ -46,8 +46,8 @@ const (
 type Options struct {
 	Node, PodUID, Version string
 	Controller            configstream.Options
-	StateDir              string // /run/laminar
-	PinPath               string // /sys/fs/bpf/laminar
+	StateDir              string // /run/rhodamine
+	PinPath               string // /sys/fs/bpf/rhodamine
 	CgroupRoot            string
 	KubeletDir            string // /var/lib/kubelet
 	RuntimeSocket         string
