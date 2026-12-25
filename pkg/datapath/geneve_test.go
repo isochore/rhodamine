@@ -495,9 +495,8 @@ func TestGeneveLateRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		receiver.mustReceive(t, "data")
-		var got coreTask
-		if err := b.core.Maps[coreMapTasks].Lookup(uint32(reader.pid), &got); err != nil || got.Label.lattice() != secret {
-			t.Errorf("packet %s: the label of the process = %+v, %v, want %+v", when, got.Label, err, secret)
+		if got, err := b.taskLabel(reader); err != nil || got != secret {
+			t.Errorf("packet %s: the label of the process = %+v, %v, want %+v", when, got, err, secret)
 		}
 	}
 }

@@ -209,7 +209,7 @@ For a connection that the wire proxy accepted, the program `node_client` does th
 
 ## TaskScope
 
-In `TaskScope`, the subject is a process with all its threads. The label of a process is the join of its entry in `tasks` and the label of the pod in `labels`.
+In `TaskScope`, the subject is a process with all its threads. The label of a process is the join of its entry in `tasks` and the label of the pod in `labels`. The key of the entry contains the start time, because a new process can get the ID of a process that ended.
 
 Network data arrives without a process: the kernel puts it into the queue of a socket, and a process reads it later. The programs thus keep a label for each socket:
 

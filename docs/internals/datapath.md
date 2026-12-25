@@ -51,7 +51,7 @@ All maps are pinned in `/sys/fs/bpf/laminar`. Addresses in keys have 16 bytes, a
 | `listeners` | Socket hash, 4,096 | Address of a pod | Inbound listener of the wire proxy |
 | `heartbeat` | Array, memory-mapped, 1 | | Last time that the wire proxy was active |
 | `volumes` | Hash, 16,384 | Cgroup ID, device number | Label |
-| `tasks` | Hash, 131,072 | Process ID | Label of the process |
+| `tasks` | Hash, 131,072 | Process ID and start time of the process | Label of the process |
 | `task_socks` | Hash, 262,144 | Socket cookie | Labels of the sent and of the received data, reader, flags |
 | `flow_labels` | Hash, 262,144 | Socket cookie, direction | Label of the data between a process and the wire proxy |
 | `moves` | Array, 1 | | Number of times that compartments moved to different bits |

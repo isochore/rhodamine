@@ -367,7 +367,7 @@ func TestMoveCompartments(t *testing.T) {
 			lookup(&v)
 			return []coreLabel{v.All, v.Direct}
 		}},
-		{coreMapTasks, uint32(1), coreTask{Label: old}, func(lookup func(any)) []coreLabel {
+		{coreMapTasks, uint64(1), coreTask{Label: old}, func(lookup func(any)) []coreLabel {
 			var v coreTask
 			lookup(&v)
 			return []coreLabel{v.Label}

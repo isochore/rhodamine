@@ -196,9 +196,8 @@ func testService(t *testing.T, remote bool) {
 		from := worker.listen(t, unix.SOCK_DGRAM, client.v4, 0)
 		s.reply(t, secret, s.ask(t, from))
 		from.mustReceive(t, "reply")
-		var got coreTask
-		if err := a.core.Maps[coreMapTasks].Lookup(uint32(worker.pid), &got); err != nil || got.Label.lattice() != secret {
-			t.Errorf("the label of the process = %+v, %v, want %+v", got.Label, err, secret)
+		if got, err := a.taskLabel(worker); err != nil || got != secret {
+			t.Errorf("the label of the process = %+v, %v, want %+v", got, err, secret)
 		}
 		s.want(t, lattice.Bottom, secret)
 	})

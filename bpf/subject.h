@@ -129,6 +129,21 @@ static __always_inline __u32 current_tgid(void)
 	return bpf_get_current_pid_tgid() >> 32;
 }
 
+/*
+ * A new process can get the number of a process that ended, so the key also has the start
+ * time. The number has 22 bits. The start time has 42 bits, in units of 2^20 ns. Each
+ * thread has its own start time, but exec gives the one of the leader to a new leader.
+ */
+static __always_inline __u64 task_key(const struct task_struct *task)
+{
+	return task->group_leader->start_boottime >> 20 << 22 | task->tgid;
+}
+
+static __always_inline __u64 current_task_key(void)
+{
+	return task_key(bpf_get_current_task_btf());
+}
+
 /* The label of the calling process. Returns -1 if the slot does not exist. */
 static __always_inline int process_label(const struct pod *pod, struct label *out)
 {
@@ -139,8 +154,8 @@ static __always_inline int process_label(const struct pod *pod, struct label *ou
 		return -1;
 	merge(out, &l->all);
 	if (pod->flags & POD_TASK_SCOPE) {
-		__u32 tgid = current_tgid();
-		struct task *task = bpf_map_lookup_elem(&tasks, &tgid);
+		__u64 key = current_task_key();
+		struct task *task = bpf_map_lookup_elem(&tasks, &key);
 
 		if (task)
 			merge(out, &task->label);

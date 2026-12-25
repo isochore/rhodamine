@@ -124,6 +124,8 @@ struct signal_struct {
 
 struct task_struct {
 	__u32 tgid;
+	struct task_struct *group_leader;
+	__u64 start_boottime;
 	struct nsproxy *nsproxy;
 	struct signal_struct *signal;
 };

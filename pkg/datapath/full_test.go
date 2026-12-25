@@ -132,7 +132,7 @@ func TestFullTaskSocksOnAccept(t *testing.T) {
 func TestFullTasks(t *testing.T) {
 	n, p, source, _ := taskNode(t)
 	client, remote := open(t, p.process, source, unix.SOCK_STREAM)
-	fill(t, n.core.Maps[coreMapTasks], func(i uint32) uint32 { return i + 1<<30 })
+	fill(t, n.core.Maps[coreMapTasks], func(i uint32) uint64 { return uint64(i) })
 	if err := remote.send("secret"); err != nil {
 		t.Fatal(err)
 	}

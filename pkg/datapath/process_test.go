@@ -265,6 +265,8 @@ func execute(c Call, r *Result) (err error) {
 			return err
 		}
 		go func() { _ = cmd.Wait() }()
+	case "exec":
+		return execFromThread(c.Path)
 	case "run":
 		return runProgram(c, r)
 	case "node_client":
@@ -273,6 +275,23 @@ func execute(c Call, r *Result) (err error) {
 		return fmt.Errorf("unknown operation %q", c.Op)
 	}
 	return nil
+}
+
+// execFromThread starts the test binary again in this process. The thread that calls
+// exec is not the first one, so the kernel makes it the new leader of the process.
+func execFromThread(path string) error {
+	failed := make(chan error)
+	var start func()
+	start = func() {
+		runtime.LockOSThread()
+		if unix.Gettid() == os.Getpid() {
+			go start()
+			select {}
+		}
+		failed <- unix.Exec("/proc/self/exe", []string{"test"}, []string{controlEnv + "=" + path})
+	}
+	go start()
+	return <-failed
 }
 
 type reader int

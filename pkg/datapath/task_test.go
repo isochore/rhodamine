@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -58,6 +59,26 @@ func open(t *testing.T, p, server *process, typ int) (client, remote *sock) {
 	return client, remote
 }
 
+// isTask reports whether key is the one of a process in tasks.
+func isTask(key uint64, p *process) bool {
+	const pidBits = 22
+	return key&(1<<pidBits-1) == uint64(p.pid)
+}
+
+// taskLabel returns ebpf.ErrKeyNotExist if the process has no entry.
+func (n *node) taskLabel(p *process) (l lattice.Label, err error) {
+	err = ebpf.ErrKeyNotExist
+	if _, e := matches(n.core.Maps[coreMapTasks], func(key *uint64, t *coreTask) bool {
+		if isTask(*key, p) {
+			l, err = t.Label.lattice(), nil
+		}
+		return false
+	}); e != nil {
+		return l, e
+	}
+	return l, err
+}
+
 func TestTaskScope(t *testing.T) {
 	n, p, source, sink := taskNode(t)
 	for _, tt := range []struct {
@@ -106,7 +127,7 @@ func TestTaskScopeBlockedReader(t *testing.T) {
 		go func() { received <- worker.do(Call{Op: "recvmsg", FD: client.fd}) }()
 		eventually(t, "the reader", func() bool {
 			found, err := matches(n.core.Maps[coreMapTaskSocks], func(_ *uint64, s *coreTaskSock) bool {
-				return s.Reader == uint32(worker.pid)
+				return isTask(s.Reader, worker)
 			})
 			return err == nil && len(found) == 1
 		})
@@ -122,6 +143,66 @@ func TestTaskScopeBlockedReader(t *testing.T) {
 		if canSend(t, worker, sink) {
 			t.Errorf("type %d: the process that has the data can send it", typ)
 		}
+	}
+}
+
+// The number of a reader that ended can belong to a different process when the next data arrives.
+func TestTaskScopeReusedNumber(t *testing.T) {
+	const lastPID = "/proc/sys/kernel/ns_last_pid"
+	if _, err := os.Stat(lastPID); err != nil {
+		t.Skip("the kernel cannot select the number of a process")
+	}
+	n, p, source, sink := taskNode(t)
+	for _, parent := range []*pod{p, n.governed(t, "other", TaskScope)} {
+		client, remote := open(t, p.process, source, unix.SOCK_STREAM)
+		reader := p.spawn(t)
+		inherited := reader.must(t, Call{Op: "inherit", FD: client.fd, Value: p.pid}).N
+		if err := reader.do(Call{Op: "recvmsg", FD: inherited, Timeout: silence}).err(); !errors.Is(err, unix.EAGAIN) {
+			t.Fatalf("recvmsg() without data = %v", err)
+		}
+		if err := unix.Kill(reader.pid, unix.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the end of the reader", func() bool { return errors.Is(unix.Kill(reader.pid, 0), unix.ESRCH) })
+
+		var next *process
+		eventually(t, "a process with the same number", func() bool {
+			if err := os.WriteFile(lastPID, []byte(strconv.Itoa(reader.pid-1)), 0); err != nil {
+				t.Fatal(err)
+			}
+			next = parent.spawn(t)
+			return next.pid == reader.pid
+		})
+		idle := next.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+		next.do(Call{Op: "recvmsg", FD: idle.fd, Timeout: silence})
+		if err := remote.send("secret"); err != nil {
+			t.Fatal(err)
+		}
+		client.mustReceive(t, "secret")
+		if !canSend(t, next, sink) {
+			t.Errorf("a new process of the pod %s got the label of data that it did not receive", parent.name)
+		}
+	}
+}
+
+func TestTaskScopeExec(t *testing.T) {
+	_, p, source, sink := taskNode(t)
+	worker := p.spawn(t)
+	client, remote := open(t, worker, source, unix.SOCK_STREAM)
+	if err := remote.send("secret"); err != nil {
+		t.Fatal(err)
+	}
+	client.mustReceive(t, "secret")
+	replaced := control(t, "new program", func(path string) error {
+		worker.do(Call{Op: "exec", Path: path})
+		return nil
+	})
+	if replaced.pid != worker.pid {
+		t.Fatalf("the number of the process = %d, want %d", replaced.pid, worker.pid)
+	}
+	replaced.netns, replaced.v4 = worker.netns, worker.v4
+	if canSend(t, replaced, sink) {
+		t.Error("the process can send after exec()")
 	}
 }
 
@@ -534,7 +615,7 @@ func TestLeaveTaskScopeWithData(t *testing.T) {
 			go func() { received <- p.do(Call{Op: "recvmsg", FD: client.fd}) }()
 			eventually(t, "the reader", func() bool {
 				found, err := matches(n.core.Maps[coreMapTaskSocks], func(_ *uint64, s *coreTaskSock) bool {
-					return s.Reader == uint32(p.pid)
+					return isTask(s.Reader, p.process)
 				})
 				return err == nil && len(found) == 1
 			})
@@ -580,7 +661,7 @@ func TestTaskScopeCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.mustReceive(t, "secret")
-	if err := n.core.Maps[coreMapTasks].Lookup(uint32(worker.pid), &coreTask{}); err != nil {
+	if _, err := n.taskLabel(worker); err != nil {
 		t.Fatalf("the label of the process: %v", err)
 	}
 	if err := unix.Kill(worker.pid, unix.SIGKILL); err != nil {
@@ -592,7 +673,7 @@ func TestTaskScopeCleanup(t *testing.T) {
 		return n.core.Maps[coreMapTaskSocks].Iterate().Next(&cookie, &state)
 	}
 	eventually(t, "the end of the entries", func() bool {
-		err := n.core.Maps[coreMapTasks].Lookup(uint32(worker.pid), &coreTask{})
+		_, err := n.taskLabel(worker)
 		return errors.Is(err, ebpf.ErrKeyNotExist) && !hasSockets()
 	})
 

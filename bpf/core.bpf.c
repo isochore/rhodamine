@@ -1296,14 +1296,16 @@ int BPF_PROG(file_open, struct file *file)
 SEC("tp_btf/sched_process_fork")
 int BPF_PROG(process_fork, struct task_struct *parent, struct task_struct *child)
 {
-	__u32 from = parent->tgid, to = child->tgid;
+	__u64 from, to;
 	struct task *task, copy = {};
 	struct remote none = {};
 	struct subject s;
 	bool full;
 
-	if (from == to)
+	if (parent->tgid == child->tgid)
 		return 0;
+	from = task_key(parent);
+	to = task_key(child);
 	task = bpf_map_lookup_elem(&tasks, &from);
 	if (!task)
 		return 0;
@@ -1312,17 +1314,19 @@ int BPF_PROG(process_fork, struct task_struct *parent, struct task_struct *child
 	merge(&copy.label, &task->label);
 	full = bpf_map_update_elem(&tasks, &to, &copy, BPF_ANY);
 	if (find_governed(&s) && (full || (s.pod.flags & POD_TASK_JOIN)))
-		join_pod(&s, &copy.label, &none, 0, from);
+		join_pod(&s, &copy.label, &none, 0, parent->tgid);
 	return 0;
 }
 
 SEC("tp_btf/sched_process_exit")
 int BPF_PROG(process_exit, struct task_struct *task)
 {
-	__u32 tgid = task->tgid;
+	__u64 key;
 
-	if (!task->signal->live.counter)
-		bpf_map_delete_elem(&tasks, &tgid);
+	if (task->signal->live.counter)
+		return 0;
+	key = task_key(task);
+	bpf_map_delete_elem(&tasks, &key);
 	return 0;
 }
 
@@ -1393,7 +1397,7 @@ static long move_pod(void *map, const __u32 *slot, struct pod_label *l, void *ct
 	return 0;
 }
 
-static long move_task(void *map, const __u32 *tgid, struct task *t, void *ctx)
+static long move_task(void *map, const __u64 *key, struct task *t, void *ctx)
 {
 	move_compartments_of(&t->label);
 	return 0;

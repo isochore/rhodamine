@@ -207,9 +207,10 @@ type coreTaskSock struct {
 	_         structs.HostLayout
 	Sent      coreLabel
 	Received  coreLabel
-	Reader    uint32
-	Flags     uint32
+	Reader    uint64
 	Initiator uint64
+	Flags     uint32
+	Pad       uint32
 }
 
 type coreThrottleKey struct {

@@ -25,22 +25,22 @@ static __always_inline struct task_sock *task_sock_get(__u64 cookie)
 	return bpf_map_lookup_elem(&task_socks, &cookie);
 }
 
-static __always_inline struct task *task_get(const struct subject *s, __u32 tgid)
+static __always_inline struct task *task_get(const struct subject *s, __u64 key)
 {
-	struct task *t = bpf_map_lookup_elem(&tasks, &tgid), new = {.cgroup_id = s->cgroup_id};
+	struct task *t = bpf_map_lookup_elem(&tasks, &key), new = {.cgroup_id = s->cgroup_id};
 
 	if (t)
 		return t;
 	new.label = bottom;
-	bpf_map_update_elem(&tasks, &tgid, &new, BPF_NOEXIST);
-	return bpf_map_lookup_elem(&tasks, &tgid);
+	bpf_map_update_elem(&tasks, &key, &new, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&tasks, &key);
 }
 
 /* Joins src into the calling process, or into its pod if the pod is not in TaskScope. */
 static __always_inline int join_current(const struct subject *s, const struct label *src, const struct remote *from)
 {
 	bool in_task = (s->pod.flags & (POD_TASK_SCOPE | POD_TASK_JOIN)) == POD_TASK_SCOPE;
-	struct task *t = in_task ? task_get(s, current_tgid()) : NULL;
+	struct task *t = in_task ? task_get(s, current_task_key()) : NULL;
 
 	if (!t)
 		return join_pod(s, src, from, 0, current_tgid());
@@ -55,7 +55,7 @@ static __always_inline int assign_received(const struct subject *s, struct task_
 					   const struct remote *from)
 {
 	struct task *task;
-	__u32 reader;
+	__u64 reader;
 
 	if (join(&t->received, src) < 0)
 		return -1;
@@ -75,19 +75,19 @@ static __always_inline int assign_received(const struct subject *s, struct task_
  */
 static __always_inline void set_reader(const struct subject *s, struct task_sock *t)
 {
-	__u32 tgid = current_tgid(), old = READ_ONCE(t->reader);
+	__u64 key = current_task_key(), old = READ_ONCE(t->reader);
 
-	if (!task_get(s, tgid)) {
+	if (!task_get(s, key)) {
 		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
 		return;
 	}
-	if (old == tgid)
+	if (old == key)
 		return;
 	if (old && bpf_map_lookup_elem(&tasks, &old)) {
 		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
 		return;
 	}
-	if (__sync_val_compare_and_swap(&t->reader, old, tgid) != old)
+	if (__sync_val_compare_and_swap(&t->reader, old, key) != old)
 		__sync_fetch_and_or(&t->flags, TASK_SOCK_SHARED);
 }
 

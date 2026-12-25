@@ -101,7 +101,7 @@ func (d *Datapath) joinTasks(cgroupID uint64, slot uint32) error {
 	if err := waitForPrograms(); err != nil {
 		return err
 	}
-	if _, err := matches(d.core.Maps[coreMapTasks], func(_ *uint32, t *coreTask) bool {
+	if _, err := matches(d.core.Maps[coreMapTasks], func(_ *uint64, t *coreTask) bool {
 		if t.CgroupId == cgroupID {
 			d.Join(slot, t.Label.lattice())
 		}

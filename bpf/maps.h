@@ -62,9 +62,10 @@ enum task_sock_flag {
 struct task_sock {
 	struct label sent;     /* join of the labels of the processes that sent data */
 	struct label received; /* join of the labels of the data */
-	__u32 reader;	       /* process that reads the socket */
-	__u32 flags;	       /* enum task_sock_flag */
+	__u64 reader;	       /* key in tasks of the process that reads the socket */
 	__u64 initiator;       /* cookie of the socket that started the flow with wire; 0 = no flow */
+	__u32 flags;	       /* enum task_sock_flag */
+	__u32 pad;
 };
 
 /* The pods of a connection between the Unix sockets of two pods. */
@@ -193,12 +194,12 @@ struct {
 	__type(value, __u64);
 } lost_events SEC(".maps");
 
-/* The processes that received data. The key is the TGID. */
+/* The processes that received data. task_key makes the key. */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1 << 17);
-	__type(key, __u32);
+	__type(key, __u64);
 	__type(value, struct task);
 } tasks SEC(".maps");
 
