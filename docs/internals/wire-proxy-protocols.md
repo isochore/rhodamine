@@ -207,7 +207,7 @@ NATS has text lines. The proxy reads the line, the headers, and the payload of e
 
 | Direction | Message | Handling |
 | :--- | :--- | :--- |
-| Client to server | `PUB`, `HPUB` | Changes `PUB` to `HPUB`, removes all envelopes, and adds one. Closes the connection if the message asks JetStream for data without headers. |
+| Client to server | `PUB`, `HPUB` | Changes `PUB` to `HPUB`, removes all envelopes, and adds one. Closes the connection if the message asks JetStream for data without headers, or asks for a trace. |
 | Server to client | `MSG`, `HMSG` | Verifies the envelope, and joins its label. The envelope stays in the message. Drops the message if the envelope is not valid. |
 | Server to client | `INFO` | Reduces `max_payload` by 2,048 bytes, so that the envelope has space |
 | Client to server | `CONNECT` | Requires headers |

@@ -132,7 +132,7 @@ async fn publish(
             "PUB" | "HPUB" => {
                 let message = Message::read(&mut client, args, op == "HPUB", hooks).await?;
                 let headers = Headers::parse(&message.headers)?;
-                check_request(message.subject, &message.payload)
+                check_request(&message, &headers)
                     .inspect_err(|error| tracing::warn!(%error, "NATS request refused"))?;
                 let topic = headers.subject.unwrap_or(message.subject);
                 let digest = Sha256::digest(&message.payload).into();
@@ -190,15 +190,19 @@ async fn deliver(
     Ok(client.shutdown().await?)
 }
 
-/// Refuses a request for stored messages without their headers, which have the envelopes.
-fn check_request(subject: &str, payload: &[u8]) -> Result<()> {
+/// Refuses a message that makes the server send data without its envelope.
+fn check_request(message: &Message, headers: &Headers) -> Result<()> {
     ensure!(
-        is_permitted(subject),
+        !headers.has_trace,
+        "the header Nats-Trace-Dest is not permitted"
+    );
+    ensure!(
+        is_permitted(message.subject),
         "the JetStream operation is not permitted"
     );
     // The server can map each subject to an operation, but it does not change the payload.
     ensure!(
-        !asks_without_headers(payload),
+        !asks_without_headers(&message.payload),
         "a request with no_hdr or deliver_subject is not permitted"
     );
     Ok(())
@@ -421,6 +425,8 @@ struct Headers<'a> {
     event_id: &'a str,
     /// The original subject, if JetStream delivers a stored message on a different subject.
     subject: Option<&'a str>,
+    /// The server copies the headers into an event for a different subject.
+    has_trace: bool,
 }
 
 impl<'a> Headers<'a> {
@@ -451,6 +457,7 @@ impl<'a> Headers<'a> {
             if name == "Nats-Subject" && headers.subject.is_none() {
                 headers.subject = Some(value);
             }
+            headers.has_trace |= name.eq_ignore_ascii_case("Nats-Trace-Dest");
             headers.others.extend([line, "\r\n"]);
         }
         Ok(headers)
@@ -744,6 +751,7 @@ mod tests {
     #[tokio::test]
     async fn fails_closed() {
         let break_in_value = message("HPUB", "a", &["K: v\nx-laminar-flow-bin: Zm9y"], "");
+        let trace = message("HPUB", "a", &["K: secret", "Nats-Trace-Dest: b"], "");
         let no_headers = "INFO {\"headers\":false,\"max_payload\":1}\r\n";
         for (case, from_client, from_server) in [
             ("server without headers", "", no_headers),
@@ -760,6 +768,7 @@ mod tests {
                 INFO,
             ),
             ("line break", &format!("{CONNECT}{break_in_value}"), INFO),
+            ("trace", &format!("{CONNECT}{trace}"), INFO),
             ("bad size", &format!("{CONNECT}HPUB a 9 2\r\nhi\r\n"), INFO),
             (
                 "large size",

@@ -182,6 +182,8 @@ These are the operations of the usual clients for streams, consumers, KV, and ob
 
 The proxy also refuses a message with a JSON object that has the member `no_hdr` or `deliver_subject` at its top level. `no_hdr` asks for a stored message without its headers, and `deliver_subject` for a snapshot. This applies to each subject, because a server can map each subject to the JetStream API. The configuration of a consumer has `deliver_subject` at a lower level, so push consumers operate.
 
+The header `Nats-Trace-Dest` is also not permitted. The server copies all headers of the message into a trace event for the subject in this header, and the event has no envelope.
+
 After a request that is not permitted, the proxy closes the connection and writes the warning `NATS request refused`.
 
 ## CloudEvents over HTTP
