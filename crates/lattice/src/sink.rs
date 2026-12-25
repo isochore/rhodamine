@@ -319,9 +319,11 @@ pub(crate) fn fold_letter(c: char) -> Option<char> {
     (!matches!(c, '_' | '-' | ' ')).then(|| fold_case(c))
 }
 
-/// The two characters outside ASCII are equal to `s` and `k` in Unicode case folding.
+/// The letters outside ASCII are equal to these letters in Unicode case folding, or in
+/// `String.equalsIgnoreCase` of Java.
 pub(crate) fn fold_case(c: char) -> char {
     match c {
+        '\u{130}' | '\u{131}' => 'i',
         '\u{17f}' => 's',
         '\u{212a}' => 'k',
         c => c.to_ascii_lowercase(),

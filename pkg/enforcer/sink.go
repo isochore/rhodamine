@@ -310,10 +310,12 @@ func foldName(name string) string {
 	}, name)
 }
 
-// foldCase returns the lowercase form of an ASCII letter. The two characters outside
-// ASCII are equal to s and k in Unicode case folding.
+// foldCase returns the lowercase form of an ASCII letter. The letters outside ASCII are
+// equal to these letters in Unicode case folding, or in String.equalsIgnoreCase of Java.
 func foldCase(r rune) rune {
 	switch {
+	case r == '\u0130' || r == '\u0131':
+		return 'i'
 	case r == '\u017f':
 		return 's'
 	case r == '\u212a':

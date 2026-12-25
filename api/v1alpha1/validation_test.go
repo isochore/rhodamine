@@ -222,6 +222,7 @@ func TestCreateValidation(t *testing.T) {
 		{"policy_fields", policy, edit{methods, methods + "\n      jsonFields: [{name: mcp_servers}, {name: type, values: [\"web_*\", \"true\"]}]"}, ""},
 		{"policy_fields_with_protocol", policy, edit{methods, "jsonFields: [{name: a}]\n      protocol: NATS"}, "need HTTP"},
 		{"policy_field_of_separators", policy, edit{methods, methods + "\n      jsonFields: [{name: \"_- \"}]"}, "jsonFields"},
+		{"policy_field_not_ascii", policy, edit{methods, methods + "\n      jsonFields: [{name: Überweisung}]"}, "jsonFields"},
 		{"policy_field_value_with_space", policy, edit{methods, methods + "\n      jsonFields: [{name: a, values: [\"a b\"]}]"}, "values"},
 		{"policy_field_twice", policy, edit{methods, methods + "\n      jsonFields: [{name: a}, {name: a}]"}, "Duplicate value"},
 		{"policy_protocol_in_source", policy, edit{sourceMatch, sourceMatch + "\n      protocol: Kafka\n      ports: [9092]"}, ""},

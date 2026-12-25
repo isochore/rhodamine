@@ -326,10 +326,10 @@ spec:
                             properties:
                               name:
                                 description: |-
-                                  Name is the name of the member. The comparison ignores the case, "_", "-", and
-                                  spaces, because some parsers do the same.
+                                  Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",
+                                  and spaces, because some parsers do the same.
                                 maxLength: 128
-                                pattern: '[^ _-]'
+                                pattern: ^[ -~]*[!-,.-^a-~][ -~]*$
                                 type: string
                               values:
                                 description: |-
@@ -598,10 +598,10 @@ spec:
                             properties:
                               name:
                                 description: |-
-                                  Name is the name of the member. The comparison ignores the case, "_", "-", and
-                                  spaces, because some parsers do the same.
+                                  Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",
+                                  and spaces, because some parsers do the same.
                                 maxLength: 128
-                                pattern: '[^ _-]'
+                                pattern: ^[ -~]*[!-,.-^a-~][ -~]*$
                                 type: string
                               values:
                                 description: |-

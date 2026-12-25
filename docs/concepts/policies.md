@@ -221,7 +221,7 @@ The condition matches if the body has one of the members at any depth. Each memb
 
 | Part | Comparison |
 | :--- | :--- |
-| `name` | Without the case, `_`, `-`, and spaces. `mcp_servers` thus also selects `mcpServers`. |
+| `name` | Without the case, `_`, `-`, and spaces. `mcp_servers` thus also selects `mcpServers`. Only ASCII characters are valid, because servers do not agree about the case of other letters. |
 | `values` absent | Each value matches, also `null`. |
 | `values` with a text, `true`, `false`, or `null` | With the wildcards `*` and `?`, and without the case, white space, and control characters |
 | A number in the body | Matches each pattern, because a number has more than one form |

@@ -498,11 +498,11 @@ type MCPToolPattern string
 
 // JSONField selects a member of the objects in a JSON document, at each depth.
 type JSONField struct {
-	// Name is the name of the member. The comparison ignores the case, "_", "-", and
-	// spaces, because some parsers do the same.
+	// Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",
+	// and spaces, because some parsers do the same.
 	//
 	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern=`[^ _-]`
+	// +kubebuilder:validation:Pattern=`^[ -~]*[!-,.-^a-~][ -~]*$`
 	// +required
 	Name string `json:"name"`
 

@@ -544,7 +544,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ | Name is the name of the member. The comparison ignores the case, "_", "-", and<br />spaces, because some parsers do the same. |  | MaxLength: 128 <br />Pattern: `[^ _-]` <br />Required: \{\} <br /> |
+| `name` _string_ | Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",<br />and spaces, because some parsers do the same. |  | MaxLength: 128 <br />Pattern: `^[ -~]*[!-,.-^a-~][ -~]*$` <br />Required: \{\} <br /> |
 | `values` _[JSONValuePattern](#jsonvaluepattern) array_ | Values are the values of the member that the guard applies to. A number matches<br />each pattern, an array matches if one of its elements matches, and an object does<br />not match. If the list is absent, each value matches. |  | MaxItems: 32 <br />MaxLength: 100 <br />MinItems: 1 <br />Pattern: `^[!-~]+$` <br />Optional: \{\} <br /> |
 
 
