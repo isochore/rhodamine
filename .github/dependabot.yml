@@ -12,6 +12,10 @@ updates:
     cooldown: {default-days: 7}
     groups:
       go: {patterns: ["*"]}
+    # controller-runtime operates with only one minor version of these modules, and its update also updates them.
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: [version-update:semver-minor, version-update:semver-major]
   - package-ecosystem: cargo
     directory: /
     schedule: {interval: weekly}
