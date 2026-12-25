@@ -403,6 +403,28 @@ func TestDNSFromTwoAddresses(t *testing.T) {
 	n.mustHaveNoFlow(t, "after close()")
 }
 
+// Two threads can send from one socket at the same time, each with its own source address.
+func TestDNSFromTwoThreads(t *testing.T) {
+	n, p, w := redirectNode(t)
+	n.proxy(t, w, unix.SOCK_DGRAM, loopback4, wireDNSPort)
+	client := p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+	var group sync.WaitGroup
+	for thread := range 2 {
+		group.Go(func() {
+			r := p.do(Call{
+				Op: "scatter", FD: client.fd, Family: unix.AF_INET, Type: 1 + thread, Value: 1 << 15,
+				Addr: netip.MustParseAddrPort("10.0.9.9:53"), Data: []byte("query"),
+			})
+			if err := r.err(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	client.close(t)
+	n.mustHaveNoFlow(t, "after close()")
+}
+
 func TestManyFlows(t *testing.T) {
 	n, p, w := redirectNode(t)
 	proxy := n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort)

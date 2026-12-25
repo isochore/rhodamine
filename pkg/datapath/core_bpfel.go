@@ -109,6 +109,25 @@ type coreLabel struct {
 	Compartments uint64
 }
 
+type coreLockedState struct {
+	_     structs.HostLayout
+	State struct {
+		_          structs.HostLayout
+		Flow       coreFlow
+		Fqdn       [2]coreRule
+		Policy     uint32
+		Moves      uint32
+		Key        coreFlowKey
+		Redirected uint8
+		Pad        [7]uint8
+	}
+	Lock struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Pad uint32
+}
+
 type corePeer struct {
 	_      structs.HostLayout
 	Label  coreLabel
@@ -176,17 +195,6 @@ type coreRuleKey struct {
 	Protocol  uint8
 	Pad       uint8
 	Addr      coreAddr
-}
-
-type coreSockState struct {
-	_          structs.HostLayout
-	Flow       coreFlow
-	Fqdn       [2]coreRule
-	Policy     uint32
-	Moves      uint32
-	Key        coreFlowKey
-	Redirected uint8
-	Pad        [7]uint8
 }
 
 type coreTask struct {

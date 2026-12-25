@@ -135,6 +135,13 @@ func execute(c Call, r *Result) (err error) {
 		}
 		r.N, err = unix.Write(c.FD, c.Data)
 		return err
+	case "scatter": // Value datagrams, each from a different address of 127.<Type>.0.0/16
+		for i := range c.Value {
+			from := unix.PktInfo4(&unix.Inet4Pktinfo{Spec_dst: [4]byte{127, byte(c.Type), byte(i >> 8), byte(i)}})
+			if err := unix.Sendmsg(c.FD, c.Data, from, c.sockaddr(), 0); err != nil && !errors.Is(err, unix.EPERM) {
+				return err
+			}
+		}
 	case "file": // in memory
 		if r.N, err = unix.MemfdCreate("test", unix.MFD_CLOEXEC); err != nil {
 			return err

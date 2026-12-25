@@ -147,7 +147,7 @@ The entry also has the policy set, the cgroup ID of the pod, and the cookie of t
 
 The wire proxy opens its own connections in the network namespace of the pod. The programs see the cgroup of the wire proxy, and not the pod, so the guards of the pod do not apply to these packets. The wire proxy applies them itself.
 
-For a DNS query over UDP, no `accept` exists. The egress program makes the entry when the query leaves, and the wire proxy reads it with the source address and port of the query.
+For a DNS query over UDP, no `accept` exists. The egress program makes the entry when the query leaves, and the wire proxy reads it with the source address and port of the query. A socket has one entry. If its source changes, the program makes the new entry, replaces the key in `socks` under a lock, and deletes the entry of the key that it replaced. Two threads that send from one socket thus leave no entry behind.
 
 ### Stamp of a packet
 

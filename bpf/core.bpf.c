@@ -54,6 +54,24 @@ static __always_inline int unregistered(struct __sk_buff *skb, const struct subj
 }
 
 /*
+ * Gives a socket the entry of its last packet and deletes the one before it. Two threads
+ * can send from one socket at the same time. Each entry must exist before this step, so
+ * that the thread that replaces its key also deletes it.
+ */
+static __always_inline void replace_key(struct sock_state *state, const struct flow_key *key)
+{
+	struct bpf_spin_lock *lock = &((struct locked_state *)state)->lock;
+	struct flow_key last;
+
+	bpf_spin_lock(lock);
+	last = state->key;
+	state->key = *key;
+	bpf_spin_unlock(lock);
+	if (last.protocol && (last.sport != key->sport || !is_equal(&last.saddr, &key->saddr)))
+		bpf_map_delete_elem(&flows, &last);
+}
+
+/*
  * The source of a UDP packet is not known in the hooks of the socket, so the
  * packet to the proxy records the original destination. Two sockets can have one
  * address with SO_REUSEADDR, and only the first one gets the entry.
@@ -67,10 +85,6 @@ static __always_inline bool record_dns(struct __sk_buff *skb, const struct subje
 	struct flow *f;
 	long exists;
 
-	if (state->key.protocol && (state->key.sport != key->sport || !is_equal(&state->key.saddr, &key->saddr))) {
-		bpf_map_delete_elem(&flows, &state->key);
-		state->key.protocol = 0;
-	}
 	state->flow.cookie = cookie;
 	exists = bpf_map_update_elem(&flows, key, &state->flow, BPF_NOEXIST);
 	f = bpf_map_lookup_elem(&flows, key);
@@ -80,7 +94,7 @@ static __always_inline bool record_dns(struct __sk_buff *skb, const struct subje
 	}
 	if (f->cookie != cookie)
 		return false;
-	state->key = *key;
+	replace_key(state, key);
 	/* The socket can have a new destination. */
 	if (exists && bpf_map_update_elem(&flows, key, &state->flow, BPF_EXIST))
 		return false;

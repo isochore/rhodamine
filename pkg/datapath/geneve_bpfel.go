@@ -76,6 +76,25 @@ type geneveLabel struct {
 	Compartments uint64
 }
 
+type geneveLockedState struct {
+	_     structs.HostLayout
+	State struct {
+		_          structs.HostLayout
+		Flow       geneveFlow
+		Fqdn       [2]geneveRule
+		Policy     uint32
+		Moves      uint32
+		Key        geneveFlowKey
+		Redirected uint8
+		Pad        [7]uint8
+	}
+	Lock struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Pad uint32
+}
+
 type geneveOptions struct {
 	_     structs.HostLayout
 	Bytes [284]uint8
@@ -125,17 +144,6 @@ type geneveRuleKey struct {
 	Protocol  uint8
 	Pad       uint8
 	Addr      geneveAddr
-}
-
-type geneveSockState struct {
-	_          structs.HostLayout
-	Flow       geneveFlow
-	Fqdn       [2]geneveRule
-	Policy     uint32
-	Moves      uint32
-	Key        geneveFlowKey
-	Redirected uint8
-	Pad        [7]uint8
 }
 
 type geneveTask struct {

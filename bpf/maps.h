@@ -40,6 +40,13 @@ struct sock_state {
 	__u8 pad[7];
 };
 
+/* The verifier does not permit an argument of a global function that contains a lock. */
+struct locked_state {
+	struct sock_state state;
+	struct bpf_spin_lock lock; /* of state.key, for UDP; the kernel locks a TCP socket */
+	__u32 pad;
+};
+
 /* TaskScope state of one process. */
 struct task {
 	struct label label;
@@ -119,7 +126,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, int);
-	__type(value, struct sock_state);
+	__type(value, struct locked_state);
 } socks SEC(".maps");
 
 /*
