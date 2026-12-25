@@ -104,7 +104,8 @@ pub struct Store {
     /// Names in the snapshot that is not complete.
     snapshot: Option<HashSet<String>>,
     pub synced: bool,
-    /// True while the stream is open and its snapshot is complete, so that no key is missing.
+    /// True while the stream is open and its snapshot is complete, so that no key is missing and no
+    /// attestation is old.
     pub current: bool,
     pub pods: HashMap<String, Arc<Pod>>,
     policies: HashMap<String, Arc<Policy>>,

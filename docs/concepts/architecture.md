@@ -122,7 +122,7 @@ The agent finds the configuration in this order:
 1. The controller sent the pod with this UID. It also sends a pod that no policy selects. Such a pod has no policy set, and thus no guards. For a [static pod](../guides/secrets-and-volumes.md#static-pods-and-mirror-pods), the agent uses the namespace and the name in place of the UID.
 2. The agent knows no policy of the namespace, and the namespace is that of Laminar or is in `agent.bootstrapNamespaces`. The agent registers the pod immediately, without a policy set.
 3. The controller did not send the pod in 5 seconds. The agent does not wait if its last connection to the controller ended more than 5 seconds ago. The pod gets the default of its namespace. This is a policy set with all policies of the namespace, and the join of the labels of all annotated Secrets and PersistentVolumeClaims in it. If the agent knows no policy of the namespace, the pod gets no policy set.
-4. A policy of the namespace does not compile. The controller does not send a pod that this policy selects, and the default of the namespace has no policy set. The policies of a namespace can also be above a [limit](../limits.md#policies-and-services-of-one-namespace). The same then applies to each pod for which the controller has no policy set. The agent does not register such a pod, and the pod stays without a network. A pod that runs keeps its last policy set.
+4. A policy of the namespace does not compile. The controller does not send a pod that this policy selects, and the default of the namespace has no policy set. The policies of a namespace can also be above a [limit](../limits.md#policies-and-services-of-one-namespace). The same then applies to each pod for which the controller has no policy set. The agent does not register such a pod, and the pod stays without a network. A pod that runs keeps its last policy set, but it is not an attested [declassifier](../guides/declassification.md).
 
 An agent that never had a configuration registers only these pods, without a policy set:
 
@@ -255,7 +255,7 @@ A client without a policy connects directly to the server, except in `ContextLea
 | Component | Continues | Stops |
 | :--- | :--- | :--- |
 | controller | All labels and guards. The agents keep the last configuration, also after a restart, because they have a copy in `/run/laminar`. | Changes of policies, Services, and pod addresses do not arrive. After 5 seconds, a new pod gets the default of its namespace. The status of objects does not change. |
-| agent | All labels and guards of registered pods, and the wire proxy with its last configuration | New pods have no network. Events are not exported. Changes do not arrive. |
+| agent | All labels and guards of registered pods, and the wire proxy with its last configuration | New pods have no network. Events are not exported. Changes do not arrive. A declassifier cannot lower a label, because only the agent knows its image. |
 | wire proxy | The kernel checks, and all direct flows | The flows that need the proxy fail, and open connections through it end. See [Failure mode](policies.md#failure-mode) for `FailOpenWithAlert`. |
 | enforcer | The Envoy filter, with its last configuration | A gateway with `ext_authz` denies all requests. |
 | Kubernetes API | The same as for the controller | The same as for the controller. A stream to an agent ends after 1 hour at most, and the agent cannot authenticate again with a ServiceAccount token. |

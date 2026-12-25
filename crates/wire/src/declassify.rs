@@ -194,7 +194,8 @@ pub struct Operation<'a> {
 
 impl Operation<'_> {
     /// Returns the label of the output after the receipt is in the queue. Without a receipt, a valid
-    /// binding, or an attested pod, the output keeps the label of the pod.
+    /// binding, or an attested pod, the output keeps the label of the pod. This also applies while
+    /// there is no agent, because the pod can get a different image.
     pub fn attest(&self, node: &Node, pod: &Pod, about: &Description) -> io::Result<Option<Label>> {
         let conf = pod.conf();
         if !conf.attested {
@@ -202,6 +203,9 @@ impl Operation<'_> {
         }
         let (binding, wanted, input_label, epoch) = {
             let store = read(&node.store);
+            if !store.current {
+                return Ok(None);
+            }
             let wanted = match &self.wanted {
                 None => Some(Transform::ANY),
                 Some(value) => value

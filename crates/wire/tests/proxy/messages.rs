@@ -1048,6 +1048,13 @@ async fn declassifier_lowers_the_label() {
     let status = text(send(&mut http, post(false)).await).await.0;
     assert_eq!(status, StatusCode::OK);
 
+    // Without the agent, nobody knows if the declassifier got a different image.
+    for (current, want) in [(false, StatusCode::FORBIDDEN), (true, StatusCode::OK)] {
+        host.node.store.write().unwrap().current = current;
+        let status = text(send(&mut http, post(false)).await).await.0;
+        assert_eq!(status, want, "agent: {current}");
+    }
+
     // The guards read the tools in the output, and not the tools in the input.
     let tools = redirect("ns/scrubber").guard(16, &[], &["POST *"]);
     client.set_policy(sandbox(3, vec![tools])).await;

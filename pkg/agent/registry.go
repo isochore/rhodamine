@@ -157,6 +157,11 @@ func (a *Agent) reconcile(ctx context.Context, now time.Time) time.Duration {
 	defer a.mu.Unlock()
 	r := &a.registry
 	next := idleInterval
+	for _, p := range r.pods {
+		if p.images == nil {
+			a.endAttestation(p)
+		}
+	}
 	if r.config != nil {
 		// Without the new bits, a label looks lower to the new rules.
 		if err := a.syncDictionary(); err != nil {
@@ -384,6 +389,7 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 		expected := p.sandbox.id == "" || now.Sub(p.seen) < unknownPodDelay && (a.connected || now.Sub(a.lost) < unknownPodDelay)
 		want = r.config.resolve(&p.sandbox, a.opts.BootstrapNamespaces, expected)
 	}
+	digests := a.attest(p, want)
 	if want == nil {
 		return p.registered
 	}
@@ -419,13 +425,14 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 		a.fail("register", err, "namespace", want.Namespace, "pod", want.Name)
 		return false
 	}
-	attested := a.describe(p, want, log)
+	a.describe(p, want, digests)
+	known := want.Binding == "" || p.images != nil
 	if entry.Flags == datapath.TaskScope && p.entry.Flags == joinedTasks && !a.echoed(p) {
 		entry.Flags = joinedTasks
 	}
 	if p.registered && p.entry == entry && p.steered == steer {
 		p.waitSince, p.late, p.pending = time.Time{}, false, 0
-		return attested
+		return known
 	}
 	p.pending = entry.Policy
 	if set != nil && !a.confirmed(ctx, p, now, log) {
@@ -437,7 +444,55 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	}
 	log.Info("the pod is registered", "policy_set", want.PolicySet, "slot", p.slot)
 	p.waitSince, p.late, p.pending = time.Time{}, false, 0
-	return attested
+	return known
+}
+
+// attest compares a pod with its binding, and returns nil if the pod is not a declassifier. The
+// old attestation ends immediately, because each later step for the pod can fail.
+func (a *Agent) attest(p *pod, want *pb.Pod) []string {
+	r := &a.registry
+	var matched []string
+	switch {
+	case want == nil:
+		if p.resource.GetPod().GetAttested() {
+			a.log.Warn("the declassifier is not attested", "namespace", p.sandbox.namespace, "pod", p.sandbox.name,
+				"reason", "the pod has no valid configuration")
+		}
+	case want.Binding != "" && p.images != nil:
+		var err error
+		reason := ""
+		if matched, err = attest(r.config.bindings[want.Binding], want, r.config.settings.GetTrustDomain(), p.images); err != nil {
+			reason = err.Error()
+		}
+		if reason != "" && reason != p.attestErr {
+			a.log.Warn("the declassifier is not attested", "namespace", want.Namespace, "pod", want.Name,
+				"binding", want.Binding, "reason", reason)
+		}
+		p.attestErr = reason
+	}
+	if matched == nil {
+		a.endAttestation(p)
+	}
+	return matched
+}
+
+// endAttestation tells the wire proxy that the program of a pod is not known. It does not wait
+// for the end of the reconcile, which an error can prevent.
+func (a *Agent) endAttestation(p *pod) {
+	r := &a.registry
+	if !p.resource.GetPod().GetAttested() {
+		return
+	}
+	v := proto.CloneOf(p.resource.GetPod())
+	r.generation++
+	v.Attested, v.ImageDigests, v.Generation = false, nil, r.generation
+	p.resource, r.dirty = &pb.Resource{Name: p.name(), Kind: &pb.Resource_Pod{Pod: v}}, true
+	if r.view[p.name()] != nil {
+		r.view[p.name()] = p.resource
+		if a.wire != nil {
+			a.wire.notify()
+		}
+	}
 }
 
 // starting returns the configuration of a new pod that has no sandbox in the list of
@@ -655,9 +710,8 @@ func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 	return nil
 }
 
-// describe updates the resource for the wire proxy. The result is false if the
-// images of a declassifier are not known yet.
-func (a *Agent) describe(p *pod, want *pb.Pod, log *slog.Logger) bool {
+// describe updates the resource for the wire proxy. digests is nil if the pod is not attested.
+func (a *Agent) describe(p *pod, want *pb.Pod, digests []string) {
 	r := &a.registry
 	v := proto.CloneOf(want)
 	v.Uid, v.Slot, v.CgroupId = p.uid, p.slot, p.cgroup.id
@@ -665,28 +719,16 @@ func (a *Agent) describe(p *pod, want *pb.Pod, log *slog.Logger) bool {
 	if !v.HostNetwork {
 		v.Ips = p.sandbox.ips
 	}
-	known := v.Binding == "" || p.images != nil
-	if v.Binding != "" && known {
-		digests, err := attest(r.config.bindings[v.Binding], v, r.config.settings.GetTrustDomain(), p.images)
-		reason := ""
-		if err != nil {
-			reason = err.Error()
-		}
-		if reason != "" && reason != p.attestErr {
-			log.Warn("the declassifier is not attested", "binding", v.Binding, "reason", reason)
-		}
-		v.Attested, v.ImageDigests, p.attestErr = err == nil, digests, reason
-	}
+	v.Attested, v.ImageDigests = digests != nil, digests
 	if old := p.resource.GetPod(); old != nil {
 		v.Generation = old.Generation
 		if proto.Equal(old, v) {
-			return known
+			return
 		}
 	}
 	r.generation++
 	v.Generation = r.generation
 	p.resource, r.dirty = &pb.Resource{Name: p.name(), Kind: &pb.Resource_Pod{Pod: v}}, true
-	return known
 }
 
 func (a *Agent) podFlags(g pb.Granularity) uint32 {

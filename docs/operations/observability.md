@@ -270,7 +270,7 @@ These messages show a state that needs an action:
 | Controller, agent, enforcer | `no SVID from the SPIFFE Workload API` | `error` has the cause. A component that has a valid SVID continues to use it. |
 | Agent | `the wire proxy did not confirm the pod` | If `registered` is `false`, the pod has no network. |
 | Agent | `the <operation> operation failed` | The same operation as in the metric `laminar_agent_errors_total` |
-| Agent | `the declassifier is not attested` | `reason` has the difference between the pod and its binding. |
+| Agent | `the declassifier is not attested` | `reason` has the cause, for example an image that is not in the binding. |
 | Agent | `the kernel does not support tcx, so packets between nodes have no label` | A labeled pod cannot send UDP to a governed pod on a different node. |
 | Enforcer | `denied a request` | `reason` has the cause, and `sinks` the guards of the route. |
 | Enforcer | `a request violates a guard in audit mode` | The request continued. |

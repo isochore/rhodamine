@@ -135,7 +135,11 @@ kubectl get pods --namespace claims-prod --selector app=payout-validator \
 
 If you set `spiffeID`, the SPIFFE ID of the pod must also be equal to it. The ID has the form `spiffe://<trust domain>/ns/<namespace>/sa/<ServiceAccount>`.
 
-The agent checks these conditions with the data of the container runtime. If one is false, the output of the pod is not declassified, and the agent logs the reason. After the start of a new container, the output is also not declassified until the agent has the digest of each image again.
+The agent checks these conditions with the data of the container runtime. If one is false, the output of the pod is not declassified, and the agent logs the reason. The output is also not declassified during these times:
+
+* after the start of a new container, until the agent has the digest of each image again
+* while the pod has no valid configuration, for example because a policy that selects it does not compile
+* while the agent does not operate
 
 Examine the result:
 

@@ -193,13 +193,13 @@ A failure must not let data pass a guard. The rule is to fail closed. The table 
 
 | Failure | Result | Exception |
 | :--- | :--- | :--- |
-| The agent stops | The programs and the rules stay in the kernel. New pods have no network. | `agent.unregisteredPods: Allow` permits new pods without guards. |
+| The agent stops | The programs and the rules stay in the kernel. New pods have no network, and declassifiers cannot lower a label. | `agent.unregisteredPods: Allow` permits new pods without guards. |
 | The controller stops | The nodes use the last configuration, also after a restart of the agent. After 5 seconds, a new pod gets all policies and all labels of its namespace. | None |
 | The controller stops for longer than `keys.emergencyValidity` | The keys end, and flows between governed pods through the proxy fail. | None |
 | The wire proxy stops | The flows that need it fail. The kernel applies the other guards. | A guard with `FailOpenWithAlert`. The kernel then sends the flow after 3 seconds and reports it. |
 | The clocks differ by more than 5 seconds | The receiver rejects live envelopes and counts them. | None |
 | A map of the kernel is full | The operation fails, and the agent reports it. | None |
-| A policy does not compile | New pods that it selects have no network. Pods that run keep their rules. | `agent.unregisteredPods: Allow` |
+| A policy does not compile | New pods that it selects have no network. Pods that run keep their rules, but a declassifier cannot lower a label. | `agent.unregisteredPods: Allow` |
 | The machine restarts | The labels in the kernel are lost. `PodsConfined` reports a pod that started before the agent. | A volume can still contain data from before. |
 | The queue for events is full | Events are lost and counted. The guards stay. A declassification without space for its receipt fails. | None |
 

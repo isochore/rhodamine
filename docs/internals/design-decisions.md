@@ -443,7 +443,7 @@ Alternative: only the binding in the namespace. A tenant gives its own program t
 
 ### How does a node know the program of a declassifier?
 
-It compares the digest of each image, and also the fields of the pod that can change the program. The attestation ends when a new container starts.
+It compares the digest of each image, and also the fields of the pod that can change the program. The attestation ends when a new container starts, when the pod has no valid configuration, and when the agent stops.
 
 Alternative: only the digest of the image. The field `command`, a variable, a probe, or a file in a volume can start a different program in the same image.
 

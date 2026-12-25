@@ -246,12 +246,12 @@ redirect(r, violated guards):
 
 ### Node of the declassifier
 
-The label of the response comes from the proxy of the declassifier, and not from its application. This proxy sets the flag `DECLASSIFIED` only if the controller confirmed the pod: the ServiceAccount and the digests of its images are the ones in the binding.
+The label of the response comes from the proxy of the declassifier, and not from its application. This proxy sets the flag `DECLASSIFIED` only if the agent attested the pod: the ServiceAccount and the digests of its images are the ones in the binding. The proxy does not use an attestation while it has no connection to the agent, because the pod can get a different image at that time.
 
 ```text
 answer(a from the application of the declassifier):
     label = label of the pod, without the flag DECLASSIFIED
-    if the pod is confirmed, the binding exists, and a has a success status:
+    if the pod is attested, the agent is connected, the binding exists, and a has a success status:
         out = transform(label of the request, binding)
         if a has x-laminar-declassify: use the smaller change that it asks for
         if this header is valid, and a receipt for out fits into the queue: label = out

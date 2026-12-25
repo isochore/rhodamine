@@ -1158,6 +1158,58 @@ func TestNewContainerOfDeclassifier(t *testing.T) {
 	}
 }
 
+// The agent must end the attestation also if it cannot complete the change of the pod.
+func TestAttestationEnds(t *testing.T) {
+	dictionary := func(bit uint32) *pb.Resource {
+		return &pb.Resource{Name: "dictionary", Kind: &pb.Resource_Dictionary{Dictionary: &pb.Dictionary{Epoch: 1 + bit, Bits: map[string]uint32{"PII": bit}}}}
+	}
+	tests := []struct {
+		name   string
+		change func(n *node, p *testPod, config *pb.Resource)
+	}{
+		{"no_configuration", func(n *node, _ *testPod, config *pb.Resource) {
+			delete(n.config, config.Name)
+			n.set(namespaceDefault("")) // the policies of the namespace are not valid
+			n.step(time.Hour)
+		}},
+		{"no_configuration_after_restart", func(n *node, _ *testPod, config *pb.Resource) {
+			n.restart()
+			delete(n.config, config.Name)
+			n.set(namespaceDefault(""))
+			n.step(time.Hour)
+		}},
+		{"configuration_not_valid", func(n *node, _ *testPod, config *pb.Resource) {
+			config = proto.CloneOf(config)
+			config.GetPod().ImageOverridden, config.GetPod().Initial = true, &pb.Label{Secrecy: 1000}
+			n.set(config)
+			n.step(0)
+		}},
+		{"new_container_while_the_kernel_fails", func(n *node, p *testPod, _ *pb.Resource) {
+			n.datapath.Close() //nolint:errcheck // each call after this fails
+			n.set(dictionary(1))
+			n.newContainer(t.Context(), p.cgroup)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n, p, config := attestedPod(t)
+			n.set(dictionary(0))
+			for range 3 {
+				n.step(0)
+				n.confirm(p)
+			}
+			n.registered("before the change", p, true)
+			if !n.attested(p) {
+				t.Fatal("the declassifier is not attested")
+			}
+			tt.change(n, p, config)
+			if n.attested(p) {
+				t.Error("the declassifier is attested after the change")
+			}
+		})
+	}
+}
+
 // The configuration and the wire proxy can wake the loop many times in a second.
 func TestWakeDoesNotDelayScan(t *testing.T) {
 	n := newNode(t)
