@@ -241,24 +241,94 @@ func TestInvisibleFamilies(t *testing.T) {
 	ungoverned := n.pod(t, "ungoverned", "besteffort")
 	n.register(t, ungoverned, Pod{Slot: 40})
 	unknown := n.pod(t, "unknown", "besteffort")
+	external := n.external(t, "external")
 	tests := []struct {
-		p      *process
-		family int
-		want   error
+		p                *process
+		family, protocol int
+		want             error
 	}{
-		{governed.process, unix.AF_PACKET, unix.EPERM},
-		{governed.process, unix.AF_VSOCK, unix.EPERM},
-		{governed.process, unix.AF_UNIX, nil},
-		{governed.process, unix.AF_NETLINK, nil},
-		{ungoverned.process, unix.AF_PACKET, nil},
-		{unknown.process, unix.AF_PACKET, unix.EPERM},
-		{n.external(t, "external"), unix.AF_PACKET, nil},
+		{governed.process, unix.AF_PACKET, 0, unix.EPERM},
+		{governed.process, unix.AF_VSOCK, 0, unix.EPERM},
+		{governed.process, unix.AF_UNIX, 0, nil},
+		{governed.process, unix.AF_NETLINK, 0, nil},
+		{ungoverned.process, unix.AF_PACKET, 0, nil},
+		{unknown.process, unix.AF_PACKET, 0, unix.EPERM},
+		{external, unix.AF_PACKET, 0, nil},
+		{governed.process, unix.AF_INET, unix.IPPROTO_SMC, unix.EPERM},
+		{governed.process, unix.AF_INET6, unix.IPPROTO_SMC, unix.EPERM},
+		{governed.process, unix.AF_INET, 1000, unix.EPERM},
+		{unknown.process, unix.AF_INET, unix.IPPROTO_SMC, unix.EPERM},
+		{ungoverned.process, unix.AF_INET, 1000, unix.EINVAL},
+		{external, unix.AF_INET, 1000, unix.EINVAL},
 	}
 	for _, tt := range tests {
 		typ := unix.SOCK_DGRAM
-		if err := tt.p.do(Call{Op: "socket", Family: tt.family, Type: typ}).err(); !errors.Is(err, tt.want) {
-			t.Errorf("%s: socket(%d) = %v, want %v", tt.p.name, tt.family, err, tt.want)
+		if tt.protocol != 0 {
+			typ = unix.SOCK_STREAM
 		}
+		if err := tt.p.do(Call{Op: "socket", Family: tt.family, Type: typ, Protocol: tt.protocol}).err(); !errors.Is(err, tt.want) {
+			t.Errorf("%s: socket(%d, %d) = %v, want %v", tt.p.name, tt.family, tt.protocol, err, tt.want)
+		}
+	}
+
+	// A socket can be older than the first policy of its pod.
+	packets := ungoverned.socket(t, unix.AF_PACKET, unix.SOCK_DGRAM, 0)
+	smc := ungoverned.do(Call{Op: "socket", Family: unix.AF_INET, Type: unix.SOCK_STREAM, Protocol: unix.IPPROTO_SMC})
+	n.register(t, ungoverned, Pod{Slot: 40, Policy: policyID})
+	if err := packets.send("secret"); !errors.Is(err, unix.EPERM) {
+		t.Errorf("send() on an older AF_PACKET socket = %v, want EPERM", err)
+	}
+	if !errors.Is(smc.err(), unix.EPROTONOSUPPORT) {
+		if err := (&sock{p: ungoverned.process, fd: smc.N}).send("secret"); !errors.Is(err, unix.EPERM) {
+			t.Errorf("send() on an older SMC socket = %v, want EPERM", err)
+		}
+	}
+
+	// The packet hooks see each protocol that has a number in the IP header.
+	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
+		for protocol := 1; protocol <= unix.IPPROTO_RAW; protocol++ {
+			r := governed.do(Call{Op: "socket", Family: family, Type: unix.SOCK_RAW, Protocol: protocol})
+			if r.err() != nil {
+				t.Errorf("socket(%d, SOCK_RAW, %d) = %v", family, protocol, r.err())
+				continue
+			}
+			governed.must(t, Call{Op: "close", FD: r.N})
+		}
+		err := governed.do(Call{Op: "socket", Family: family, Type: unix.SOCK_STREAM, Protocol: unix.IPPROTO_MPTCP}).err()
+		if errors.Is(err, unix.EPERM) {
+			t.Errorf("socket(%d, SOCK_STREAM, IPPROTO_MPTCP) = %v", family, err)
+		}
+	}
+}
+
+// After its handshake, SMC sends no packets. Without process hooks, only the handshake
+// shows it. This is also true for a socket that is older than the registration.
+func TestSMC(t *testing.T) {
+	n := newNode(t, func(_ *Config, c *Capabilities) { c.Hooks, c.TaskScope = HooksNone, false })
+	sink := n.external(t, "sink")
+	n.policy(t, policyID, guard(everyIPv4, denySecret()))
+	p := n.governed(t, "governed", 0)
+	open := func(t *testing.T, p *process, flags int) *sock {
+		r := p.do(Call{Op: "socket", Family: unix.AF_INET, Type: unix.SOCK_STREAM | flags, Protocol: unix.IPPROTO_SMC})
+		if errors.Is(r.err(), unix.EPROTONOSUPPORT) {
+			t.Skip("the kernel has no IPPROTO_SMC")
+		}
+		if r.err() != nil {
+			t.Fatal(r.err())
+		}
+		return &sock{p: p, fd: r.N, family: unix.AF_INET}
+	}
+	for _, tt := range []struct{ from, to *process }{{p.process, sink}, {sink, p.process}} {
+		t.Run(tt.from.name, func(t *testing.T) {
+			client, listener := open(t, tt.from, unix.SOCK_NONBLOCK), open(t, tt.to, 0)
+			listener.bind(t, netip.AddrPortFrom(tt.to.v4, 0))
+			listener.listen(t, 1)
+			if err := client.connect(listener.addr(t)); !errors.Is(err, unix.EINPROGRESS) {
+				t.Fatal(err)
+			}
+			listener.mustNotAccept(t, "with SMC")
+			n.event(t, func(e Event) bool { return e.Kind == EventViolation && e.Blocked && e.Remote.Addr() == sink.v4 })
+		})
 	}
 }
 

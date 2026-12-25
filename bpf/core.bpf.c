@@ -262,6 +262,23 @@ static __always_inline bool find_answer(const struct subject *s, struct packet *
 	return true;
 }
 
+/* A raw socket also gets the packets of TCP, and it gives all their headers to the process. */
+static __always_inline bool is_tcp(const struct bpf_sock *sk)
+{
+	return sk && sk->protocol == IPPROTO_TCP && sk->type == SOCK_STREAM;
+}
+
+/*
+ * SMC starts with a TCP connection and then sends its data through shared memory or RDMA.
+ * A process can also change a TCP socket to SMC with the option TCP_ULP.
+ */
+static __always_inline bool starts_smc(struct __sk_buff *skb)
+{
+	struct tcp_sock *sk = (struct tcp_sock *)BPF_CORE_READ((struct sk_buff *)skb, sk);
+
+	return is_tcp(full_sock(skb)) && bpf_core_field_exists(sk->syn_smc) && BPF_CORE_READ_BITFIELD_PROBED(sk, syn_smc);
+}
+
 SEC("cgroup_skb/egress")
 int egress(struct __sk_buff *skb)
 {
@@ -285,6 +302,10 @@ int egress(struct __sk_buff *skb)
 			return DROP;
 		if (!find_answer(&s, &p))
 			return PASS;
+	}
+	if (p.syn && starts_smc(skb)) {
+		report_verdict(&s, &bottom, &p.remote, &(struct verdict){.denied = true}, 0);
+		return DROP;
 	}
 	return check_packet(skb, &s, &p, AT_EGRESS);
 }
@@ -341,12 +362,6 @@ int copy_pages(struct __sk_buff *skb)
 	if (parse(skb, AT_TC, &p))
 		return packet_label(skb, &s, true, &l) || !is_bottom(&l) ? TC_ACT_SHOT : TC_ACT_UNSPEC;
 	return check_packet(skb, &s, &p, AT_TC) == DROP ? TC_ACT_SHOT : TC_ACT_UNSPEC;
-}
-
-/* A raw socket also gets the packets of TCP, and it gives all their headers to the process. */
-static __always_inline bool is_tcp(const struct bpf_sock *sk)
-{
-	return sk && sk->protocol == IPPROTO_TCP && sk->type == SOCK_STREAM;
 }
 
 /* With TCP_SAVE_SYN, a process can read all headers of the first packet of a client. */
@@ -980,13 +995,17 @@ int steer_all(struct bpf_sk_lookup *ctx)
 	return steer(ctx, true);
 }
 
-/* The families that a governed pod can use. The cgroup hooks do not see others. */
-static __always_inline bool is_visible(int family)
+/*
+ * The sockets that a governed pod can use. The cgroup hooks do not see the data of others.
+ * They see each protocol that has a number in the IP header, and the subflows of MPTCP.
+ */
+static __always_inline bool is_visible(int family, int protocol)
 {
 	switch (family) {
-	case AF_UNIX:
 	case AF_INET:
 	case AF_INET6:
+		return protocol <= IPPROTO_RAW || protocol == MPTCP;
+	case AF_UNIX:
 	case AF_NETLINK:
 	case AF_ALG:
 		return true;
@@ -1019,7 +1038,7 @@ int BPF_PROG(socket_create, int family, int type, int protocol, int kern)
 		return 0;
 	if (!s.registered) {
 		/* A packet socket that opens now would stay open after registration. */
-		if (!block_unregistered || is_visible(family))
+		if (!block_unregistered || is_visible(family, protocol))
 			return 0;
 		task = (struct task_struct *)bpf_get_current_task();
 		if (BPF_CORE_READ(task, nsproxy, net_ns, net_cookie) == host_netns)
@@ -1029,7 +1048,7 @@ int BPF_PROG(socket_create, int family, int type, int protocol, int kern)
 			return 0;
 		/* The packets of MPTCP belong to subflows, which have no process. */
 		RETURN_ERRNO((s.pod.flags & POD_TASK_SCOPE) && protocol == MPTCP, ENOPROTOOPT);
-		if (is_visible(family))
+		if (is_visible(family, protocol))
 			return 0;
 	}
 	report_socket(&s);
@@ -1200,13 +1219,13 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg)
 		RETURN_ERRNO(join_receiver(&s, &receiver), EPERM);
 		return 0;
 	}
-	if (!is_inet(sk)) {
-		/* The socket can be older than the registration of the pod. */
-		if (!s.registered || is_visible(sk->__sk_common.skc_family))
-			return 0;
+	/* The socket can be older than the registration of the pod. */
+	if (s.registered && !is_visible(sk->__sk_common.skc_family, sk->sk_protocol)) {
 		report_socket(&s);
 		RETURN_ERRNO(true, EPERM);
 	}
+	if (!is_inet(sk))
+		return 0;
 	RETURN_ERRNO(process_label(&s.pod, &l), EPERM);
 	connected = read_endpoints(sk, &e);
 	if (s.pod.flags & POD_TASK_SCOPE)

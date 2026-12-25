@@ -18,7 +18,7 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `sockops` | Makes, copies, and deletes the entries in `flows`. | It is the first step that knows the source port, and it runs before the `SYN` packet. |
 | `cgroup/sock_release` | Deletes the entry of a UDP socket, and of a TCP socket if `sockops` did not. | A UDP socket has no states. |
 | `sk_lookup` in the network namespace of a pod | Gives inbound connections to the wire proxy. | The destination port does not change, so a NetworkPolicy continues to apply. |
-| `socket_create` (LSM) | Denies socket families that the other programs do not see, such as `AF_PACKET`. | No later hook sees the packets of such a socket. |
+| `socket_create` (LSM) | Denies socket families and protocols that the other programs do not see, such as `AF_PACKET` and SMC. | No later hook sees the packets of such a socket. |
 | `socket_sendmsg` (LSM) | Returns `EPERM` for a violation on an open socket. Records the label of the process in `TaskScope`. | It runs in the context of the process that sends. |
 | `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. Three options of `getsockopt` give it data or headers: `TCP_ZEROCOPY_RECEIVE`, `TCP_SAVED_SYN`, and `IPV6_2292PKTOPTIONS`. |
 | `sock_splice_read` (fentry) | The same for `splice`. | No LSM hook sees this call. |
@@ -54,6 +54,8 @@ These programs are attached to no hook. The agent or the wire proxy starts them 
 | UDP-Lite, DCCP | Only the rules for all ports apply. |
 | ICMP and other protocols | Only the rules for all ports apply. The only ICMP messages that can carry a label to a governed pod are echo requests and replies. See [Answers of the kernel](#answers-of-the-kernel). |
 | Raw IP socket | The same as each other packet. |
+| SMC (shared memory communications) | Denied. SMC makes a TCP connection and then sends its data through shared memory or RDMA, so the packet hooks do not see the data. The egress program drops the `SYN` packet of a socket with SMC, because a process can also change a TCP socket to SMC with the option `TCP_ULP`. |
+| Other protocol with a number above 255 | `socket_create` denies it. The IP header has no such number, so it is not known if the packet hooks see the data. |
 | Fragment without ports | Dropped. The kernel divides a packet after the egress program, and joins the parts before the ingress program. A fragment at these hooks is thus from a raw socket. `copy_pages` sees the fragments of the kernel. It drops a fragment without ports only if it must copy the fragment and the pod has a label. |
 | Packet that leaves with IPv4 options, or with an IPv6 routing header that has segments left | Dropped. The packet could go to an address that is not in its destination field. IGMP can have the option Router Alert and no other option. |
 | IPv6 packet with six or more extension headers, or a packet that is not IP | Dropped |

@@ -172,7 +172,7 @@ laminarctl flows --namespace claims-prod --pod claims-triage-agent-0
 | :--- | :--- | :--- |
 | `connect` or `sendto`, `VIOLATION` with a guard | The guard does not accept the label. | Compare `LABEL` with the bounds of the guard. See [Correct a violation](#correct-a-violation). |
 | `sendto`, `VIOLATION` with empty `RULES` and with a destination | UDP or a different protocol cannot carry the label to a governed pod or to a Service. | Use TCP, or enable Geneve. |
-| `socket`, `VIOLATION` with empty `RULES` and without a destination | The kernel cannot check the packets of this socket type, for example `AF_PACKET`. Governed pods cannot use it. | Run tools such as `tcpdump` on the node and not in the pod. |
+| `socket`, `VIOLATION` with empty `RULES` and without a destination | The kernel cannot check the data of this socket type, for example `AF_PACKET` or SMC. Governed pods cannot use it. | Run tools such as `tcpdump` on the node and not in the pod. Use TCP in place of SMC. |
 | `sendmsg`, `VIOLATION` with empty `RULES` and without a destination | The process sends an open file (`SCM_RIGHTS`) to a different governed pod through a Unix socket. | Send the data and not the file. |
 | `connect` or `sendto` to a Unix socket, `UNREGISTERED` | One of the two pods is not registered. | See [A pod has no network](#a-pod-has-no-network). |
 | All operations, `MAP_FULL` | A map in the kernel is full. | Decrease the number of pods or open connections on the node. See [Kernel and scale](../limits.md#kernel-and-scale). |

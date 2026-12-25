@@ -40,6 +40,7 @@ struct packet {
 	struct addr local;
 	bool payload; /* also options of the IP header, which can have any content */
 	bool unlabeled; /* the ingress hook of the receiver may not see the packet */
+	bool syn;
 };
 
 static __always_inline void set_mapped(struct addr *a, __be32 v4)
@@ -188,6 +189,7 @@ static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct pac
 
 	p->payload = true;
 	p->unlabeled = false;
+	p->syn = false;
 	if (protocol == IPPROTO_TCP) {
 		struct tcphdr tcp;
 
@@ -195,6 +197,7 @@ static __always_inline int parse(struct __sk_buff *skb, enum hook at, struct pac
 			return -1;
 		ports[0] = tcp.source;
 		ports[1] = tcp.dest;
+		p->syn = tcp.syn;
 		p->payload = options || skb->len > (__u32)offset + tcp.doff * 4;
 	} else if (has_ports(protocol)) {
 		if (load_bytes(skb, offset, ports, sizeof(ports), at))
