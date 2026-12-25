@@ -6,6 +6,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 # With this name, the shell also stops when the first command of a pipe fails.
 defaults:
   run:
@@ -16,7 +20,7 @@ jobs:
     name: Checks
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yaml
+    uses: $/.github/workflows/ci.yaml
 
   # The build scripts of the filter do not run in the job that has the tokens.
   filter:
@@ -45,10 +49,12 @@ jobs:
     needs: filter
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    environment: release # waits for the approval of a maintainer
     permissions:
       contents: write # the draft of the release
       packages: write # the images and the chart
       id-token: write # the signatures
+      attestations: write # the provenance
     env:
       REGISTRY: ghcr.io/isochore/rhodamine
     steps:
@@ -108,6 +114,11 @@ jobs:
           for file in rhodaminectl-* envoy_filter.wasm checksums.txt; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
           done
+          sed -E 's/(.*)@sha256:(.*)/\2  \1/' digests | cat checksums.txt - > subjects
+      - name: Attest the provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: subjects
       - name: Make a draft of the release
         env:
           GH_TOKEN: ${{ github.token }}

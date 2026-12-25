@@ -62,7 +62,12 @@ A release publishes the images in `ghcr.io/isochore/rhodamine` and the chart in 
 
 `rhodaminectl` is a file of the GitHub release, for example `rhodaminectl-linux-amd64`. There are files for Linux and macOS on amd64 and arm64. The file `checksums.txt` has their SHA-256 values. Save the program as `bin/rhodaminectl` for the commands of this document. It selects the image of its own version for `rhodaminectl check`, so `--image` is not necessary.
 
-The images, the chart, and the files have signatures of [cosign](https://docs.sigstore.dev/cosign/). [After a release](contributing/release.md#after-a-release) has a command that verifies the signature of an image.
+The images, the chart, and the files have signatures of [cosign](https://docs.sigstore.dev/cosign/). [After a release](contributing/release.md#after-a-release) has a command that verifies the signature of an image. They also have a signed record of the workflow and the commit that made them. The [GitHub CLI](https://cli.github.com) verifies this record:
+
+```sh
+gh attestation verify bin/rhodaminectl --repo isochore/rhodamine
+gh attestation verify oci://ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1 --repo isochore/rhodamine
+```
 
 ## Step 2: Examine the nodes
 

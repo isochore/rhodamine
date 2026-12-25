@@ -71,17 +71,23 @@ Then describe the new functions and the corrections. If a correction closes a vu
 ## Publish
 
 1. Open a pull request with the versions, for example with the title `chore: release v0.4.0-beta.1`, and put the release notes in its description. Merge it when all checks pass.
-2. Put two signed tags on the merged commit. Go finds a module in a subdirectory only by a tag with its path:
+2. Put a signed tag on the merged commit:
 
    ```sh
    git tag --sign v0.4.0-beta.1 --message v0.4.0-beta.1
-   git tag --sign sdk/go/v0.4.0-beta.1 --message sdk/go/v0.4.0-beta.1
-   git push origin v0.4.0-beta.1 sdk/go/v0.4.0-beta.1
+   git push origin v0.4.0-beta.1
    ```
 
-   The tag `v0.4.0-beta.1` starts the workflow `Release`. It runs the checks of `CI` again. Then it pushes the images and the chart to `ghcr.io`. It also makes a draft of the GitHub release with `rhodaminectl`, the Envoy filter, and their checksums. It signs all of these. If the tag and the version in the files are different, it stops before the first push.
+   The tag `v0.4.0-beta.1` starts the workflow `Release`. Only an administrator of the repository can make this tag. The workflow runs the checks of `CI` again, and then waits.
 
-3. Put the release notes in the draft, and publish it.
+3. Open the run of the workflow, and approve the environment `release`. The workflow pushes the images and the chart to `ghcr.io`. It also makes a draft of the GitHub release with `rhodaminectl`, the Envoy filter, and their checksums. It signs all of these, and records their origin in an attestation. If the tag and the version in the files are different, it stops before the first push.
+4. Put the release notes in the draft, and publish it. GitHub then permits no change of the tag and the files.
+5. Put the tag of the Go SDK on the same commit. Go finds a module in a subdirectory only by a tag with its path. The Go proxy keeps the first content of a tag, so this step is the last one:
+
+   ```sh
+   git tag --sign sdk/go/v0.4.0-beta.1 v0.4.0-beta.1^{} --message sdk/go/v0.4.0-beta.1
+   git push origin sdk/go/v0.4.0-beta.1
+   ```
 
 At the first release, `ghcr.io` makes the packages private. Change `controller`, `agent`, `wire`, `enforcer`, and `charts/rhodamine` to public in their settings.
 
@@ -106,4 +112,13 @@ At the first release, `ghcr.io` makes the packages private. Change `controller`,
      --certificate-identity https://github.com/isochore/rhodamine/.github/workflows/release.yaml@refs/tags/v0.4.0-beta.1
    ```
 
-If a release has a fault, don't move or delete its tag, because Go and the image caches of the nodes keep the first content. Make a new release with a higher patch version. In the notes of the faulty release, write which version replaces it.
+4. Verify the attestation of a file and of an image with the [GitHub CLI](https://cli.github.com):
+
+   ```sh
+   gh attestation verify rhodaminectl-linux-amd64 --repo isochore/rhodamine
+   gh attestation verify oci://ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1 --repo isochore/rhodamine
+   ```
+
+The workflow `Vulnerabilities` examines the images of the last release each day. It fails if a part of an image has a known vulnerability with a correction. Then update the part and make a new release.
+
+If a release has a fault, you can't correct it, and Go and the image caches of the nodes also keep the first content. Make a new release with a higher patch version. In the notes of the faulty release, write which version replaces it.
