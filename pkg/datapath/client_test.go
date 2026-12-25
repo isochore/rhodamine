@@ -244,7 +244,11 @@ func testReusedSocket(t *testing.T, n *node) {
 		s := accept(t)
 		s.disconnect(t)
 		s.bind(t, netip.AddrPortFrom(p.v4, 0))
-		s.listen(t, 1)
+		if err := p.do(Call{Op: "listen", FD: s.fd, Value: 1}).err(); errors.Is(err, unix.EINVAL) {
+			t.Skip("the kernel does not let a socket listen after a connection")
+		} else if err != nil {
+			t.Fatal(err)
+		}
 		n.Join(p.slot, secret)
 		outside.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).mustNotConnect(t, s.addr(t), "after the label increased")
 	})
