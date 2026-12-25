@@ -141,21 +141,26 @@ func TestCredentialFindings(t *testing.T) {
 	external := credentialPolicy("ns", "external", func(g *v1alpha1.SinkGuard) {
 		g.Target.DNSPatterns, g.Target.KubernetesService = nil, &v1alpha1.ServiceReference{Name: "s"}
 	})
-	meta := metav1.ObjectMeta{Namespace: "ns", Name: "model-api", ResourceVersion: "1", Annotations: map[string]string{v1alpha1.AnnotationCredentialFor: "api.example.com,s.ns.svc"}}
+	header := credentialPolicy("ns", "header", func(g *v1alpha1.SinkGuard) {
+		g.Target.DNSPatterns = []v1alpha1.DNSPattern{"b.example.com"}
+		g.Credential.Header = "X-Request-Id"
+	})
+	meta := metav1.ObjectMeta{Namespace: "ns", Name: "model-api", ResourceVersion: "1", Annotations: map[string]string{v1alpha1.AnnotationCredentialFor: "api.example.com,b.example.com,s.ns.svc"}}
 	m.live.secret = &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"token": []byte("sk-1")}}
-	m.put(t, &metav1.PartialObjectMetadata{ObjectMeta: meta}, newNode("n"), testPod("a", "1", nil), credentialPolicy("ns", "p", nil), other, alone, external,
+	m.put(t, &metav1.PartialObjectMetadata{ObjectMeta: meta}, newNode("n"), testPod("a", "1", nil), credentialPolicy("ns", "p", nil), other, alone, external, header,
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s"}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "evil.example.com"}})
 	b := newBuilder(m)
 	for range 2 { // the second build uses the results of the first one
 		st := build(t, b)
 		got := map[string]string{}
-		for _, name := range []string{"p", "other", "alone", "external"} {
+		for _, name := range []string{"p", "other", "alone", "external", "header"} {
 			got[name] = unresolved(st, name)
 		}
 		const conflict = "CredentialConflict: api: the guard ns/%s/api has a different credential for api.example.com, so the proxy refuses the requests"
 		want := map[string]string{
 			"p": fmt.Sprintf(conflict, "other"), "other": fmt.Sprintf(conflict, "p"), "alone": "ResolvedRefs",
 			"external": "UnresolvedCredential: api: the Service ns/s is only a name of a different host, so it does not get the credential; use dnsPatterns",
+			"header":   "UnresolvedCredential: api: the name of the header \"X-Request-Id\" does not show a credential, so a server can return the value to the application",
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("ResolvedRefs (-want +got):\n%s", diff)

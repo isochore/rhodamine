@@ -173,19 +173,18 @@ spec:
                         names in dnsPatterns, or to the DNS names of the Service, get to the target.
                       properties:
                         header:
-                          description: Header is the name of the header, such as authorization
-                            or x-api-key.
+                          description: |-
+                            Header is the name of the header, such as authorization or x-api-key. The name must
+                            have a word for a credential, because a server can return each other header.
                           maxLength: 64
                           minLength: 1
                           pattern: ^[A-Za-z0-9-]+$
                           type: string
                           x-kubernetes-validations:
-                          - message: this header cannot have a credential
-                            rule: '!(self.lowerAscii() in [''host'', ''content-length'',
-                              ''content-type'', ''content-encoding'', ''transfer-encoding'',
-                              ''connection'', ''keep-alive'', ''te'', ''trailer'',
-                              ''upgrade'', ''expect'', ''http2-settings'']) && !self.lowerAscii().startsWith(''proxy-'')
-                              && !self.lowerAscii().startsWith(''x-rhodamine-'')'
+                          - message: the name of the header must show a credential,
+                              for example authorization, x-api-key, or x-auth-token
+                            rule: self.lowerAscii().matches('(auth|authentication|authorization|bearer|cookie|credentials?|jwt|passphrase|passwd|password|pwd|secret|sig|signature|token|(^|[^a-z]|access|account|api|app|auth|client|license|private|secret|shared|subscription)key)([^a-z]|$)')
+                              && !self.lowerAscii().matches('^(proxy|x-rhodamine)-|(idempotency|websocket)[^a-z]*key|(continuation|delta|next|page|skip|sync)[^a-z]*token')
                         prefix:
                           description: Prefix comes before the value of the Secret,
                             such as "Bearer ".

@@ -272,12 +272,13 @@ type SinkGuard struct {
 
 // Credential is a header with the value of a Secret.
 type Credential struct {
-	// Header is the name of the header, such as authorization or x-api-key.
+	// Header is the name of the header, such as authorization or x-api-key. The name must
+	// have a word for a credential, because a server can return each other header.
 	//
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9-]+$`
-	// +kubebuilder:validation:XValidation:rule="!(self.lowerAscii() in ['host', 'content-length', 'content-type', 'content-encoding', 'transfer-encoding', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade', 'expect', 'http2-settings']) && !self.lowerAscii().startsWith('proxy-') && !self.lowerAscii().startsWith('x-rhodamine-')",message="this header cannot have a credential"
+	// +kubebuilder:validation:XValidation:rule="self.lowerAscii().matches('(auth|authentication|authorization|bearer|cookie|credentials?|jwt|passphrase|passwd|password|pwd|secret|sig|signature|token|(^|[^a-z]|access|account|api|app|auth|client|license|private|secret|shared|subscription)key)([^a-z]|$)') && !self.lowerAscii().matches('^(proxy|x-rhodamine)-|(idempotency|websocket)[^a-z]*key|(continuation|delta|next|page|skip|sync)[^a-z]*token')",message="the name of the header must show a credential, for example authorization, x-api-key, or x-auth-token"
 	// +required
 	Header string `json:"header"`
 

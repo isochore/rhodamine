@@ -2,11 +2,26 @@ package policy
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/isochore/rhodamine/api/v1alpha1"
 )
+
+// These expressions are also in the validation of [v1alpha1.Credential], and
+// test/vectors/sink.json keeps them equal to is_identity in crates/lattice/src/sink.rs.
+var (
+	identityHeader = regexp.MustCompile(`(auth|authentication|authorization|bearer|cookie|credentials?|jwt|passphrase|passwd|password|pwd|secret|sig|signature|token|(^|[^a-z]|access|account|api|app|auth|client|license|private|secret|shared|subscription)key)([^a-z]|$)`)
+	otherHeader    = regexp.MustCompile(`^(proxy|x-rhodamine)-|(idempotency|websocket)[^a-z]*key|(continuation|delta|next|page|skip|sync)[^a-z]*token`)
+)
+
+// IsCredentialHeader reports whether a header can have a credential. A server can return a
+// header with a different function, for example X-Request-Id, to the application.
+func IsCredentialHeader(name string) bool {
+	name = strings.ToLower(name)
+	return identityHeader.MatchString(name) && !otherHeader.MatchString(name)
+}
 
 // CredentialNames returns the hosts that get the credential of g, and the names that the
 // annotation of the Secret must have.

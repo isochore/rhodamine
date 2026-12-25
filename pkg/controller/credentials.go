@@ -62,7 +62,8 @@ func (s *pass) addCredentials(ctx context.Context, secrets []metav1.PartialObjec
 		r := &s.report.policies[i]
 		for j := range r.object.Spec.SinkGuards {
 			g := &r.object.Spec.SinkGuards[j]
-			if g.Credential == nil {
+			// The lint has a finding for the header.
+			if g.Credential == nil || !policy.IsCredentialHeader(g.Credential.Header) {
 				continue
 			}
 			name := types.NamespacedName{Namespace: r.object.Namespace, Name: g.Credential.SecretKeyRef.Name}

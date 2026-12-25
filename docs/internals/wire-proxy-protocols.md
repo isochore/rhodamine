@@ -175,6 +175,8 @@ An enforced guard is also closed for a host that only a guard in the mode `Audit
 
 The words of a name show an identity, for example `key`, `token`, `auth`, or `cookie`. A word can also have more than one part, for example `apikey`. No list can have the header names of all servers. `idempotency-key`, `sec-websocket-key`, and a token for a page of a list are not an identity. The proxy removes such a header, because many client libraries always send one. It refuses such a name in the query, because servers do not agree about the parts of a query. The proxy also removes such an item from `Sec-WebSocket-Protocol`, because some servers accept a key there.
 
+The header of a `credential` must have such a name, also in the validation of the API server. If not, a person who can write a policy could select `X-Request-Id` or `Origin`, and many servers return the value of these headers.
+
 The controller sends the value and the policy set separately. The value has the hosts that it is for, so a new value never goes to the host of an old policy set.
 
 The value has the mark of a sensitive header. HTTP/2 thus does not keep it in the table of the connection, and a debug text does not show it.

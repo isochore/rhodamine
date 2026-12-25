@@ -268,7 +268,7 @@ The application does not need the key, so remove the Secret from the pod. [APIs 
 
 | Field | Meaning |
 | :--- | :--- |
-| `header` | Name of the header, for example `authorization` or `x-api-key` |
+| `header` | Name of the header, for example `authorization` or `x-api-key`. The name must have a word for a credential. A server can return a header with a different function, for example `X-Request-Id`, to the application. |
 | `prefix` | Text before the value, for example `"Bearer "`. Not necessary for all servers. |
 | `secretKeyRef` | Name and key of a Secret in the namespace of the policy. The value must not have a space or a new line at its ends. |
 
@@ -310,7 +310,7 @@ A credential applies to all requests, so the API server rejects these combinatio
 * `credential` without `dnsPatterns` and `kubernetesService`, or with a wildcard in `dnsPatterns`
 * `dnsPatterns` or `cidrBlocks` without the TLS mode `Originate` or `Intercept`
 * `failureMode: FailOpenWithAlert`
-* a header that has a function in HTTP, for example `host` or `content-type`
+* a `header` without a word for a credential, for example `x-request-id` or `host`, and each header that starts with `proxy-`
 
 A Service can have a credential without a TLS mode. The request then goes to the endpoint as plain text, unless the endpoint is a governed pod. Policy lint reports this as `CredentialWithoutTLS`.
 
@@ -453,7 +453,7 @@ The first command needs no cluster. The second command uses the dictionary and t
 | `NoEffect` | The bounds of the guard accept all labels. | Correct the bounds, or remove the guard. |
 | `WildcardSecrecy` | A source with secrecy uses a wildcard, and the application can avoid it. | Use an exact name, a CIDR block, or a Service. |
 | `MethodNeedsTLSMode` | A guard reads the request, but the port normally has TLS (443, 6443, 8443, or 9443). The guard thus applies to all requests. | Set `tls.mode`, or accept this. |
-| `UnresolvedCredential` | The Secret does not exist, does not have the key or a valid value, or its annotation does not have each host of the guard. Only in the status of the policy. For an `ExternalName` Service, also with `--from-cluster`. | Correct the Secret. For an `ExternalName` Service, use `dnsPatterns`. |
+| `UnresolvedCredential` | The Secret does not exist, does not have the key or a valid value, or its annotation does not have each host of the guard. Only the status of the policy has these three causes. The other causes are a `header` without a word for a credential, and a Service of the type `ExternalName`. | Correct the Secret or the `header`. For an `ExternalName` Service, use `dnsPatterns`. |
 | `CredentialConflict` | Two guards have different credentials for one host. | Use one credential for each host. |
 | `CredentialWithoutTLS` | The credential goes to a Service as plain text. | Set `tls.mode: Originate`, or accept this. |
 | `StricterDefaultLabel` | A source by DNS name or by port has a weaker label than the default external label, which also applies. | Use `cidrBlocks` without `ports`, or change the label. |

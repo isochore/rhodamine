@@ -2,9 +2,11 @@ package v1alpha1_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -242,7 +244,7 @@ func TestCreateValidation(t *testing.T) {
 
 		{"credential", credential, edit{}, ""},
 		{"credential_prefix", credential, edit{"header: x-api-key", "header: Authorization\n      prefix: 'Bearer '"}, ""},
-		{"credential_prefix_with_new_line", credential, edit{"header: x-api-key", "header: a\n      prefix: \"Bearer\\n\""}, "prefix"},
+		{"credential_prefix_with_new_line", credential, edit{"header: x-api-key", "header: x-api-key\n      prefix: \"Bearer\\n\""}, "prefix"},
 		{"credential_intercept", credential, edit{"Originate", "Intercept"}, ""},
 		{"credential_of_service", credential, edit{names + "\n      " + originate, "kubernetesService: {name: a}"}, ""},
 		{"credential_of_service_and_blocks", credential, edit{names + "\n      " + originate, "kubernetesService: {name: a}\n      cidrBlocks: [10.0.0.0/8]"}, "need tls.mode Originate or Intercept"},
@@ -255,15 +257,40 @@ func TestCreateValidation(t *testing.T) {
 		{"credential_with_fields", credential, edit{names, names + "\n      jsonFields: [{name: a}]"}, "applies to all requests"},
 		{"credential_with_mcp_server", credential, edit{names, names + "\n      mcpServers: ['mcp://api.example.com']"}, "applies to all requests"},
 		{"credential_with_open_failure", credential, edit{"credential:", "failureMode: FailOpenWithAlert\n    credential:"}, "FailOpenWithAlert is not valid"},
-		{"credential_in_host", credential, edit{"x-api-key", "Host"}, "cannot have a credential"},
-		{"credential_in_proxy_header", credential, edit{"x-api-key", "Proxy-Authorization"}, "cannot have a credential"},
-		{"credential_in_reserved_header", credential, edit{"x-api-key", "X-Rhodamine-Flow"}, "cannot have a credential"},
 		{"credential_in_bad_header", credential, edit{"x-api-key", "'x-api-key:'"}, "header"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := kube.Create(t.Context(), parse(t, tt.manifest, tt.edit), client.DryRunAll)
 			check(t, err, tt.want)
+		})
+	}
+}
+
+func TestCredentialHeaderVectors(t *testing.T) {
+	b, err := os.ReadFile("../../test/vectors/sink.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Names []struct {
+			Name   string
+			Want   bool
+			Header *bool
+		} `json:"is_identity"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	isHeader := regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	for _, c := range v.Names {
+		want := "credential.header"
+		if isHeader.MatchString(c.Name) && c.Want && (c.Header == nil || *c.Header) {
+			want = ""
+		}
+		t.Run(c.Name, func(t *testing.T) {
+			u := parse(t, credential, edit{"header: x-api-key", fmt.Sprintf("header: %q", c.Name)})
+			check(t, kube.Create(t.Context(), u, client.DryRunAll), want)
 		})
 	}
 }

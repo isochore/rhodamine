@@ -141,7 +141,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `header` _string_ | Header is the name of the header, such as authorization or x-api-key. |  | MaxLength: 64 <br />MinLength: 1 <br />Pattern: `^[A-Za-z0-9-]+$` <br />Required: \{\} <br /> |
+| `header` _string_ | Header is the name of the header, such as authorization or x-api-key. The name must<br />have a word for a credential, because a server can return each other header. |  | MaxLength: 64 <br />MinLength: 1 <br />Pattern: `^[A-Za-z0-9-]+$` <br />Required: \{\} <br /> |
 | `prefix` _string_ | Prefix comes before the value of the Secret, such as "Bearer ". |  | MaxLength: 64 <br />MinLength: 1 <br />Pattern: `^[!-~][ -~]*$` <br />Optional: \{\} <br /> |
 | `secretKeyRef` _[SecretKeyReference](#secretkeyreference)_ | SecretKeyRef selects a Secret in the namespace of the policy. The annotation<br />rhodamine.isochore.github.io/credential-for of the Secret must have each name in<br />dnsPatterns, and <service>.<namespace>.svc for a Service. |  | Required: \{\} <br /> |
 

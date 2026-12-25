@@ -176,7 +176,7 @@ These limits apply to a guard with a [`credential`](concepts/policies.md#credent
 | A node gets a credential when its first pod with the guard starts. | If the controller does not operate, the requests of this pod get the status 503. | Start the controller. |
 | A client opens a connection with the TLS mode `Passthrough` or `Intercept`, and sends no data for 500 ms. | An event `VIOLATION` can occur, because the protocol is not known. | None is necessary. |
 
-A person with the permission to write policies in a namespace can use each Secret whose annotation permits the host. The person does not see the value.
+A person with the permission to write policies in a namespace can use each Secret whose annotation permits the host. This person also selects the header. The API server thus accepts only a name with a word for a credential, because many servers return a header such as `X-Request-Id`. If the server returns the headers of a request, this person can read the value.
 
 ### Policies and Services of one namespace
 

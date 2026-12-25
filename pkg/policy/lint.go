@@ -152,6 +152,9 @@ func lintSource(in Input, s *v1alpha1.Source, external lattice.Label, report rep
 }
 
 func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, report reporter) {
+	if g.Credential != nil && !IsCredentialHeader(g.Credential.Header) {
+		report(g.Name, UnresolvedCredential, "the name of the header %q does not show a credential, so a server can return the value to the application", g.Credential.Header)
+	}
 	if ref := g.Target.KubernetesService; g.Credential != nil && ref != nil {
 		service := ServiceName(p, ref)
 		if in.Services[service].IsExternalName() {

@@ -367,6 +367,7 @@ kubectl describe flowlatticepolicy anthropic --namespace claims-prod
 | :--- | :--- | :--- |
 | `UnresolvedCredential` | The Secret or its key does not exist, or the value has a character that is not valid in a header. | Correct the Secret. A file with a new line at its end is a frequent cause. |
 | `UnresolvedCredential`, and the message has the annotation | The annotation `rhodamine.isochore.github.io/credential-for` does not have each host of the guard. | Add the host in the message to the annotation. |
+| `UnresolvedCredential`, and the message has the name of a header | The name does not have a word for a credential. | Use the header in the documentation of the server, for example `authorization` or `x-api-key`. |
 | `CredentialConflict` | Two guards of one pod have different credentials for one host. | Use one credential for each host. |
 
 ### Dictionary and bindings
