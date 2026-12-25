@@ -1,0 +1,5 @@
+annotations:
+  - checks: [binary-artifacts]
+    reasons:
+      # The eBPF objects in pkg/datapath. The CI job "Generated files" compiles them again.
+      - reason: remediated
