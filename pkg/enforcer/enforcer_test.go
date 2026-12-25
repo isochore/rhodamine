@@ -489,6 +489,10 @@ func TestCheckMCPTools(t *testing.T) {
 			h.Headers[partialBodyHeader] = "true"
 		}, 403},
 		{"not_json", "POST", func(h *http) { h.Body = "a=b" }, 403},
+		{"other_tool_with_a_different_charset", "POST", func(h *http) {
+			h.Body = call("list")
+			h.Headers["content-type"] = "application/json; charset=utf-7"
+		}, 403},
 	} {
 		r := checkRequest(tt.method, envelope(t, tainted, tt.method, nil), sink("payout"))
 		tt.change(r.Attributes.Request.Http)

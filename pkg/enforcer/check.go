@@ -230,7 +230,7 @@ func requestTools(r *authv3.AttributeContext_HttpRequest, headers map[string]str
 		return nil, false
 	}
 	if len(body) > 0 {
-		return mcpTools(body)
+		return mcpTools(headers, body)
 	}
 	return nil, !canHaveBody(r, headers, methods)
 }

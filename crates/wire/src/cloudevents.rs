@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::jsonrpc::{MAX_ITEMS, TooMany, insert, members, objects, quote, remove, span, splice};
 use crate::kafka::MessageHooks;
+use crate::web;
 
 const ATTRIBUTE: &str = "laminarflow";
 /// The attribute of an event in the binary mode.
@@ -117,12 +118,24 @@ pub(crate) fn from_base64(text: &str) -> Result<Vec<u8>> {
 
 fn mode(headers: &HeaderMap) -> Result<Option<Mode>> {
     let content_type = header(headers, CONTENT_TYPE.as_str())?.unwrap_or_default();
-    Ok(match media_type(content_type).as_str() {
-        "application/cloudevents+json" | "application/cloudevents-batch+json" => Some(Mode::Json),
-        _ => headers
-            .contains_key("ce-specversion")
-            .then_some(Mode::Binary),
-    })
+    let media_type = media_type(content_type);
+    // Some receivers compare only the start.
+    let is_json = [
+        "application/cloudevents+json",
+        "application/cloudevents-batch+json",
+    ]
+    .iter()
+    .any(|format| media_type.starts_with(format));
+    if is_json {
+        // The receiver could read text in which the attribute has a different value.
+        ensure!(
+            lattice::is_utf8(web::pairs(headers)),
+            "the event can have an encoding other than UTF-8"
+        );
+        return Ok(Some(Mode::Json));
+    }
+    let is_binary = headers.contains_key("ce-specversion");
+    Ok(is_binary.then_some(Mode::Binary))
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
@@ -313,6 +326,16 @@ mod tests {
             r#"[{"id":"1","source":"/s"},{}]"#,
         ] {
             assert!(attach(&mut headers(&json), body.as_bytes(), &hooks).is_err());
+        }
+        // With UTF-7, `+ACI-` is a quotation mark, so this event has a second attribute.
+        let body = br#"{"id":"1","source":"/s","a":"+ACI-,+ACI-laminarflow+ACI-:+ACI-"}"#;
+        for kind in [
+            "application/cloudevents+json; charset=utf-7",
+            "application/cloudevents+json, application/json",
+        ] {
+            let mut headers = headers(&[("content-type", kind)]);
+            assert!(attach(&mut headers, body, &hooks).is_err(), "{kind}");
+            assert!(detach(&mut headers, body, &hooks).is_err(), "{kind}");
         }
         let mut two = headers(&BINARY);
         two.append("ce-id", "A-2".parse().unwrap());

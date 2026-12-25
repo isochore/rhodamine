@@ -83,10 +83,50 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
     }
 }
 
-/// Returns the names of the tools that an MCP message or batch calls, or `None`
-/// if the body is not a JSON-RPC message that all parsers read in the same way.
+/// Reports whether each server decodes the body of a message as UTF-8 without a
+/// content coding. Some servers use the `charset` of the content type, and with
+/// UTF-7 they read different text in the same bytes. They do not read an unusual
+/// or repeated header in the same way, so the result is then false. The names of the
+/// headers are in lowercase.
 #[must_use]
-pub fn mcp_tools(body: &[u8]) -> Option<Vec<String>> {
+pub fn is_utf8<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
+    let (mut types, mut codings) = (0, 0);
+    headers.into_iter().all(|(name, value)| match name {
+        "content-type" => {
+            types += 1;
+            types == 1 && has_utf8_charset(value)
+        }
+        "content-encoding" => {
+            codings += 1;
+            codings == 1 && value.eq_ignore_ascii_case(b"identity")
+        }
+        _ => true,
+    })
+}
+
+fn has_utf8_charset(content_type: &[u8]) -> bool {
+    let value = String::from_utf8_lossy(content_type).to_ascii_lowercase();
+    let is_usual = |c: char| c.is_ascii_alphanumeric() || " \t\"+-./:;=_".contains(c);
+    let is_utf8 = |p: &str| matches!(p.trim(), "charset=utf-8" | "charset=\"utf-8\"");
+    value.chars().all(is_usual)
+        && match value.matches("charset").count() {
+            0 => true,
+            1 => value.split(';').any(is_utf8),
+            _ => false,
+        }
+}
+
+/// Returns the names of the tools that an MCP message or batch calls, or `None`
+/// if the body is not a JSON-RPC message that all servers read in the same way.
+/// `headers` are those of [`is_utf8`].
+#[must_use]
+pub fn mcp_tools<'a>(
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    body: &[u8],
+) -> Option<Vec<String>> {
+    if !is_utf8(headers) {
+        return None;
+    }
     let messages: Vec<&RawValue> = match body.iter().find(|b| !b.is_ascii_whitespace())? {
         b'[' => serde_json::from_slice(body).ok()?,
         _ => vec![serde_json::from_slice(body).ok()?],

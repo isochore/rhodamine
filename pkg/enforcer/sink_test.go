@@ -6,6 +6,9 @@ import (
 	"slices"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+
 	pb "github.com/isoyuki/laminar/api/proto/v1alpha1"
 )
 
@@ -13,6 +16,7 @@ func TestSinkVectors(t *testing.T) {
 	var v struct {
 		MCPTools []struct {
 			Name, Body string
+			Headers    [][2]string
 			Want       *[]string
 		} `json:"mcp_tools"`
 		RequestMethods []struct {
@@ -45,8 +49,13 @@ func TestSinkVectors(t *testing.T) {
 	}
 	for _, c := range v.MCPTools {
 		want, wantKnown := optional(c.Want)
-		if got, known := mcpTools([]byte(c.Body)); known != wantKnown || !slices.Equal(got, want) {
-			t.Errorf("%s: mcpTools(%s) = %q, %v, want %q, %v", c.Name, c.Body, got, known, want, wantKnown)
+		var list corev3.HeaderMap
+		for _, h := range c.Headers {
+			list.Headers = append(list.Headers, &corev3.HeaderValue{Key: h[0], RawValue: []byte(h[1])})
+		}
+		headers := requestHeaders(&authv3.AttributeContext_HttpRequest{HeaderMap: &list})
+		if got, known := mcpTools(headers, []byte(c.Body)); known != wantKnown || !slices.Equal(got, want) {
+			t.Errorf("%s: mcpTools(%q, %s) = %q, %v, want %q, %v", c.Name, headers, c.Body, got, known, want, wantKnown)
 		}
 	}
 	for _, c := range v.RequestMethods {

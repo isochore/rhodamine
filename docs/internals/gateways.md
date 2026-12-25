@@ -86,13 +86,16 @@ If a component receives two versions of a guard with the same name, it keeps bot
 | :--- | :--- |
 | Complete, and correct JSON-RPC | The names in it |
 | Complete, and not correct JSON-RPC | `UNKNOWN` |
+| Complete, and the headers permit an encoding other than UTF-8 | `UNKNOWN` |
 | Only a part of it arrived | `UNKNOWN` |
 | Absent, and the request can have a body | `UNKNOWN` |
 | Absent, and the request has none | No tool |
 
 `UNKNOWN` makes each condition on this value match. The enforcer sees a body only if Envoy has the option `with_request_body`. Envoy removes `transfer-encoding` before the check, and HTTP/2 does not announce a body. The enforcer thus treats an absent body as possible, except for `GET` and `HEAD` without `content-length` and without a header that replaces the method. An MCP client uses such a `GET` to open a stream of events.
 
-The filter asks for the body only if a guard of the route has `mcpTools`. The headers can then arrive at the server before the decision, but no byte of the body does.
+The parser in each language gets the headers together with the body, so no caller can forget the encoding. Envoy gives a repeated header to the enforcer as one value with commas. The rule thus refuses a repeated header and a comma in the same way. If the configuration of Envoy excludes `content-type` or `content-encoding`, the enforcer sees the same request as without the header. Correct requests without these headers exist, so the enforcer cannot refuse them. The [guide](../guides/gateways.md#envoy) thus forbids this configuration.
+
+The filter asks for the body only if a guard of the route has `mcpTools`. It keeps the headers in memory until the body is complete. The headers can then arrive at the server before the decision, but no byte of the body does.
 
 ## Request without an envelope
 

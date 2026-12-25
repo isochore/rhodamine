@@ -297,16 +297,23 @@ impl Gateway {
             .any(|(guard, _)| !guard.mcp_tools.is_empty())
     }
 
-    /// Applies the guards of the plugin. `methods` and `tools` are those of
-    /// [`lattice::guard_applies`].
+    /// Applies the guards of the plugin. `headers` has all headers of the request, also
+    /// `:method`. `body` is `None` if the filter did not read the body.
     #[must_use]
     pub fn check(
         &self,
         config: &Config,
         label: Label,
-        methods: &[String],
-        tools: Option<&[String]>,
+        headers: &[(String, Vec<u8>)],
+        body: Option<&[u8]>,
     ) -> Outcome {
+        let headers = || headers.iter().map(|(n, v)| (n.as_str(), v.as_slice()));
+        let method = headers().find(|(name, _)| *name == ":method");
+        let methods = lattice::request_methods(method.map_or(&[], |(_, value)| value), headers());
+        let tools = match body {
+            Some([]) => Some(Vec::new()),
+            body => body.and_then(|body| lattice::mcp_tools(headers(), body)),
+        };
         let mut outcome = Outcome::default();
         for name in &config.sinks {
             let Some(named) = self.guards.get(name) else {
@@ -315,7 +322,9 @@ impl Gateway {
                 return outcome;
             };
             for (guard, bounds) in &named.variants {
-                if label.satisfies(*bounds) || !lattice::guard_applies(guard, methods, tools) {
+                if label.satisfies(*bounds)
+                    || !lattice::guard_applies(guard, &methods, tools.as_deref())
+                {
                     continue;
                 }
                 if guard.audit {

@@ -127,7 +127,7 @@ proptest! {
 
     #[test]
     fn hostile_input_does_not_panic(header: Vec<u8>, body: Vec<u8>, binding: [u8; 32], now: i32) {
-        let _ = lattice::mcp_tools(&body);
+        let _ = lattice::mcp_tools([("content-type", &header[..])], &body);
         if let Ok(envelope) = lattice::decode_header(&header) {
             let got = Verifier::default().verify(&envelope, &binding, now.into(), |_| Ok(()));
             prop_assert!(got.is_err());

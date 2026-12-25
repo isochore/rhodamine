@@ -90,14 +90,16 @@ async fn guard_on_a_tool_selects_calls() {
         text(send(&mut http, rpc("pay_out")).await).await.0,
         StatusCode::FORBIDDEN
     );
-    let mut unknown = rpc("read");
-    unknown
-        .headers_mut()
-        .insert("content-type", "text/plain".parse().unwrap());
-    assert_eq!(
-        text(send(&mut http, unknown).await).await.0,
-        StatusCode::FORBIDDEN
-    );
+    for (kind, want) in [
+        ("application/json; charset=utf-8", StatusCode::OK),
+        ("application/json; charset=utf-7", StatusCode::FORBIDDEN),
+        ("text/plain", StatusCode::FORBIDDEN),
+    ] {
+        let mut request = rpc("read");
+        let headers = request.headers_mut();
+        headers.insert("content-type", kind.parse().unwrap());
+        assert_eq!(text(send(&mut http, request).await).await.0, want, "{kind}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

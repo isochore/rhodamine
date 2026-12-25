@@ -184,6 +184,12 @@ If the proxy cannot read the traffic, all guards of the destination apply, as if
 
 Some frameworks take the method from the header `x-http-method-override`, `x-http-method`, or `x-method-override`. The wire proxy, the enforcer, and the Envoy filter thus compare `httpMethods` with the method of the request and with each method in these headers. A header can have a list with commas. If a value has a character that is not a letter, a hyphen, a comma, or white space, each condition `httpMethods` matches.
 
+`mcpTools` needs the body of the request, and MCP uses UTF-8. A server can decode a body in a different way because of its headers. With `charset=utf-7`, for example, the server sees a different name of the tool in the same bytes. Each condition `mcpTools` thus matches in these cases:
+
+* `Content-Type` has a `charset` that is not `utf-8`, or more than one `charset`.
+* `Content-Type` is present more than one time, or it has a comma or an unusual character or form.
+* `Content-Encoding` is present. The enforcer and the Envoy filter permit the value `identity`.
+
 ### Violations
 
 `onViolation.action` selects the result of a flow that the guard does not accept:

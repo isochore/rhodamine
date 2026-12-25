@@ -410,6 +410,12 @@ const BAD_HOST: Problem = Problem::new(
     "the target or the host of the request is not valid",
 );
 
+/// The headers in the form that the parsers of [`lattice`] read.
+pub fn pairs(headers: &HeaderMap) -> impl Iterator<Item = (&str, &[u8])> {
+    let headers = headers.iter();
+    headers.map(|(name, value)| (name.as_str(), value.as_bytes()))
+}
+
 /// Reports whether the content type is JSON without a content encoding.
 pub fn is_json(headers: &HeaderMap) -> bool {
     media_type(headers).is_some_and(|t| t == "application/json")

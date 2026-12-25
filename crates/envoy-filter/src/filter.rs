@@ -155,7 +155,7 @@ impl RootContext for Root {
 struct Pending {
     gateway: Rc<Gateway>,
     label: Label,
-    methods: Vec<String>,
+    headers: Vec<(String, Vec<u8>)>,
 }
 
 struct Stream {
@@ -178,10 +178,10 @@ impl Stream {
         Action::Pause
     }
 
-    fn decide(&self, request: &Pending, tools: Option<&[String]>) -> Action {
+    fn decide(&self, request: &Pending, body: Option<&[u8]>) -> Action {
         let outcome = request
             .gateway
-            .check(&self.config, request.label, &request.methods, tools);
+            .check(&self.config, request.label, &request.headers, body);
         for guard in outcome.audit {
             count("audit");
             warn!(
@@ -261,11 +261,10 @@ impl HttpContext for Stream {
                 }
             };
         let needs_body = gateway.needs_body(&self.config);
-        let headers = headers.iter().map(|(n, v)| (n.as_str(), v.as_slice()));
         let request = Pending {
             gateway,
             label,
-            methods: lattice::request_methods(&method, headers),
+            headers,
         };
         if end_of_stream || !needs_body {
             return self.decide(&request, Some(&[]));
@@ -291,8 +290,7 @@ impl HttpContext for Stream {
             return self.decide(&request, Some(&[]));
         }
         let body = self.get_http_request_body(0, body_size);
-        let tools = body.and_then(|b| lattice::mcp_tools(&b));
-        self.decide(&request, tools.as_deref())
+        self.decide(&request, body.as_deref().filter(|b| !b.is_empty()))
     }
 
     fn on_http_request_trailers(&mut self, _: usize) -> Action {

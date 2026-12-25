@@ -254,32 +254,32 @@ fn configuration_is_strict() {
 #[test]
 fn guards_decide() {
     let gateway = gateway();
-    let tool = ["payout".to_owned()];
-    for (sinks, label, method, tools, want) in [
-        (&["all"][..], Label::BOTTOM, "GET", Some(&[][..]), 200),
-        (&["all"], TAINTED, "GET", Some(&[]), 403),
-        (&["changes"], TAINTED, "GET", Some(&[]), 200),
-        (&["changes"], TAINTED, "POST", Some(&[]), 403),
-        (&["audit"], TAINTED, "GET", Some(&[]), 200),
-        (&["audit", "all"], TAINTED, "GET", Some(&[]), 403),
-        (&["none"], Label::BOTTOM, "GET", Some(&[]), 403),
-        (&["bad"], Label::BOTTOM, "GET", Some(&[]), 403),
-        (&["two-versions"], TAINTED, "GET", Some(&[]), 403),
-        (&["async"], TAINTED, "GET", Some(&[]), 428),
-        (&["async", "all"], TAINTED, "GET", Some(&[]), 403),
-        (&["all", "async"], TAINTED, "GET", Some(&[]), 403),
-        (&["deleted"], TAINTED, "GET", Some(&[]), 403),
-        (&["payout"], TAINTED, "POST", Some(&[]), 200),
-        (&["payout"], TAINTED, "POST", Some(&tool), 403),
+    let call = br#"{"method":"tools/call","params":{"name":"payout"}}"#;
+    for (sinks, label, method, body, want) in [
+        (&["all"][..], Label::BOTTOM, "GET", Some(&b""[..]), 200),
+        (&["all"], TAINTED, "GET", Some(b""), 403),
+        (&["changes"], TAINTED, "GET", Some(b""), 200),
+        (&["changes"], TAINTED, "POST", Some(b""), 403),
+        (&["audit"], TAINTED, "GET", Some(b""), 200),
+        (&["audit", "all"], TAINTED, "GET", Some(b""), 403),
+        (&["none"], Label::BOTTOM, "GET", Some(b""), 403),
+        (&["bad"], Label::BOTTOM, "GET", Some(b""), 403),
+        (&["two-versions"], TAINTED, "GET", Some(b""), 403),
+        (&["async"], TAINTED, "GET", Some(b""), 428),
+        (&["async", "all"], TAINTED, "GET", Some(b""), 403),
+        (&["all", "async"], TAINTED, "GET", Some(b""), 403),
+        (&["deleted"], TAINTED, "GET", Some(b""), 403),
+        (&["payout"], TAINTED, "POST", Some(b""), 200),
+        (&["payout"], TAINTED, "POST", Some(call), 403),
         (&["payout"], TAINTED, "POST", None, 403),
         (&["payout"], Label::BOTTOM, "POST", None, 200),
     ] {
-        let methods = [method.to_owned()];
-        let outcome = gateway.check(&config("internal", sinks), label, &methods, tools);
+        let headers = [(":method".to_owned(), method.into())];
+        let outcome = gateway.check(&config("internal", sinks), label, &headers, body);
         assert_eq!(
             outcome.denial.as_ref().map_or(200, |d| d.status),
             want,
-            "{sinks:?} {method} {tools:?}: {outcome:?}"
+            "{sinks:?} {method} {body:?}: {outcome:?}"
         );
         assert_eq!(
             outcome.denial.is_some_and(|d| d.declassifier.is_some()),
@@ -289,6 +289,22 @@ fn guards_decide() {
     }
     assert!(gateway.needs_body(&config("internal", &["all", "payout"])));
     assert!(!gateway.needs_body(&config("internal", &["all"])));
+}
+
+#[test]
+fn the_headers_of_a_body_select_the_guards() {
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"+AHQ-ools/call","params":{"name":"payout"}}"#;
+    for (name, value, want) in [
+        ("content-type", "application/json", None),
+        ("content-type", "application/json; charset=utf-7", Some(403)),
+        ("content-encoding", "gzip", Some(403)),
+    ] {
+        let headers =
+            [(":method", "POST"), (name, value)].map(|(n, v)| (n.to_owned(), v.to_owned().into()));
+        let config = config("internal", &["payout"]);
+        let outcome = gateway().check(&config, TAINTED, &headers, Some(body));
+        assert_eq!(outcome.denial.map(|d| d.status), want, "{name}: {value}");
+    }
 }
 
 #[test]

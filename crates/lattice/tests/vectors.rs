@@ -259,6 +259,8 @@ fn sinks() {
     #[derive(Deserialize)]
     struct Tools {
         name: String,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
         body: String,
         want: Option<Vec<String>>,
     }
@@ -294,8 +296,9 @@ fn sinks() {
     }
     let v: Vectors = read("sink.json");
     for c in v.mcp_tools {
+        let headers = c.headers.iter().map(|(n, v)| (n.as_str(), v.as_bytes()));
         assert_eq!(
-            lattice::mcp_tools(c.body.as_bytes()),
+            lattice::mcp_tools(headers, c.body.as_bytes()),
             c.want,
             "mcp_tools {}",
             c.name

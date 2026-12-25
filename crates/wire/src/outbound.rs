@@ -478,18 +478,19 @@ impl Outbound {
             ));
         }
         let traffic = |Message { head, body }: &Message| {
+            let headers = || web::pairs(&head.headers);
             let tools = match body {
                 Ok(data) if data.is_empty() => Some(Vec::new()),
-                Ok(data) if kind(head).1 => web::parse(data, || lattice::mcp_tools(data)),
+                Ok(data) if kind(head).1 => {
+                    web::parse(data, || lattice::mcp_tools(headers(), data))
+                }
                 _ => None,
             };
             match relayed {
                 true => Traffic::Opaque,
                 false => {
-                    let headers = head.headers.iter();
-                    let headers = headers.map(|(n, v)| (n.as_str(), v.as_bytes()));
                     let methods =
-                        lattice::request_methods(head.method.as_str().as_bytes(), headers);
+                        lattice::request_methods(head.method.as_str().as_bytes(), headers());
                     Traffic::Http { methods, tools }
                 }
             }

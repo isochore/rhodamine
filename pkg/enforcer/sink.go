@@ -70,12 +70,45 @@ func globMatches(pattern, text []rune) bool {
 	return strings.Trim(string(pattern[p:]), "*") == ""
 }
 
+// isUTF8 reports whether each server decodes the body of a message as UTF-8 without
+// a content coding. Some servers use the charset of the content type, and with UTF-7
+// they read different text in the same bytes. They do not read an unusual or repeated
+// header in the same way, so the result is then false. A repeated header has its
+// values in one list with commas.
+func isUTF8(headers map[string]string) bool {
+	if coding, ok := headers["content-encoding"]; ok && !strings.EqualFold(coding, "identity") {
+		return false
+	}
+	contentType := headers["content-type"]
+	unusual := func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && !strings.ContainsRune(" \t\"+-./:;=_", r)
+	}
+	if strings.ContainsFunc(contentType, unusual) {
+		return false
+	}
+	contentType = strings.ToLower(contentType)
+	switch strings.Count(contentType, "charset") {
+	case 0:
+		return true
+	case 1:
+		return slices.ContainsFunc(strings.Split(contentType, ";"), func(p string) bool {
+			p = strings.TrimSpace(p)
+			return p == "charset=utf-8" || p == `charset="utf-8"`
+		})
+	default:
+		return false
+	}
+}
+
 // mcpTools returns the names of the tools that an MCP message or batch calls.
-// known is false if the body is not a JSON-RPC message that all parsers read in
+// known is false if the body is not a JSON-RPC message that all servers read in
 // the same way. Some servers ignore the case of names, and parsers disagree
 // about the second of two equal names, so the first is accepted and the second
 // is an error.
-func mcpTools(body []byte) (tools []string, known bool) {
+func mcpTools(headers map[string]string, body []byte) (tools []string, known bool) {
+	if !isUTF8(headers) {
+		return nil, false
+	}
 	type message struct {
 		Method string `json:"method"`
 		Params *struct {

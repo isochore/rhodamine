@@ -77,7 +77,8 @@ gRPC is HTTP/2, and no part of the proxy is specific to it. A stream of messages
 A guard with `mcpTools` needs the names of the tools in a request. The proxy reads each POST with a JSON body:
 
 ```text
-tools(body):
+tools(headers, body):
+    if headers permit an encoding other than UTF-8: return UNKNOWN
     if body is larger than 4 MiB, or not one correct JSON text: return UNKNOWN
     for each message in body (one object, or each object of an array):
         if two members of the message have the name method, or the name params: return UNKNOWN
@@ -93,9 +94,22 @@ condition(mcpTools) matches  <=>  tools is UNKNOWN, or one of the tools is in mc
 
 Two JSON parsers can select different values if a member exists two times. The application could thus show the proxy a harmless tool and call a different one. Some parsers ignore the case of a name, so `Name` and `name` are the same name in this comparison. This includes the two characters outside ASCII that become `s` and `k` in lower case. `UNKNOWN` makes each condition match, so an attacker gets the strictest guards.
 
+A server can also decode the bytes in a different way. Some HTTP frameworks obey the `charset` of `Content-Type`, and `+AHQ-ools/call` is `tools/call` in UTF-7. RFC 8259 permits only UTF-8 for JSON, so the proxy needs no other decoder:
+
+```text
+headers permit an encoding other than UTF-8  <=>
+    Content-Encoding is present and is not one value identity
+    or Content-Type is present two times
+    or Content-Type has a character that is not a letter, a digit, white space, or one of "+-./:;=_
+    or Content-Type contains charset two times
+    or Content-Type contains charset, and no parameter is exactly charset=utf-8 or charset="utf-8"
+```
+
+The rule does not parse the parameters, because servers do not agree about unusual syntax. For the wire proxy, a body with `Content-Encoding: identity` is also `UNKNOWN`, because the proxy reads no body with this header.
+
 Example: a guard for `payments` has `mcpTools: [issue_refund]` and `minIntegrityTier: 192`. An agent with integrity 64 sends `{"params":{"name":"list_orders","name":"issue_refund"}}`. The names are `UNKNOWN`, so the guard applies, and the proxy answers with 403.
 
-The proxy also puts a copy of the envelope into the JSON-RPC message. A gateway removes the header of a request, and the proxy of the server behind it then reads the copy. The copy has an empty destination and its own signature. A gateway does not accept it, so a server cannot use it to send its own request. See [MCP and A2A](envelope.md#mcp-and-a2a).
+The proxy also puts a copy of the envelope into the JSON-RPC message. A gateway removes the header of a request, and the proxy of the server behind it then reads the copy. The copy has an empty destination and its own signature. A gateway does not accept it, so a server cannot use it to send its own request. See [MCP and A2A](envelope.md#mcp-and-a2a). The proxy finds the message in the UTF-8 text of the body. With a different `charset`, it can find none, and then only the header has the envelope. The same applies to all requests that are not such a message, so the proxy does not refuse it.
 
 The proxy of the receiver removes all envelopes from the body, and joins the label of each. The application does not see them. In a stream of server-sent events, it does this for each event before it delivers the event. An event has 16 MiB at most.
 
@@ -106,6 +120,8 @@ All edits change only the bytes of the member. The other bytes stay the same, al
 A broker for CloudEvents, for example in Knative, stores an event and sends it later as a new request. An envelope for the first request is not valid then. The proxy of the producer thus adds a `STORED` envelope to each event as the attribute `laminarflow`, in all three modes. It does this only if the destination is in the cluster.
 
 The proxy of the consumer reads the envelope, joins the label, and removes the attribute. If one event of a batch has an invalid envelope, the proxy refuses the request with the status 403. HTTP has no result for a part of a batch. A batch has 4,096 events at most, and the proxy answers a larger one with 413.
+
+In the structured mode and the batch mode, the proxy refuses an event whose [headers permit an encoding other than UTF-8](#mcp-and-a2a). With UTF-7, a producer could hide a second `laminarflow` from its proxy. A broker that obeys the `charset` could then use this value and lose the envelope.
 
 The binding uses the attributes `source` and `id`, which together identify an event, and the digest of its data. The digest does not depend on the mode. See [Stored messages](envelope.md#stored-messages).
 

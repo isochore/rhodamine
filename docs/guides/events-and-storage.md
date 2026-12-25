@@ -175,6 +175,10 @@ The proxy adds the attribute `laminarflow` only to events for a destination in t
 | A pod receives an event or a batch above 4 MiB, and the request has no envelope in its HTTP header | 413 |
 | A pod sends or receives a batch with more than 4096 events | 413 |
 | A pod sends an event without `source` or `id` | 400 |
+| A pod sends a structured event or a batch with a `charset` other than `utf-8`, or with a content encoding | 400 |
+| A pod receives such an event or batch | 403 |
+
+An event in a format other than JSON, for example Protobuf, gets no envelope. The consumer then gets only the label of the source for the event broker.
 
 The event broker can change the mode of the event, the whitespace in JSON data, and the escapes in JSON strings. The envelope stays valid.
 
@@ -188,7 +192,7 @@ The proxy adds an envelope to these messages for a destination in the cluster:
 
 The HTTP header `x-laminar-flow-bin` has the same envelope. The proxy of the receiver removes both before the application receives the message.
 
-The body must have the content type `application/json` and no content encoding. If a body is larger than 4 MiB, only the HTTP header has the envelope. A batch can have 4096 of these messages. With more, a request gets the status 413 and a response gets the status 502.
+The body must have the content type `application/json` and no content encoding, and the proxy reads it as UTF-8. If a body is larger than 4 MiB, or if the proxy finds no message in it because it has a different `charset`, only the HTTP header has the envelope. A batch can have 4096 of these messages. With more, a request gets the status 413 and a response gets the status 502.
 
 ## Memory
 

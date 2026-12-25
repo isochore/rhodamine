@@ -251,6 +251,7 @@ Obey these rules for the Envoy configuration:
 * Do not select the pods of the gateway with a policy. Their inbound proxy removes the envelope, so the mode `internal` denies the requests of governed pods.
 * Do not remove the `x-laminar-*` headers before the check, and do not exclude them with `allowed_headers` or `disallowed_headers`.
 * Do not exclude the headers that [replace the method](../concepts/policies.md#conditions-on-the-request) with these fields. The enforcer then cannot see a method that the upstream can use.
+* Do not exclude `content-type` and `content-encoding` with these fields. The enforcer cannot see that Envoy excluded a header. It then reads the body as UTF-8, but the upstream can decode it in a different way and see a different tool.
 * Do not change the method, the authority, or the path before the check. The envelope contains a hash of them, so the check denies the request. The options `normalize_path`, `merge_slashes`, and `strip_matching_host_port` of the listener make such a change. They change a path or an authority that is not in the normal form.
 * Do not put a second gateway check behind the first. The first check removes the envelope.
 
@@ -356,7 +357,7 @@ with_request_body:
 
 Set `max_request_bytes` to more than the largest correct MCP request. The wire proxy adds an envelope of about 300 bytes to the `_meta` field of each MCP call. This envelope is for the wire proxy of the server. It has no address, so a gateway does not accept it, and the server cannot use it there. If the body is larger, Envoy sends a part of it. The enforcer then cannot know the tool, and each guard with `mcpTools` applies. With `allow_partial_message: false`, Envoy itself answers 413.
 
-The guards also apply if the component cannot read the body as one JSON-RPC message or a batch.
+The guards also apply if the component cannot read the body as one JSON-RPC message or a batch, or if the headers permit [an encoding other than UTF-8](../concepts/policies.md#conditions-on-the-request).
 
 Without `with_request_body`, the guards with `mcpTools` apply to each request that can have a body. A `GET` or `HEAD` request without `content-length` and without a header that replaces the method counts as a request without a body. An MCP client opens an event stream with such a request. Over HTTP/2, such a request can have a body that the enforcer does not see. Thus always set `with_request_body` for a route to an MCP server.
 
