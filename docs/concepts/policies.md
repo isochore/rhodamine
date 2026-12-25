@@ -239,7 +239,7 @@ A request without a body does not match. The condition does not examine these it
 * JSON in a text, for example `arguments` of a tool call in the history of a conversation
 * data that is not in the request, for example a stored prompt that a member names by its ID
 
-Select the member that refers to such data, for example the one with the ID. An API can also get a new function with a new name, and the guard does not know it. For a server that you do not control, give a guard without a condition the correct bounds first, and use `jsonFields` for the functions that extend the flow.
+Select the member that refers to such data, for example the one with the ID. An API can also get a new function with a new name, and the guard does not know it. For a server that you do not control, first give a guard without a condition the correct bounds. Then use `jsonFields` for the functions that extend the flow.
 
 The wire proxy keeps a body with at most 4 MiB until it has all of it. A server thus receives no byte of a request that the guard stops. The proxy examines a larger body while it sends the body. If a member matches after this limit, the proxy stops the request, but the parts before the match arrived at the server. The proxy also keeps the last part until it knows that the document is complete. The protection of a larger body thus needs a server that does not use a JSON document without its end.
 
