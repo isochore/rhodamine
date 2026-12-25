@@ -40,7 +40,7 @@ The first command shows the recent events. Add `--follow`, and do the operation 
 
 [Kinds](../reference/events.md#kinds) has the meaning of each event. If `RULES` of a `VIOLATION` is empty, no guard is the cause: the packet cannot carry the label, or the type of socket is not permitted.
 
-Events from the kernel have no text in `REASON`, except for a refused connection between the Unix sockets of two pods. An external host name appears without the labels before its registered domain, for example `*.example.com`.
+Most events from the kernel have no text in `REASON`. The exceptions are a refused connection between the Unix sockets of two pods and a refused key of the kernel. An external host name appears without the labels before its registered domain, for example `*.example.com`.
 
 Some causes are only in the logs of the node. Find the node of the pod, and then the pod of Rhodamine on that node:
 
@@ -178,6 +178,7 @@ rhodaminectl flows --namespace claims-prod --pod claims-triage-agent-0
 | `sendmsg`, `VIOLATION` with empty `RULES` and without a destination | The process sends an open file (`SCM_RIGHTS`) to a different governed pod through a Unix socket. | Send the data and not the file. |
 | `connect` or `sendto` to a Unix socket, `UNREGISTERED` | One of the two pods is not registered. | See [A pod has no network](#a-pod-has-no-network). |
 | `connect` or `send` to a Unix socket of a different pod, `VIOLATION` with the text `the kernel can skip the programs that follow a Unix stream` in `REASON` | The kernel of the node has the preemption mode `full` or `lazy`. A new connection has the same result. | Use datagrams or TCP, or put the two processes into one pod. See [Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods). |
+| `keyctl` or `add_key`, `VIOLATION` with the text `the pod cannot use a kernel key` in `REASON` | The key belongs to a different pod or to the node. A process that reads `/proc/keys` has the same event. | Use a new session keyring. See [Keys of the kernel](../limits.md#keys-of-the-kernel). |
 | All operations, `MAP_FULL` | A map in the kernel is full. | Decrease the number of pods or open connections on the node. See [Kernel and scale](../limits.md#kernel-and-scale). |
 | All operations, without an event | The cause is not Rhodamine. Capabilities, seccomp, and AppArmor give the same error. | Examine `securityContext` of the pod. |
 

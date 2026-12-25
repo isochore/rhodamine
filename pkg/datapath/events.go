@@ -28,6 +28,7 @@ const (
 	EventFailOpen     = EventKind(coreEventKindEVENT_FAIL_OPEN)
 	EventMapFull      = EventKind(coreEventKindEVENT_MAP_FULL)
 	EventUnixStream   = EventKind(coreEventKindEVENT_UNIX_STREAM)
+	EventKey          = EventKind(coreEventKindEVENT_KEY)
 )
 
 // Event is a report of a program.

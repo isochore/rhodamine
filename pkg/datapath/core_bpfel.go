@@ -41,6 +41,7 @@ const (
 	coreEventKindEVENT_FAIL_OPEN    coreEventKind = 3
 	coreEventKindEVENT_MAP_FULL     coreEventKind = 4
 	coreEventKindEVENT_UNIX_STREAM  coreEventKind = 5
+	coreEventKindEVENT_KEY          coreEventKind = 6
 )
 
 type coreFlow struct {
@@ -100,6 +101,12 @@ const (
 	coreGuardKindGUARD_OPAQUE_AUDIT   coreGuardKind = 3
 	coreGuardKindGUARD_KINDS          coreGuardKind = 4
 )
+
+type coreKeyOwner struct {
+	_       structs.HostLayout
+	Cgroups [2]uint64
+	State   uint64
+}
 
 type coreLabel struct {
 	_            structs.HostLayout
@@ -266,6 +273,7 @@ const (
 	coreMapFlows               = "flows"
 	coreMapFqdnRules           = "fqdn_rules"
 	coreMapHeartbeat           = "heartbeat"
+	coreMapKeys                = "keys"
 	coreMapLabels              = "labels"
 	coreMapListeners           = "listeners"
 	coreMapLostEvents          = "lost_events"
@@ -292,6 +300,9 @@ const (
 	coreProgGetpeername4       = "getpeername4"
 	coreProgGetpeername6       = "getpeername6"
 	coreProgIngress            = "ingress"
+	coreProgKeyAlloc           = "key_alloc"
+	coreProgKeyFree            = "key_free"
+	coreProgKeyPermission      = "key_permission"
 	coreProgMoveCompartments   = "move_compartments"
 	coreProgNodeClient         = "node_client"
 	coreProgProcessExit        = "process_exit"
@@ -395,6 +406,9 @@ type coreProgramSpecs struct {
 	Getpeername4      *ebpf.ProgramSpec `ebpf:"getpeername4"`
 	Getpeername6      *ebpf.ProgramSpec `ebpf:"getpeername6"`
 	Ingress           *ebpf.ProgramSpec `ebpf:"ingress"`
+	KeyAlloc          *ebpf.ProgramSpec `ebpf:"key_alloc"`
+	KeyFree           *ebpf.ProgramSpec `ebpf:"key_free"`
+	KeyPermission     *ebpf.ProgramSpec `ebpf:"key_permission"`
 	MoveCompartments  *ebpf.ProgramSpec `ebpf:"move_compartments"`
 	NodeClient        *ebpf.ProgramSpec `ebpf:"node_client"`
 	ProcessExit       *ebpf.ProgramSpec `ebpf:"process_exit"`
@@ -434,6 +448,7 @@ type coreMapSpecs struct {
 	Flows      *ebpf.MapSpec `ebpf:"flows"`
 	FqdnRules  *ebpf.MapSpec `ebpf:"fqdn_rules"`
 	Heartbeat  *ebpf.MapSpec `ebpf:"heartbeat"`
+	Keys       *ebpf.MapSpec `ebpf:"keys"`
 	Labels     *ebpf.MapSpec `ebpf:"labels"`
 	Listeners  *ebpf.MapSpec `ebpf:"listeners"`
 	LostEvents *ebpf.MapSpec `ebpf:"lost_events"`
@@ -506,6 +521,7 @@ type coreMaps struct {
 	Flows      *ebpf.Map `ebpf:"flows"`
 	FqdnRules  *ebpf.Map `ebpf:"fqdn_rules"`
 	Heartbeat  *ebpf.Map `ebpf:"heartbeat"`
+	Keys       *ebpf.Map `ebpf:"keys"`
 	Labels     *ebpf.Map `ebpf:"labels"`
 	Listeners  *ebpf.Map `ebpf:"listeners"`
 	LostEvents *ebpf.Map `ebpf:"lost_events"`
@@ -532,6 +548,7 @@ func (m *coreMaps) Close() error {
 		m.Flows,
 		m.FqdnRules,
 		m.Heartbeat,
+		m.Keys,
 		m.Labels,
 		m.Listeners,
 		m.LostEvents,
@@ -593,6 +610,9 @@ type corePrograms struct {
 	Getpeername4      *ebpf.Program `ebpf:"getpeername4"`
 	Getpeername6      *ebpf.Program `ebpf:"getpeername6"`
 	Ingress           *ebpf.Program `ebpf:"ingress"`
+	KeyAlloc          *ebpf.Program `ebpf:"key_alloc"`
+	KeyFree           *ebpf.Program `ebpf:"key_free"`
+	KeyPermission     *ebpf.Program `ebpf:"key_permission"`
 	MoveCompartments  *ebpf.Program `ebpf:"move_compartments"`
 	NodeClient        *ebpf.Program `ebpf:"node_client"`
 	ProcessExit       *ebpf.Program `ebpf:"process_exit"`
@@ -634,6 +654,9 @@ func (p *corePrograms) Close() error {
 		p.Getpeername4,
 		p.Getpeername6,
 		p.Ingress,
+		p.KeyAlloc,
+		p.KeyFree,
+		p.KeyPermission,
 		p.MoveCompartments,
 		p.NodeClient,
 		p.ProcessExit,

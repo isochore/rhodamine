@@ -67,10 +67,12 @@ func TestEventMetrics(t *testing.T) {
 	}
 }
 
-func TestUnixStreamEvent(t *testing.T) {
-	e := new(Agent).kernelEvent(datapath.Event{Kind: datapath.EventUnixStream, Blocked: true})
-	if e.Kind != pb.Event_KIND_VIOLATION || !e.Blocked || !strings.Contains(e.Reason, "Unix stream") {
-		t.Errorf("the event is %v, want a blocked violation with a reason", e)
+func TestEventReason(t *testing.T) {
+	for kind, want := range map[datapath.EventKind]string{datapath.EventUnixStream: "Unix stream", datapath.EventKey: "kernel key"} {
+		e := new(Agent).kernelEvent(datapath.Event{Kind: kind, Blocked: true})
+		if e.Kind != pb.Event_KIND_VIOLATION || !e.Blocked || !strings.Contains(e.Reason, want) {
+			t.Errorf("the event is %v, want a blocked violation with the reason %q", e, want)
+		}
 	}
 }
 

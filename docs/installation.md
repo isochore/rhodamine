@@ -11,7 +11,7 @@ The commands use the Helm release `rhodamine` in the namespace `rhodamine-system
 | Kubernetes | 1.29 or later. Helm rejects the chart on an older version. |
 | Linux on amd64 | 5.15 or later |
 | Linux on arm64 | 5.18 or later |
-| Kernel configuration | `CONFIG_CGROUP_BPF` and `CONFIG_DEBUG_INFO_BTF`. Before Linux 6.6, also `CONFIG_NET_SCH_INGRESS` and `CONFIG_NET_CLS_BPF`, as a module or in the kernel. |
+| Kernel configuration | `CONFIG_CGROUP_BPF`, `CONFIG_DEBUG_INFO_BTF`, and `CONFIG_KEYS`. Before Linux 6.6, also `CONFIG_NET_SCH_INGRESS` and `CONFIG_NET_CLS_BPF`, as a module or in the kernel. |
 | cgroups | cgroup v2 |
 | bpf file system | Mounted at `/sys/fs/bpf`. On a machine, systemd does this. In a node of kind, [do it yourself](getting-started.md#start-a-cluster). |
 | Container runtime | A CRI socket on each node. The default of the chart is the socket of containerd. |

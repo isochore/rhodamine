@@ -273,7 +273,7 @@ A scope selects what a subject is. Formally, it divides the activity of a pod in
 | Scope | One subject is | Assumption about the border |
 | :--- | :--- | :--- |
 | `SandboxScope` | The pod | Containers of different pods share no memory and no file. |
-| `TaskScope` | A process, with all its threads | Processes of the pod do not exchange sensitive data through files, shared memory, Unix sockets, or loopback connections. |
+| `TaskScope` | A process, with all its threads | Processes of the pod do not exchange sensitive data through files, shared memory, keys of the kernel, Unix sockets, or loopback connections. |
 | `ContextLeaseScope` | An HTTP request | Requests can share memory while both are active, but not after that. The [high-water mark](label-algorithms.md#high-water-mark-for-leases) includes the shared memory. |
 
 Smaller subjects give lower labels, and need stronger assumptions. A larger subject is always safe, because its label is the join of the labels of its parts. Two rules follow:

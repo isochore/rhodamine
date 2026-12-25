@@ -27,6 +27,9 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `socket_sendmsg`, `unix_may_send` (LSM) | Join the label of the sender into the pod at the other end of a Unix socket. | `unix_may_send` runs for each datagram, and knows the receiver. |
 | `socket_sendmsg`, `socket_connect` (LSM) | Store the address of the message for `unix_may_send`, which must know if a datagram has files. | `unix_may_send` runs for a send and for `connect`, and does not know the message. `sendmmsg` calls `socket_sendmsg` only one time for equal addresses, but it uses one structure for all messages. |
 | `unix_stream_read_actor`, `unix_stream_splice_actor` (fentry), `__skb_try_recv_datagram` (fexit) | Join the label of the sender into the reader of a Unix socket. | They run for each part of a stream and for each packet, after the wait for the data and before the process gets it. |
+| `key_alloc` (LSM) | Records the pod that makes a [key of the kernel](#keys-of-the-kernel). Refuses a request to a program of the node. | It runs before a process can find the key. |
+| `key_permission` (LSM) | Refuses a key that does not belong to the pod. | It runs for each use of a key, also for a search and for `/proc/keys`. |
+| `security_key_free` (fentry) | Deletes the record of a key. | Linux 6.12 and later have no LSM hook at this place. |
 | `sock_send_length` (tracepoint) | In `TaskScope`, records the end of a [call that sends data](#calls-that-send-data). | No LSM hook sees the end of a call. |
 | `task_alloc` (LSM), `sched_process_fork` (tracepoint) | In `TaskScope`, copy the label to a child, and record the end of the copy of its memory. | `task_alloc` runs before the kernel copies the memory of the parent, and it can stop the `fork`. |
 | `sched_process_exit` (tracepoint), `task_free` (LSM) | Delete the label at the end of a process. | `task_free` runs some time after the end. It deletes each entry that the tracepoints did not delete. |
@@ -47,6 +50,8 @@ Thus no label and no guard depends on a program that the kernel can skip. This i
 | `sched_process_fork` | Each new label of the parent also joins the pod, until the end of the child. |
 | `sched_process_exit` | `task_free` deletes the entry later. |
 | `unix_stream_read_actor`, `unix_stream_splice_actor`, `__skb_try_recv_datagram` | No LSM hook runs between the wait of a reader and its copy. On such a kernel, `unix_stream_connect` thus refuses a connection between two governed pods. `socket_sendmsg` refuses each send on a connection that is older than a policy. |
+
+| `security_key_free` | `key_alloc` replaces the entry when the kernel uses the address again. |
 
 If the kernel can also skip the process hooks, the labels of Secrets and volumes join the pod at the registration, and `TaskScope` becomes `SandboxScope`. The hooks stay attached, because they stop most of the operations that no guard can check.
 
@@ -108,6 +113,33 @@ Two governed pods cannot share memory through a Unix socket, because no hook see
 * `sendfile` and `splice` to a different governed pod fail with `EINVAL`, because they give pages of the sender to the receiver. Programs then usually copy the data. Before Linux 6.5, the programs [cannot see these calls](../limits.md#data-that-rhodamine-does-not-see).
 
 A Unix socket has no address, so no guard applies to it. A pod without a policy and a process of the node have no label. Data to them and from them [has no label](../limits.md#data-that-rhodamine-does-not-see).
+
+### Keys of the kernel
+
+A process can write data into a key of the kernel with `add_key`, and read it with `keyctl`. The pods of a node share these keys. All processes of one user have the same user keyring, and a process can use a key of a different pod by its number.
+
+`keys` thus has the pod of each key. `key_alloc` makes the entry, and `key_permission` applies these rules to the processes of a pod:
+
+| Key | Pod without a policy | Governed pod |
+| :--- | :--- | :--- |
+| Its own key | Permitted | Permitted, if no different pod used it before |
+| A key of a different pod | Permitted, if the key is not governed | Refused |
+| A key without an entry: a user keyring, a persistent keyring, or a key of the node | Permitted | Refused |
+
+A pod can make a key before it has a policy. Each entry thus has a state, which starts as `open` and changes one time. The first use by its own pod with a policy changes it to `governed`. The first use by a different pod changes it to `shared`. This is one atomic operation, so a governed pod and a different pod cannot both use a key.
+
+With `hostUsers: false`, the user keyrings are in the user namespace of the pod. They thus belong to the pod.
+
+The hook returns `EACCES`, which is also the error of a key without the necessary permission. With a different error, two pods could send data in the permissions of a key.
+
+The kernel also uses keys in the context of a process. The programs permit two cases:
+
+* A search or a write with the credentials of the kernel, for example to find a user of NFS. The fields `cred` and `real_cred` of the thread are then different.
+* A search in a keyring of the kernel, for example for the signature or the encryption key of a file. The kernel says that the process possesses this keyring. A governed pod cannot possess a key without an entry in a different way, except for the session keyring that it got from its parent. The hook refuses this keyring.
+
+`request_key` can start the program `/sbin/request-key` on the node, which sends for example a DNS query with a name from the process. The kernel first makes a key of the type `.request_key_auth` for this program. `key_alloc` refuses this key to a governed pod, except for a request with the credentials of the kernel.
+
+Alternative: refuse `add_key` and `keyctl` to a governed pod. Reason against it: `runc` makes the session keyring of a container in the cgroup of the pod, and the container could not start.
 
 ### Answers of the kernel
 

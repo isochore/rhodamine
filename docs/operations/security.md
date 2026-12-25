@@ -298,6 +298,7 @@ A pod that no policy selects has no label. If a governed pod sends data to it, t
 | Each namespace with sensitive data has a policy with `workloadSelector: {}` | `rhodaminectl status` |
 | All policies are in effect | The condition `Accepted` of each policy is true, and the mode is `Enforce` |
 | No governed pod can avoid the guards | The condition `PodsConfined` of each policy is true |
+| Pods cannot read the kernel log | `kernel.dmesg_restrict=1` on each node. See [Limits](../limits.md#data-that-rhodamine-does-not-see). |
 | No guard against an attacker has `FailOpenWithAlert` | [Failure mode](../concepts/policies.md#failure-mode) |
 | Namespaces with governed pods have Pod Security `baseline` or `restricted` | `kubectl get namespaces -L pod-security.kubernetes.io/enforce` |
 | Only administrators can write `compartmentdictionaries`, `flownodes`, and `flownodes/status` | `kubectl auth can-i --list --as <user>` |

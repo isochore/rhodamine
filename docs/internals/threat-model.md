@@ -88,6 +88,8 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | Change the data of a packet after the check, through memory from `sendfile`, `splice`, or `MSG_ZEROCOPY` | A program at each interface of the pod copies the data and applies the guards again. | An interface that the pod got after its registration, and [other conditions](../limits.md#data-that-rhodamine-does-not-see). Before Linux 6.6, `CAP_NET_ADMIN` can remove the program. |
 | Create a child cgroup to lose the label | The kernel finds the pod from the ancestor cgroup | None |
 | Send data to a different pod through a Unix socket in a shared volume | The other pod gets the label before it can read the data. A process hook denies messages with files between governed pods. | A pod without a policy, and a node without [reliable process hooks](../limits.md#preemption-in-the-kernel). See [Limits](../limits.md#data-that-rhodamine-does-not-see). |
+| Send data to a different pod through a key of the kernel (`add_key`, `keyctl`) | A process hook refuses the key of a governed pod to each other pod. A governed pod cannot use a user keyring or a key of the node. | A node without [reliable process hooks](../limits.md#preemption-in-the-kernel). The number, the size, and the state of the keys are a [covert channel](#covert-and-side-channels). |
+| Send data from the node with `request_key`, which starts a program on the node | A process hook refuses the call. | The same nodes |
 | Use an operation for which the kernel skips a program after a preemption | With the BPF LSM, no label and no guard depends on a program that the kernel can skip. | The process hooks of a node without the BPF LSM, on a kernel with the preemption mode `full` or `lazy`. The agent then does not use them for a label, and the condition `FunctionsAvailable` is false. |
 | Send data before the pod has a label | The packets of an unregistered pod are dropped, and it cannot use the Unix socket of a different pod | A pod that ran before the agent. The condition `PodsConfined` reports it. |
 | Put data into the name of a DNS query | The proxy gets all traffic to port 53, and an external name is a flow to the internet. For an exact name in a guard, the proxy sends its own query. | A pod whose label the guard accepts can still send queries. The [time and the number](../limits.md#dns) of the queries for an exact name are visible. |
@@ -189,6 +191,7 @@ These paths carry data without a label, and no guard applies to them:
 * the termination message of a container, and some answers to probes, which the kubelet copies to the API
 * a write to a volume, and a shared store with data of more than one type
 * a Unix socket of a pod without a policy, or of a process of the node
+* the kernel log, if each process of the node can read it
 * a file system that is mounted in a volume after the registration of the pod
 * a pod that no policy selects, after it received data
 * a process of the node that is not in a pod, for example a proxy that `systemd` starts
@@ -234,9 +237,12 @@ Rhodamine controls the data in messages. An attacker who controls a governed pod
 | Numbers in the headers of TCP packets from an external sender, for example the window. A process in the pod reads them with `TCP_INFO`, and the pod gets no label. | An open connection to this sender | Permit few destinations. |
 | The rise of a label, which stops the traffic of a second pod | Two governed pods, of which one can use the internet | Give the first pod a guard for the second one. Limit the number of pods. |
 | Load of the CPU, the caches, or a map of the kernel | A second pod on the same node | Run sensitive pods on their own nodes. |
+| Counters and limits of the node that all pods can read or reach. Examples are the quota of the keys of a user (`/proc/key-users`), the free memory, and the free disk space. | The same | The same. For the quota, use the seccomp profile `RuntimeDefault`. A pod with `hostUsers: false` cannot read the quota of other pods, but a pod without it can read the quota of all pods. |
+| The state of a key of the kernel. The kernel tells a process with the number of a key if this key expired or does not exist, before it runs a hook. | The same | The seccomp profile `RuntimeDefault` refuses the system calls. `hostUsers: false` does not close this channel. |
+| The page cache and the futexes of a file in an image layer that two pods share | The same, with the same image layer | The same |
 | Hardware side channels | The same | The same |
 
-The bandwidth of these channels depends on the system, and the project does not measure it. Do not use Rhodamine as the only protection for a small secret, such as a key, against code that you do not trust. Such a secret has only some hundred bits, and a slow channel can carry them.
+The bandwidth of these channels depends on the system. The project measured only one of them: on Linux 7.0, two programs sent 770 kbit/s through `/proc/key-users`. Do not use Rhodamine as the only protection for a small secret, such as a key, against code that you do not trust. Such a secret has only some hundred bits, and a slow channel can carry them.
 
 ## Report a gap
 

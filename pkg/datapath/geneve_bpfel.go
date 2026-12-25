@@ -67,6 +67,12 @@ type geneveGeneveKey struct {
 	Pad        uint32
 }
 
+type geneveKeyOwner struct {
+	_       structs.HostLayout
+	Cgroups [2]uint64
+	State   uint64
+}
+
 type geneveLabel struct {
 	_            structs.HostLayout
 	Secrecy      uint8
@@ -214,6 +220,7 @@ const (
 	geneveMapFqdnRules           = "fqdn_rules"
 	geneveMapGeneveKeys          = "geneve_keys"
 	geneveMapHeartbeat           = "heartbeat"
+	geneveMapKeys                = "keys"
 	geneveMapLabels              = "labels"
 	geneveMapListeners           = "listeners"
 	geneveMapLostEvents          = "lost_events"
@@ -302,6 +309,7 @@ type geneveMapSpecs struct {
 	FqdnRules    *ebpf.MapSpec `ebpf:"fqdn_rules"`
 	GeneveKeys   *ebpf.MapSpec `ebpf:"geneve_keys"`
 	Heartbeat    *ebpf.MapSpec `ebpf:"heartbeat"`
+	Keys         *ebpf.MapSpec `ebpf:"keys"`
 	Labels       *ebpf.MapSpec `ebpf:"labels"`
 	Listeners    *ebpf.MapSpec `ebpf:"listeners"`
 	LostEvents   *ebpf.MapSpec `ebpf:"lost_events"`
@@ -364,6 +372,7 @@ type geneveMaps struct {
 	FqdnRules    *ebpf.Map `ebpf:"fqdn_rules"`
 	GeneveKeys   *ebpf.Map `ebpf:"geneve_keys"`
 	Heartbeat    *ebpf.Map `ebpf:"heartbeat"`
+	Keys         *ebpf.Map `ebpf:"keys"`
 	Labels       *ebpf.Map `ebpf:"labels"`
 	Listeners    *ebpf.Map `ebpf:"listeners"`
 	LostEvents   *ebpf.Map `ebpf:"lost_events"`
@@ -392,6 +401,7 @@ func (m *geneveMaps) Close() error {
 		m.FqdnRules,
 		m.GeneveKeys,
 		m.Heartbeat,
+		m.Keys,
 		m.Labels,
 		m.Listeners,
 		m.LostEvents,

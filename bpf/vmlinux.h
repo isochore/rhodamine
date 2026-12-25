@@ -123,12 +123,37 @@ struct signal_struct {
 	atomic_t live;
 };
 
+typedef struct {
+	__u32 val;
+} kgid_t;
+
+struct key_type {
+	const char *name;
+};
+
+struct key {
+	unsigned long flags;
+	kgid_t gid;
+	struct key_type *type;
+};
+
+struct user_namespace {
+	int level;
+};
+
+struct cred {
+	struct key *session_keyring;
+	struct user_namespace *user_ns;
+};
+
 struct task_struct {
 	__u32 tgid;
 	struct task_struct *group_leader;
 	__u64 start_boottime;
 	struct nsproxy *nsproxy;
 	struct signal_struct *signal;
+	const struct cred *real_cred;
+	const struct cred *cred;
 };
 
 #pragma clang attribute pop

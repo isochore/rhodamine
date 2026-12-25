@@ -75,9 +75,9 @@ var lateTaskPrograms = []string{
 	coreProgTaskFree, coreProgProcessExit, coreProgProcessFork, coreProgTaskAlloc, coreProgSendEnd, coreProgFilePermission,
 }
 
-// unixPrograms use the entries that the process hooks make.
-var unixPrograms = []string{
-	coreProgUnixSeqpacketRead, coreProgUnixStreamRead, coreProgUnixStreamSplice,
+// hookPrograms use the entries that the process hooks make.
+var hookPrograms = []string{
+	coreProgKeyFree, coreProgUnixSeqpacketRead, coreProgUnixStreamRead, coreProgUnixStreamSplice,
 }
 
 // Load attaches the programs. If the pins of an earlier agent exist, it keeps
@@ -252,7 +252,7 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 		unused = slices.Concat(taskPrograms, lateTaskPrograms)
 	}
 	if caps.Hooks == HooksNone {
-		unused = slices.Concat(unused, unixPrograms)
+		unused = slices.Concat(unused, hookPrograms)
 	}
 	for _, name := range unused {
 		delete(spec.Programs, name)
