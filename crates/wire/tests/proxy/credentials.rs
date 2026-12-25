@@ -6,12 +6,11 @@ use crate::tls::{Log, trust};
 use lattice::Guard;
 use lattice::proto::{self, DeclassifierBinding, SinkGuard, TlsMode, resource, sink_guard::Action};
 use std::net::IpAddr;
-use std::sync::Arc;
 
 const GUARD: &str = "ns/policy/api";
 const SERVICE: &str = "model.ns.svc";
 
-fn guarded(mut target: node::Target, name: &str, hosts: &[&str], audit: bool) -> node::Target {
+pub fn guarded(mut target: node::Target, name: &str, hosts: &[&str], audit: bool) -> node::Target {
     target.rule.sink_guards.push(SinkGuard {
         name: name.into(),
         audit,
@@ -30,7 +29,7 @@ fn guarded(mut target: node::Target, name: &str, hosts: &[&str], audit: bool) ->
     target
 }
 
-async fn give(host: &TestNode, guard: &str, value: &str, names: &[&str]) {
+pub async fn give(host: &TestNode, guard: &str, value: &str, names: &[&str]) {
     let credential = proto::Credential {
         header: "authorization".into(),
         value: value.into(),
@@ -87,25 +86,7 @@ fn record(app: &App) -> mpsc::UnboundedReceiver<Vec<String>> {
     serve(app.listen(80), handle.clone());
     let mut config = (*node::AUTHORITY.server("sink.test")).clone();
     config.alpn_protocols = vec![b"h2".into(), b"http/1.1".into()];
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = app.listen(443);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (acceptor, handle) = (acceptor.clone(), handle.clone());
-            tokio::spawn(async move {
-                let Ok(stream) = acceptor.accept(stream).await else {
-                    return;
-                };
-                let service = service_fn(move |request| {
-                    let response = handle(request);
-                    async { Ok::<_, Infallible>(response.await) }
-                });
-                let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-                let served = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
-                drop(served.await);
-            });
-        }
-    });
+    serve_tls(app.listen(443), config, handle);
     requests
 }
 
