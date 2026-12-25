@@ -1,0 +1,49 @@
+name: Vulnerabilities
+
+# A new vulnerability needs no commit, so this workflow runs each day.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: vulnerabilities
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make vulnerabilities
+
+  images:
+    name: Image ${{ matrix.image }} of the last release
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [controller, agent, wire, enforcer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GRYPE: anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+      IMAGE: ghcr.io/isochore/rhodamine/${{ matrix.image }}
+    steps:
+      - run: |
+          version=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          docker run --rm "$GRYPE" "registry:$IMAGE:${version#v}" --only-fixed --fail-on negligible
+        env:
+          GH_TOKEN: ${{ github.token }}

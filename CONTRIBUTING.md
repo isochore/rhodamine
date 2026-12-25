@@ -38,6 +38,7 @@ make test-python    # the Python SDK
 make test-root      # the agent, the eBPF programs, and the wire proxy, with sudo
 make test-envoy     # the enforcer and the Envoy filter in a real Envoy
 make website        # the documentation and its links
+make lint-workflows # the workflows of GitHub, with uv
 ```
 
 On macOS, `make lint` and `make test` skip most of the wire proxy without a message. For a change in `crates/wire`, also run Cargo on Linux:
@@ -72,6 +73,8 @@ On Linux, this needs `clang`, `llvm`, and `libbpf-dev`. CI does it again with th
 ## Commit
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) with an imperative subject of less than 72 characters and no period at the end. The body tells why you made the change.
+
+The branch `main` accepts only pull requests whose job `CI` passed. A maintainer must permit the workflows for a person who isn't a member of the organization.
 
 ```text
 fix(enforcer): deny a request with an unknown body

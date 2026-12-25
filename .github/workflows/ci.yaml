@@ -54,6 +54,31 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
       - run: make lint
 
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: make lint-workflows
+        env:
+          GH_TOKEN: ${{ github.token }} # for the checks of the pinned actions
+
+  dependencies:
+    name: New dependencies
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
   test:
     name: Unit tests
     runs-on: ubuntu-24.04
@@ -111,7 +136,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio
-      - run: test/vmtest/run.sh ${{ matrix.kernel }}
+      - run: test/vmtest/run.sh "$KERNEL"
+        env:
+          KERNEL: ${{ matrix.kernel }}
 
   test-envoy:
     name: Envoy
@@ -154,8 +181,9 @@ jobs:
           go-version-file: go.mod
       # The job with Cilium needs 16 GiB of disk space, and the runner has only that much.
       - run: sudo rm -rf "$ANDROID_HOME"
-      - run: make kind-up kind-load e2e CNI=${{ matrix.cni }}
+      - run: make kind-up kind-load e2e
         env:
+          CNI: ${{ matrix.cni }}
           NODE_IMAGE: ${{ matrix.node_image }}
 
   images:
@@ -170,3 +198,16 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - run: docker buildx bake --set '*.platform=linux/amd64,linux/arm64'
+
+  # The rules of the branch main need only this job.
+  ci:
+    name: CI
+    if: always()
+    needs: [verify, lint, workflows, dependencies, test, test-root, test-kernels, test-envoy, e2e, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: '[ "$FAILED" = false ]'
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}

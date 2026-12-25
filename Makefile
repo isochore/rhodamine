@@ -13,7 +13,7 @@ GENERATED := api deploy/helm/rhodamine/crds docs/reference pkg/datapath
 
 .PHONY: help
 help: ## Show the targets
-	@awk -F ':.*## ' '/^[a-z0-9-]+:.*## / {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk -F ':.*## ' '/^[a-z0-9-]+:.*## / {printf "%-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: build
 build: ## Build the programs for this platform into bin and target
@@ -48,6 +48,14 @@ lint: ## Run the linters
 	cargo clippy --all-targets -- -D warnings
 	$(BUF) lint
 	$(HELM) lint --strict deploy/helm/rhodamine
+
+.PHONY: lint-workflows
+lint-workflows: ## Look for security faults in the workflows of GitHub
+	uvx zizmor@1.30.1 --persona=auditor .github
+
+.PHONY: vulnerabilities
+vulnerabilities: ## Look for known vulnerabilities in the dependencies
+	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1 scan source --recursive .
 
 .PHONY: test
 test: ## Run the tests that need no privileges

@@ -169,6 +169,22 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 
 If you find a new method, don't open a public issue. Follow [SECURITY.md](../../SECURITY.md).
 
+## Security checks of the repository
+
+These checks run on GitHub, in addition to the tests:
+
+| Check | When | What it finds |
+| :--- | :--- | :--- |
+| Job `Workflows` of `CI`, `make lint-workflows` | Each pull request | Faults in the workflows, with [zizmor](https://docs.zizmor.sh) |
+| Job `New dependencies` of `CI` | Each pull request | A new dependency with a known vulnerability |
+| [CodeQL](https://codeql.github.com) | Each pull request and each week | Faults in Go, Rust, C, Python, and JavaScript |
+| Workflow `Vulnerabilities`, `make vulnerabilities` | Each day | Known vulnerabilities in the dependencies, and in the images of the last release |
+| Workflow `Scorecard` | Each change of `main` | Missing protections of the repository, with [OpenSSF Scorecard](https://scorecard.dev) |
+| Dependabot | Each week, and for each new vulnerability | Old dependencies |
+| Secret scanning | Each push | Keys and tokens. GitHub rejects the push. |
+
+GitHub accepts an action in a workflow only from the list of the repository and with the full hash of its commit. To use an action from a new owner, ask a maintainer to add it to this list.
+
 ## Write a test
 
 Write one focused test for each behavior that can break. A correction needs a test that fails without it: remove the correction, and make sure that the test fails for the correct reason.
