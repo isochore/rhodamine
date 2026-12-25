@@ -257,7 +257,8 @@ impl Store {
                 );
                 self.interception = Some(store.map_err(|_| "the interception CA is not valid")?);
             }
-            Kind::Pod(_) | Kind::NamespaceDefault(_) | Kind::GeneveKey(_) => {}
+            Kind::Pod(_) | Kind::NamespaceDefault(_) | Kind::GeneveKey(_) | Kind::Credential(_) => {
+            }
         }
         Ok(())
     }
@@ -298,7 +299,8 @@ impl Store {
             | Kind::Dictionary(_)
             | Kind::Pod(_)
             | Kind::NamespaceDefault(_)
-            | Kind::GeneveKey(_) => {}
+            | Kind::GeneveKey(_)
+            | Kind::Credential(_) => {}
         }
     }
 

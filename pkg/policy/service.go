@@ -54,6 +54,9 @@ type HostPort struct {
 	Addresses []netip.Prefix // of the node
 }
 
+// IsExternalName reports whether the Service is only a name of a host outside the cluster.
+func (s Service) IsExternalName() bool { return len(s.Names) > 0 && len(s.Ports) == 0 }
+
 // Equal reports whether a policy set for s is also correct for other.
 func (s Service) Equal(other Service) bool {
 	return s.TooLarge == other.TooLarge && slices.Equal(s.Names, other.Names) && slices.Equal(s.Ports, other.Ports) &&

@@ -116,6 +116,23 @@ spec:
     onViolation: {action: RedirectToDeclassifier, declassifierBindingRef: settlement-webhook-validator}
     failureMode: FailClosed
 `
+	credential = `
+apiVersion: rhodamine.isochore.github.io/v1alpha1
+kind: FlowLatticePolicy
+metadata: {name: model-api, namespace: default}
+spec:
+  workloadSelector:
+    matchLabels: {app: agent}
+  sinkGuards:
+  - name: model-api
+    target:
+      dnsPatterns: [api.example.com]
+      tls: {mode: Originate}
+    bounds: {maxSecrecyTier: 192, minIntegrityTier: 0}
+    credential:
+      header: x-api-key
+      secretKeyRef: {name: model-api, key: token}
+`
 )
 
 // edit replaces one text in a valid manifest.
@@ -141,6 +158,8 @@ func TestCreateValidation(t *testing.T) {
 		target      = `kubernetesService: {name: settlement-ledger-api, namespace: finance-prod}`
 		methods     = `httpMethods: [POST, PUT, PATCH, DELETE]`
 		sourceMatch = `kubernetesService: {name: claims-postgres, namespace: data-prod}`
+		names       = "dnsPatterns: [api.example.com]"
+		originate   = "tls: {mode: Originate}"
 		selector    = "workloadSelector:\n    matchLabels: {app.kubernetes.io/component: claims-triage-agent}"
 	)
 	labels := func(n int) string {
@@ -220,6 +239,26 @@ func TestCreateValidation(t *testing.T) {
 		{"policy_selector_expressions", policy, edit{selector, expressions(64, 64)}, ""},
 		{"policy_selector_many_expressions", policy, edit{selector, expressions(65, 1)}, "64 items at most"},
 		{"policy_selector_many_values", policy, edit{selector, expressions(1, 65)}, "64 items at most"},
+
+		{"credential", credential, edit{}, ""},
+		{"credential_prefix", credential, edit{"header: x-api-key", "header: Authorization\n      prefix: 'Bearer '"}, ""},
+		{"credential_prefix_with_new_line", credential, edit{"header: x-api-key", "header: a\n      prefix: \"Bearer\\n\""}, "prefix"},
+		{"credential_intercept", credential, edit{"Originate", "Intercept"}, ""},
+		{"credential_of_service", credential, edit{names + "\n      " + originate, "kubernetesService: {name: a}"}, ""},
+		{"credential_of_service_and_blocks", credential, edit{names + "\n      " + originate, "kubernetesService: {name: a}\n      cidrBlocks: [10.0.0.0/8]"}, "need tls.mode Originate or Intercept"},
+		{"credential_without_tls", credential, edit{originate, "ports: [443]"}, "need tls.mode Originate or Intercept"},
+		{"credential_with_passthrough", credential, edit{"Originate", "Passthrough"}, "need tls.mode Originate or Intercept"},
+		{"credential_with_blocks", credential, edit{names, names + "\n      cidrBlocks: [160.79.104.0/23]"}, ""},
+		{"credential_of_blocks", credential, edit{names, "cidrBlocks: [160.79.104.0/23]"}, "needs dnsPatterns or kubernetesService"},
+		{"credential_of_wildcard", credential, edit{names, `dnsPatterns: ["*.example.com"]`}, "needs exact names"},
+		{"credential_with_methods", credential, edit{names, names + "\n      httpMethods: [GET]"}, "applies to all requests"},
+		{"credential_with_fields", credential, edit{names, names + "\n      jsonFields: [{name: a}]"}, "applies to all requests"},
+		{"credential_with_mcp_server", credential, edit{names, names + "\n      mcpServers: ['mcp://api.example.com']"}, "applies to all requests"},
+		{"credential_with_open_failure", credential, edit{"credential:", "failureMode: FailOpenWithAlert\n    credential:"}, "FailOpenWithAlert is not valid"},
+		{"credential_in_host", credential, edit{"x-api-key", "Host"}, "cannot have a credential"},
+		{"credential_in_proxy_header", credential, edit{"x-api-key", "Proxy-Authorization"}, "cannot have a credential"},
+		{"credential_in_reserved_header", credential, edit{"x-api-key", "X-Rhodamine-Flow"}, "cannot have a credential"},
+		{"credential_in_bad_header", credential, edit{"x-api-key", "'x-api-key:'"}, "header"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

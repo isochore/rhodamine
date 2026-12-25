@@ -62,7 +62,7 @@ The controller has these permissions in the full cluster:
 | `flowlatticepolicies`, `declassifierbindings`, `compartmentdictionaries` | `get`, `list`, `watch`, and `patch` of the status | Compiles policies and reports their conditions |
 | `flownodes` | `get`, `list`, `watch`, `create`, `delete`, and `update` of the status | Stores the public keys and the capabilities of the nodes |
 | `pods`, `nodes`, `services`, `endpointslices`, `persistentvolumeclaims`, `servicecidrs` | `get`, `list`, `watch` | Resolves the targets of a policy and the labels of the pods |
-| `secrets` | `list`, `watch` (metadata only) | Reads the annotations |
+| `secrets` | `list`, `watch` (metadata only), and `get` | Reads the annotations. Reads the value of a Secret only if a guard has it as its `credential`, and only if the annotation of the Secret permits the hosts of this guard. |
 | `configmaps` | `list` (metadata only) and `create` for all names, `patch` and `delete` for `rhodamine-interception-ca` | Publishes the interception CA in the namespaces that use it |
 | `tokenreviews` | `create` | Authenticates the agents and the enforcers |
 
@@ -78,7 +78,7 @@ It has these permissions in its own namespace:
 | `events` | `create`, `patch` | Reports a change of the leader |
 
 > [!WARNING]
-> The controller asks the API server only for the metadata of Secrets, but RBAC cannot limit the permission `list` to metadata. A person who controls the controller, or who has a token for its ServiceAccount, can read the data of all Secrets in the cluster.
+> RBAC cannot limit the permission `list` to metadata. A person who controls the controller, or who has a token for its ServiceAccount, can thus read the data of all Secrets in the cluster. The permission `get` adds nothing to this.
 
 ### Cleanup job
 
@@ -103,6 +103,7 @@ Before Kubernetes 1.35, the permission `get` for `pods/exec` is also sufficient 
 | Interception CA, ECDSA P-256 | controller | Secret `interception-ca`, and each node that has a pod with the TLS mode `Intercept` | 243 days | Until its end, 365 days after its creation |
 | Server certificate of the controller | controller | Memory | 24 hours at most | |
 | Interception certificates | wire proxy | Memory | 24 hours at most | |
+| Credential of a guard | You | Your Secret, the memory of the controller, and each node that has a pod with this guard | You | Some seconds |
 | Tokens and TLS certificate of the enforcer | You | Your Secrets | You | |
 
 The private keys of the nodes are never in the Kubernetes API. A restart of the wire proxy makes new keys. The public keys are in the status of the `FlowNode` objects.
@@ -208,7 +209,7 @@ A governed pod with `hostNetwork: true` has more limits. Its connections go thro
 | Write `DeclassifierBinding` in a namespace | Select the program that can lower a label, within the grants of the cluster |
 | Write `CompartmentDictionary` | Give each namespace the permission to lower labels. Remove compartments. |
 | Write `flownodes/status` | Add a public key for a node, and then sign each label as this node. This is equal to the control of all labels. |
-| Write annotations of Secrets and PersistentVolumeClaims | Remove the label for new pods |
+| Write annotations of Secrets and PersistentVolumeClaims | Remove the label for new pods. With the permission to write a policy in the same namespace, send the value of a Secret to a different host. |
 | Write a Service that a policy refers to | Add addresses to the sources and the guards of the policy, also in a different namespace. A gateway then accepts envelopes for these addresses, if a route names the guard. With many addresses, the policies are above a [limit](../limits.md#policies-and-services-of-one-namespace), and new pods can be without a network. |
 | Create or change pods in a namespace | Start a pod that no policy selects, and read the Secrets of the namespace in it |
 | `pods/exec` and `pods/attach` in the namespace of a declassifier | Run a different program in the pod, or send input to its program. Rhodamine compares the digest of the image, and not the process, so this program can lower a label within the grant. |
@@ -228,7 +229,7 @@ A person with root on a node, or an attacker who leaves a container, controls al
 * Sign an envelope with each label for all pods of the cluster. The receiver knows the node that signed the envelope, but it does not compare the node with the workload ID.
 * Read the Geneve key, and send packets with the label and the address of a pod of a different node.
 * Read the key of the interception CA, if a policy uses the TLS mode `Intercept`. A node without such a pod can get the key also, because it can make a mirror pod that the policy selects. This CA is the same for the full cluster. With access to the network path, the attacker can read the TLS traffic of each application that trusts the CA.
-* Read the Secrets that the kubelet gave to the pods of the node.
+* Read the Secrets that the kubelet gave to the pods of the node, and the credentials of the guards for these pods.
 * Report the address of a pod of a different node, or an external address, as the address of its own pod. The proxies of all nodes then expect the compromised node at this address. TCP connections from governed pods to the address fail. If the attacker also controls the network path, the attacker receives their data.
 * Report external addresses, or addresses of a different node, as addresses of its own node. A policy for a Service then also applies to them at the numbers of its node ports. See [Node and node](../internals/threat-model.md#2-node-and-node).
 * If a pod of the controller runs on the node, use its ServiceAccount token to read all Secrets of the cluster. Run the controller on nodes that have no pods of tenants. The values `controller.nodeSelector` and `controller.tolerations` select these nodes.

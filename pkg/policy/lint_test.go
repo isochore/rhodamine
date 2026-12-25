@@ -39,6 +39,17 @@ func TestLint(t *testing.T) {
 	typo.Bounds.AllowedCompartments = []v1alpha1.CompartmentName{"Typo"}
 	selector := newPolicy("p", nil)
 	selector.Spec.WorkloadSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "a", Operator: "in"}}
+	credential := func(target destination, secret string) v1alpha1.SinkGuard {
+		g := guard("g", target)
+		g.Credential = &v1alpha1.Credential{Header: "x-api-key", SecretKeyRef: v1alpha1.SecretKeyReference{Name: secret}}
+		return g
+	}
+	withTLS := func(d destination) destination {
+		d.TLS = &v1alpha1.TLSOptions{Mode: v1alpha1.TLSOriginate}
+		return d
+	}
+	unguardedAPI := credential(withTLS(names("api.example.com")), "a")
+	unguardedAPI.Bounds = unguarded.Bounds
 	untrusted := v1alpha1.LatticeLabel{}
 	secret := v1alpha1.LatticeLabel{SecrecyTier: 128}
 	trusted := v1alpha1.LatticeLabel{IntegrityTier: 128}
@@ -73,6 +84,14 @@ func TestLint(t *testing.T) {
 		{"method_passthrough", newPolicy("p", nil, guard("g", withMethods(service("ledger"), v1alpha1.TLSPassthrough))), []Code{MethodNeedsTLSMode}},
 		{"tool_on_tls_port", newPolicy("p", nil, guard("g", destination{MCPServers: []v1alpha1.MCPServer{"mcp://mcp.example.com:8443"}, MCPTools: []v1alpha1.MCPToolPattern{"delete_*"}})), []Code{MethodNeedsTLSMode}},
 		{"field_on_tls_port", newPolicy("p", nil, guard("g", destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{443}, JSONFields: []v1alpha1.JSONField{{Name: "a"}}})), []Code{MethodNeedsTLSMode}},
+		{"credential_without_bounds", newPolicy("p", nil, unguardedAPI), nil},
+		{"credential_as_plain_text", newPolicy("p", nil, credential(service("ledger"), "a")), []Code{CredentialWithoutTLS}},
+		{"credential_with_tls", newPolicy("p", nil, credential(withTLS(service("ledger")), "a")), nil},
+		{"credential_of_external_name", newPolicy("p", nil, credential(withTLS(service("external")), "a")), []Code{UnresolvedCredential}},
+		{"credential_conflict", newPolicy("p", nil, credential(withTLS(names("api.example.com", "a.example.com")), "a"), credential(withTLS(names("api.example.com")), "b")), []Code{CredentialConflict, CredentialConflict}},
+		{"same_credential", newPolicy("p", nil, credential(withTLS(names("api.example.com")), "a"), credential(withTLS(names("api.example.com")), "a")), nil},
+		{"credential_of_other_port", newPolicy("p", nil, credential(withTLS(destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{443}}), "a"),
+			credential(withTLS(destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{8443}}), "b")), nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -82,7 +101,7 @@ func TestLint(t *testing.T) {
 				Settings:   settings(),
 				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {
 					Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.2.0.1/32")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {443, 443, protoTCP, 0}},
-				}},
+				}, {Namespace: "ns", Name: "external"}: {Names: []string{"api.example.com"}}},
 			})
 			var got []Code
 			for _, f := range findings {

@@ -124,9 +124,10 @@ A compromised node controls the labels of its own pods, and [Root on a node](../
 | :--- | :--- | :--- |
 | Read the configuration of a different node, or publish a key for it | The node name comes from the token or the SVID (the X.509 certificate from SPIFFE), and not from the message. A public key needs a signature of its private key. | None |
 | Pretend to be the controller | TLS with the CA of the controller, or a SPIFFE ID | A person who can write the Secret `controller-ca` |
-| Continue after the removal of the node | The controller ends the stream, and reads the `Node` object before it sends a private key | A live key stays valid for 10 minutes if you do not delete the `FlowNode` object. |
+| Continue after the removal of the node | The controller ends the stream, and reads the `Node` object before it sends a private key or a credential | A live key stays valid for 10 minutes if you do not delete the `FlowNode` object. |
 | Use all authentications of the API server | One authentication at a time for each client address | A pod in the host network can delay the agent of its node. |
-| Take the ServiceAccount token of the controller | Run the controller on nodes without pods of tenants | The token can read all Secrets. RBAC cannot limit this to metadata. |
+| Take the ServiceAccount token of the controller | Run the controller on nodes without pods of tenants | The token can read all Secrets. RBAC cannot limit `list` to metadata. |
+| Use a policy to send a Secret to a host of the attacker | The annotation of the Secret must have each host of the guard | A person who can write the policy and the annotation |
 
 ### 4. Namespace and cluster
 

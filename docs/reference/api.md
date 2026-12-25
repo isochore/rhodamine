@@ -128,6 +128,24 @@ _Appears in:_
 
 
 
+#### Credential
+
+
+
+Credential is a header with the value of a Secret.
+
+
+
+_Appears in:_
+- [SinkGuard](#sinkguard)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `header` _string_ | Header is the name of the header, such as authorization or x-api-key. |  | MaxLength: 64 <br />MinLength: 1 <br />Pattern: `^[A-Za-z0-9-]+$` <br />Required: \{\} <br /> |
+| `prefix` _string_ | Prefix comes before the value of the Secret, such as "Bearer ". |  | MaxLength: 64 <br />MinLength: 1 <br />Pattern: `^[!-~][ -~]*$` <br />Optional: \{\} <br /> |
+| `secretKeyRef` _[SecretKeyReference](#secretkeyreference)_ | SecretKeyRef selects a Secret in the namespace of the policy. The annotation<br />rhodamine.isochore.github.io/credential-for of the Secret must have each name in<br />dnsPatterns, and <service>.<namespace>.svc for a Service. |  | Required: \{\} <br /> |
+
+
 #### DNSPattern
 
 _Underlying type:_ _string_
@@ -709,6 +727,23 @@ _Appears in:_
 | `NATS` |  |
 
 
+#### SecretKeyReference
+
+
+
+SecretKeyReference selects a value in a Secret.
+
+
+
+_Appears in:_
+- [Credential](#credential)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name is the name of the Secret. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `key` _string_ | Key is the name of the value in the Secret. The value must have only printable<br />ASCII characters, without a space or a new line at its ends. |  | MaxLength: 253 <br />Pattern: `^[-._a-zA-Z0-9]+$` <br />Required: \{\} <br /> |
+
+
 #### ServiceReference
 
 
@@ -744,6 +779,7 @@ _Appears in:_
 | `bounds` _[LatticeBounds](#latticebounds)_ | Bounds is the highest label that the target accepts. |  | Required: \{\} <br /> |
 | `onViolation` _[ViolationResponse](#violationresponse)_ | OnViolation selects the action for a flow that is not in the bounds. | \{ action:Deny \} | Optional: \{\} <br /> |
 | `failureMode` _[FailureMode](#failuremode)_ | FailureMode selects the behavior while the wire proxy does not operate. | FailClosed | Enum: [FailClosed FailOpenWithAlert] <br />Optional: \{\} <br /> |
+| `credential` _[Credential](#credential)_ | Credential is a secret that the wire proxy sets in each request to the target. The<br />proxy removes the credentials that the application sends. Only HTTP requests to the<br />names in dnsPatterns, or to the DNS names of the Service, get to the target. |  | Optional: \{\} <br /> |
 
 
 #### Source

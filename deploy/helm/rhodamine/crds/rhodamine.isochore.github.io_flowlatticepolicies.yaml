@@ -166,6 +166,59 @@ spec:
                       - maxSecrecyTier
                       - minIntegrityTier
                       type: object
+                    credential:
+                      description: |-
+                        Credential is a secret that the wire proxy sets in each request to the target. The
+                        proxy removes the credentials that the application sends. Only HTTP requests to the
+                        names in dnsPatterns, or to the DNS names of the Service, get to the target.
+                      properties:
+                        header:
+                          description: Header is the name of the header, such as authorization
+                            or x-api-key.
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[A-Za-z0-9-]+$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: this header cannot have a credential
+                            rule: '!(self.lowerAscii() in [''host'', ''content-length'',
+                              ''content-type'', ''content-encoding'', ''transfer-encoding'',
+                              ''connection'', ''keep-alive'', ''te'', ''trailer'',
+                              ''upgrade'', ''expect'', ''http2-settings'']) && !self.lowerAscii().startsWith(''proxy-'')
+                              && !self.lowerAscii().startsWith(''x-rhodamine-'')'
+                        prefix:
+                          description: Prefix comes before the value of the Secret,
+                            such as "Bearer ".
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[!-~][ -~]*$
+                          type: string
+                        secretKeyRef:
+                          description: |-
+                            SecretKeyRef selects a Secret in the namespace of the policy. The annotation
+                            rhodamine.isochore.github.io/credential-for of the Secret must have each name in
+                            dnsPatterns, and <service>.<namespace>.svc for a Service.
+                          properties:
+                            key:
+                              description: |-
+                                Key is the name of the value in the Secret. The value must have only printable
+                                ASCII characters, without a space or a new line at its ends.
+                              maxLength: 253
+                              pattern: ^[-._a-zA-Z0-9]+$
+                              type: string
+                            name:
+                              description: Name is the name of the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                      required:
+                      - header
+                      - secretKeyRef
+                      type: object
                     failureMode:
                       default: FailClosed
                       description: FailureMode selects the behavior while the wire
@@ -409,6 +462,27 @@ spec:
                   - name
                   - target
                   type: object
+                  x-kubernetes-validations:
+                  - message: a credential applies to all requests to the target, so
+                      httpMethods, mcpTools, jsonFields, protocol, and mcpServers
+                      must not be set
+                    rule: '!has(self.credential) || !(has(self.target.httpMethods)
+                      || has(self.target.mcpTools) || has(self.target.jsonFields)
+                      || has(self.target.protocol) || has(self.target.mcpServers))'
+                  - message: a credential needs dnsPatterns or kubernetesService
+                    rule: '!has(self.credential) || has(self.target.dnsPatterns) ||
+                      has(self.target.kubernetesService)'
+                  - message: a credential needs exact names in dnsPatterns
+                    rule: '!has(self.credential) || !has(self.target.dnsPatterns)
+                      || self.target.dnsPatterns.all(name, !name.startsWith(''*''))'
+                  - message: with a credential, dnsPatterns and cidrBlocks need tls.mode
+                      Originate or Intercept
+                    rule: '!has(self.credential) || !(has(self.target.dnsPatterns)
+                      || has(self.target.cidrBlocks)) || (has(self.target.tls) &&
+                      has(self.target.tls.mode) && self.target.tls.mode != ''Passthrough'')'
+                  - message: FailOpenWithAlert is not valid with a credential
+                    rule: '!has(self.credential) || !has(self.failureMode) || self.failureMode
+                      != ''FailOpenWithAlert'''
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

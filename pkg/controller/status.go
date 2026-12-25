@@ -66,7 +66,7 @@ func setPolicyConditions(next *v1alpha1.FlowLatticePolicy, p policyReport, bindi
 	for _, f := range p.findings {
 		switch f.Code {
 		case policy.InvalidSelector, policy.UnknownCompartment: // see faults
-		case policy.UnresolvedService:
+		case policy.UnresolvedService, policy.UnresolvedCredential, policy.CredentialConflict:
 			unresolved = append(unresolved, f)
 		default:
 			warnings = append(warnings, f)

@@ -207,3 +207,23 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn the_debug_text_of_a_credential_has_no_value() {
+    let credential = proto::Credential {
+        value: "Bearer s3cret".into(),
+        ..Default::default()
+    };
+    let kind = Some(proto::resource::Kind::Credential(credential));
+    let text = format!(
+        "{:?}",
+        proto::Resource {
+            kind,
+            ..Default::default()
+        }
+    );
+    assert!(
+        text.contains("Credential") && !text.contains("s3cret"),
+        "{text}"
+    );
+}

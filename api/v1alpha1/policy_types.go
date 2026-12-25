@@ -228,6 +228,12 @@ type Source struct {
 }
 
 // SinkGuard limits the labels that can flow to a set of destinations.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !(has(self.target.httpMethods) || has(self.target.mcpTools) || has(self.target.jsonFields) || has(self.target.protocol) || has(self.target.mcpServers))",message="a credential applies to all requests to the target, so httpMethods, mcpTools, jsonFields, protocol, and mcpServers must not be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || has(self.target.dnsPatterns) || has(self.target.kubernetesService)",message="a credential needs dnsPatterns or kubernetesService"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !has(self.target.dnsPatterns) || self.target.dnsPatterns.all(name, !name.startsWith('*'))",message="a credential needs exact names in dnsPatterns"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !(has(self.target.dnsPatterns) || has(self.target.cidrBlocks)) || (has(self.target.tls) && has(self.target.tls.mode) && self.target.tls.mode != 'Passthrough')",message="with a credential, dnsPatterns and cidrBlocks need tls.mode Originate or Intercept"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !has(self.failureMode) || self.failureMode != 'FailOpenWithAlert'",message="FailOpenWithAlert is not valid with a credential"
 type SinkGuard struct {
 	// Name is unique in the policy.
 	//
@@ -255,6 +261,58 @@ type SinkGuard struct {
 	// +kubebuilder:default=FailClosed
 	// +optional
 	FailureMode FailureMode `json:"failureMode,omitempty"`
+
+	// Credential is a secret that the wire proxy sets in each request to the target. The
+	// proxy removes the credentials that the application sends. Only HTTP requests to the
+	// names in dnsPatterns, or to the DNS names of the Service, get to the target.
+	//
+	// +optional
+	Credential *Credential `json:"credential,omitempty"`
+}
+
+// Credential is a header with the value of a Secret.
+type Credential struct {
+	// Header is the name of the header, such as authorization or x-api-key.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9-]+$`
+	// +kubebuilder:validation:XValidation:rule="!(self.lowerAscii() in ['host', 'content-length', 'content-type', 'content-encoding', 'transfer-encoding', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade', 'expect', 'http2-settings']) && !self.lowerAscii().startsWith('proxy-') && !self.lowerAscii().startsWith('x-rhodamine-')",message="this header cannot have a credential"
+	// +required
+	Header string `json:"header"`
+
+	// Prefix comes before the value of the Secret, such as "Bearer ".
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[!-~][ -~]*$`
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+
+	// SecretKeyRef selects a Secret in the namespace of the policy. The annotation
+	// rhodamine.isochore.github.io/credential-for of the Secret must have each name in
+	// dnsPatterns, and <service>.<namespace>.svc for a Service.
+	//
+	// +required
+	SecretKeyRef SecretKeyReference `json:"secretKeyRef"`
+}
+
+// SecretKeyReference selects a value in a Secret.
+type SecretKeyReference struct {
+	// Name is the name of the Secret.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// Key is the name of the value in the Secret. The value must have only printable
+	// ASCII characters, without a space or a new line at its ends.
+	//
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
+	// +required
+	Key string `json:"key"`
 }
 
 // FailureMode selects the behavior while the wire proxy does not operate.

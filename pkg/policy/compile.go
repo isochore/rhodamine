@@ -138,6 +138,13 @@ type item struct {
 	tls      pb.TlsMode
 }
 
+// closed returns the guard without its credential. No label satisfies the result.
+func (it item) closed() item {
+	it.bounds.Closed = true
+	it.guard = &pb.SinkGuard{Name: it.guard.Name, Audit: it.guard.Audit, Bounds: it.bounds.Proto()}
+	return it
+}
+
 // space is a port and an IP protocol. The zero value is all ports.
 type space struct {
 	port     uint16
@@ -322,6 +329,7 @@ func (c *compiler) guardItem(p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuar
 		Bounds:   bounds.Proto(),
 		FailOpen: g.FailureMode == v1alpha1.FailOpenWithAlert,
 	}
+	guard.CredentialNames, _ = CredentialNames(p, g, c.in.Settings.ClusterDomain)
 	for _, method := range g.Target.HTTPMethods {
 		guard.HttpMethods = append(guard.HttpMethods, string(method))
 	}
@@ -343,7 +351,8 @@ func (c *compiler) guardItem(p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuar
 	// The kernel would refuse the connection before the proxy could send the request to
 	// the declassifier.
 	proxied := declassify || len(guard.HttpMethods) > 0 || len(guard.McpTools) > 0 || len(guard.JsonFields) > 0
-	return item{name: name, guard: guard, bounds: bounds, proxied: proxied, redirect: proxied}, errors.Join(errS, errI)
+	redirect := proxied || g.Credential != nil
+	return item{name: name, guard: guard, bounds: bounds, proxied: proxied, redirect: redirect}, errors.Join(errS, errI)
 }
 
 // addItem stores it, and marks the addresses and names that d selects.
@@ -358,6 +367,12 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 	it.redirect = it.redirect || len(d.MCPServers) > 0 || it.protocol != 0 || it.tls != 0
 	index := len(c.items)
 	c.items = append(c.items, it)
+	// Without TLS, only the addresses of a Service show who the server is.
+	other := index
+	if len(it.guard.GetCredentialNames()) > 0 && it.tls == pb.TlsMode_TLS_MODE_PASSTHROUGH {
+		other = len(c.items)
+		c.items = append(c.items, it.closed())
+	}
 
 	var errs []error
 	if it.protocol != 0 && it.tls == pb.TlsMode_TLS_MODE_ORIGINATE {
@@ -369,20 +384,20 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 			prefix, err := parseCIDR(block)
 			errs = append(errs, err)
 			m := c.space(s).at(prefix)
-			m.blocks = append(m.blocks, index)
+			m.blocks = append(m.blocks, other)
 		}
 		for _, block := range d.ExcludeCIDRs {
 			prefix, err := parseCIDR(block)
 			errs = append(errs, err)
 			m := c.space(s).at(prefix)
-			m.excluded = append(m.excluded, index)
+			m.excluded = append(m.excluded, other)
 		}
 		for _, pattern := range d.DNSPatterns {
-			c.addName(s, string(pattern), index)
+			c.addName(s, string(pattern), other)
 		}
 	}
 	for _, ref := range references(p, d, c.in.Settings.ClusterDomain) {
-		c.addService(ref, index)
+		c.addService(ref, index, other)
 	}
 	for _, url := range d.MCPServers {
 		server, err := parseMCPServer(url, c.in.Settings.ClusterDomain)
@@ -421,7 +436,8 @@ func (c *compiler) addName(s space, pattern string, item int) {
 	c.names[s][pattern] = append(c.names[s][pattern], item)
 }
 
-func (c *compiler) addService(ref reference, item int) {
+// addService marks the addresses of a Service for item, and its names for named.
+func (c *compiler) addService(ref reference, item, named int) {
 	service := c.in.Services[ref.NamespacedName]
 	for _, port := range ref.selected(service) {
 		for _, addr := range service.Groups[port.Group] {
@@ -430,7 +446,7 @@ func (c *compiler) addService(ref reference, item int) {
 	}
 	for _, name := range service.Names {
 		for _, s := range portSpaces(ref.ports) {
-			c.addName(s, name, item)
+			c.addName(s, name, named)
 		}
 	}
 }
@@ -471,7 +487,8 @@ func parseCIDR(block v1alpha1.CIDR) (netip.Prefix, error) {
 	return netip.PrefixFrom(netip.AddrFrom16(addr.As16()), 128-length+ones), nil
 }
 
-func serviceName(p *v1alpha1.FlowLatticePolicy, ref *v1alpha1.ServiceReference) types.NamespacedName {
+// ServiceName returns the Service that ref selects in the policy p.
+func ServiceName(p *v1alpha1.FlowLatticePolicy, ref *v1alpha1.ServiceReference) types.NamespacedName {
 	return types.NamespacedName{Namespace: cmp.Or(ref.Namespace, p.Namespace), Name: ref.Name}
 }
 
@@ -546,7 +563,7 @@ func (r reference) selected(s Service) []ServicePort {
 func references(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destination, clusterDomain string) []reference {
 	var out []reference
 	if d.KubernetesService != nil {
-		out = append(out, reference{serviceName(p, d.KubernetesService), d.Ports})
+		out = append(out, reference{ServiceName(p, d.KubernetesService), d.Ports})
 	}
 	for _, url := range d.MCPServers {
 		// Compile reports the error.
@@ -721,7 +738,10 @@ func (c *compiler) rule(set *big.Int) uint32 {
 		if !it.proxied && !lease {
 			meet(mode, it.bounds)
 		}
-		meet(2+mode, it.bounds)
+		opaque := it.bounds
+		// Only the proxy can set the credential.
+		opaque.Closed = opaque.Closed || len(it.guard.CredentialNames) > 0
+		meet(2+mode, opaque)
 	}
 	rule.Source = source.Proto()
 	for i, field := range []**pb.Guard{&rule.Enforce, &rule.Audit, &rule.OpaqueEnforce, &rule.OpaqueAudit} {

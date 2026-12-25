@@ -5,12 +5,14 @@ package agent
 import (
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/expfmt"
@@ -69,6 +71,18 @@ func TestUnixStreamEvent(t *testing.T) {
 	e := new(Agent).kernelEvent(datapath.Event{Kind: datapath.EventUnixStream, Blocked: true})
 	if e.Kind != pb.Event_KIND_VIOLATION || !e.Blocked || !strings.Contains(e.Reason, "Unix stream") {
 		t.Errorf("the event is %v, want a blocked violation with a reason", e)
+	}
+}
+
+func TestRuleNamesOfDenial(t *testing.T) {
+	rule := &pb.Rule{Sources: []string{"source"}, SinkGuards: []*pb.SinkGuard{
+		{Name: "egress", Bounds: lattice.Guard{MaxSecrecy: 64, AllowedCompartments: math.MaxUint64}.Proto()},
+		{Name: "api", Bounds: lattice.Unguarded.Proto(), CredentialNames: []string{"api.example.com"}},
+	}}
+	for secrecy, want := range map[uint8]string{0: "api", 128: "egress"} {
+		if got := ruleNames(rule, pb.Event_KIND_VIOLATION, lattice.Label{Secrecy: secrecy}); len(got) != 1 || got[0] != want {
+			t.Errorf("ruleNames(secrecy %d) = %v, want %s", secrecy, got, want)
+		}
 	}
 }
 

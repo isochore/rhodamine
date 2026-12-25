@@ -186,6 +186,6 @@ func (s *server) send(ctx context.Context, stream grpc.BidiStreamingServer[pb.No
 
 func hasPrivateKey(d *pb.ConfigDelta) bool {
 	return slices.ContainsFunc(d.Upserts, func(r *pb.Resource) bool {
-		return r.GetGeneveKey() != nil || r.GetInterceptionCa() != nil
+		return r.GetGeneveKey() != nil || r.GetInterceptionCa() != nil || r.GetCredential() != nil
 	})
 }

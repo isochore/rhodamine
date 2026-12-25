@@ -538,6 +538,42 @@ func TestGuardedNames(t *testing.T) {
 	}
 }
 
+// Only the proxy sets a credential, and only at an address that identifies the server.
+func TestCredential(t *testing.T) {
+	names := []string{"a.data", "a.data.svc", "a.data.svc.cluster.local"}
+	in := Input{Settings: settings(), Services: map[types.NamespacedName]Service{{Namespace: "data", Name: "a"}: {
+		Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.2.0.1/32")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}}, Names: []string{"lb.example.com"},
+	}}}
+	in.Settings.ClusterDomain = "cluster.local"
+	bounds := lattice.Guard{MaxSecrecy: 64}.Proto()
+	closed := lattice.Guard{MaxSecrecy: 64, Closed: true}.Proto()
+	for _, tt := range []struct {
+		name string
+		mode v1alpha1.TLSMode
+		// The guard at the external name of the Service.
+		enforce *pb.Guard
+		names   []string
+	}{
+		{"plain", v1alpha1.TLSPassthrough, closed, nil},
+		{"tls", v1alpha1.TLSOriginate, bounds, names},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := guard("g", v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Namespace: "data", Name: "a"}, TLS: &v1alpha1.TLSOptions{Mode: tt.mode}})
+			g.Credential = &v1alpha1.Credential{Header: "x-api-key"}
+			in.Policies = []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil, g)}
+			set := mustCompile(t, in)
+			check := func(rule *pb.Rule, enforce *pb.Guard, names []string) {
+				t.Helper()
+				if !proto.Equal(rule.Enforce, enforce) || !proto.Equal(rule.OpaqueEnforce, closed) || !rule.Redirect || rule.FailOpen || !slices.Equal(rule.SinkGuards[0].CredentialNames, names) {
+					t.Errorf("rule = %v, want the guards %v and %v, the proxy, and the names %v", rule, enforce, closed, names)
+				}
+			}
+			check(lookup(set, netip.MustParseAddr("10.2.0.1"), space{80, protoTCP}), bounds, names)
+			check(set.Rules[set.Fqdns[0].Rule-1], tt.enforce, tt.names)
+		})
+	}
+}
+
 func TestFoldNames(t *testing.T) {
 	for seed := range uint64(200) {
 		g := generator{rand.New(rand.NewPCG(seed, 0))}

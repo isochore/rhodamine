@@ -115,6 +115,7 @@ message Resource {
     GeneveKey geneve_key = 10;
     InterceptionCA interception_ca = 11;
     Settings settings = 12;
+    Credential credential = 13;
   }
 }
 
@@ -204,6 +205,9 @@ message SinkGuard {
   Action action = 6;
   string binding = 7; // <namespace>/<name>
   bool fail_open = 8;
+  // The hosts that get the credential of the guard; empty = the guard has no credential.
+  // Traffic to a different host, and traffic that is not HTTP, does not satisfy the guard.
+  repeated string credential_names = 9;
   repeated JsonField json_fields = 10; // empty = no condition
 }
 
@@ -340,6 +344,16 @@ message GeneveKey {
   bytes key = 2; // 16 bytes
   int64 not_before_unix_ms = 3;
   int64 not_after_unix_ms = 4;
+}
+
+// Only the nodes with a pod that the guard applies to get the resource
+// "credential/<name of the guard>".
+message Credential {
+  string header = 1;
+  string value = 2; // with the prefix of the policy
+  // The hosts that the owner of the Secret and the policy permit. During a change of the
+  // policy, a node can have an older policy set with different hosts.
+  repeated string names = 3;
 }
 
 message InterceptionCA {

@@ -27,6 +27,9 @@ const (
 	MethodNeedsTLSMode   Code = "MethodNeedsTLSMode"
 	OverlappingExcludes  Code = "OverlappingExcludes"
 	StricterDefaultLabel Code = "StricterDefaultLabel"
+	CredentialWithoutTLS Code = "CredentialWithoutTLS" //nolint:gosec // the name of a finding
+	CredentialConflict   Code = "CredentialConflict"   //nolint:gosec // the name of a finding
+	UnresolvedCredential Code = "UnresolvedCredential"
 )
 
 // Finding is a fault in a policy.
@@ -67,6 +70,7 @@ func Lint(in Input) []Finding {
 			lintDestination(in, p, g.Name, &g.Target, report)
 			lintGuard(in, p, g, report)
 		}
+		out = append(out, CredentialConflicts([]*v1alpha1.FlowLatticePolicy{p}, in.Settings.ClusterDomain)...)
 	}
 	return out
 }
@@ -148,13 +152,21 @@ func lintSource(in Input, s *v1alpha1.Source, external lattice.Label, report rep
 }
 
 func lintGuard(in Input, p *v1alpha1.FlowLatticePolicy, g *v1alpha1.SinkGuard, report reporter) {
-	if mask, _ := Compartments(in.Dictionary, g.Bounds.AllowedCompartments); g.Bounds.MaxSecrecyTier == math.MaxUint8 &&
+	if ref := g.Target.KubernetesService; g.Credential != nil && ref != nil {
+		service := ServiceName(p, ref)
+		if in.Services[service].IsExternalName() {
+			report(g.Name, UnresolvedCredential, "the Service %s is only a name of a different host, so it does not get the credential; use dnsPatterns", service)
+		} else if tlsMode(&g.Target) == 0 {
+			report(g.Name, CredentialWithoutTLS, "the credential goes to the Service %s as plain text, and the guard refuses TLS from the application; without tls.mode Originate or Intercept, each pod or node on the path can read the credential", service)
+		}
+	}
+	if mask, _ := Compartments(in.Dictionary, g.Bounds.AllowedCompartments); g.Credential == nil && g.Bounds.MaxSecrecyTier == math.MaxUint8 &&
 		g.Bounds.MinIntegrityTier == 0 && in.Dictionary != nil && mask == allCompartments(in.Dictionary) {
 		report(g.Name, NoEffect, "the bounds accept all labels")
 	}
 	needsHTTP := len(g.Target.HTTPMethods) > 0 || len(g.Target.MCPTools) > 0 || len(g.Target.JSONFields) > 0 ||
 		g.OnViolation.Action == v1alpha1.RedirectToDeclassifier
-	if !needsHTTP || tlsMode(&g.Target) != 0 {
+	if !needsHTTP || g.Credential != nil || tlsMode(&g.Target) != 0 {
 		return
 	}
 	ports := slices.Clone(g.Target.Ports)

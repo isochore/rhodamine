@@ -27,4 +27,13 @@ pub use verifier::{CLOCK_SKEW_MS, ConfigError, NonceCache, ReplayId, Verifier, V
 #[allow(missing_docs, clippy::all)]
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/rhodamine.v1alpha1.rs"));
+
+    impl std::fmt::Debug for Credential {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Credential")
+                .field("header", &self.header)
+                .field("names", &self.names)
+                .finish_non_exhaustive()
+        }
+    }
 }
