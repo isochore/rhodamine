@@ -11,7 +11,7 @@ use http::{Method, Request, Response, StatusCode};
 use hyper::body::{Body as _, Incoming};
 use hyper_util::rt::TokioIo;
 use lattice::proto::{Granularity, Usage};
-use lattice::{FLOW_HEADER, encode_header, response_binding};
+use lattice::{FLOW_HEADER, Label, encode_header, response_binding};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -407,12 +407,12 @@ impl Inbound {
         };
         let gateway = |error| Problem::gateway(pod, &error);
         let connection = upstream
-            .prepare(&dial, &mut |_| Ok(()))
+            .prepare(&dial, &mut |_| Ok(Label::BOTTOM))
             .await
             .map_err(gateway)?;
         let request = Request::from_parts(head, body);
         let (mut response, _) = upstream
-            .send(&dial, connection, request, None, &mut |_| Ok(()))
+            .send(&dial, connection, request, None, &mut |_| Ok(Label::BOTTOM))
             .await
             .map_err(gateway)?;
 

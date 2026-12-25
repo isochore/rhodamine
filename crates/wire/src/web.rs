@@ -22,7 +22,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use lattice::proto::FlowEnvelope;
-use lattice::{FLOW_HEADER, encode_header};
+use lattice::{FLOW_HEADER, Label, encode_header};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -591,8 +591,9 @@ pub struct Server {
     pub fresh: bool,
 }
 
-/// The check before an endpoint gets data of the pod. It learns whether a tunnel carries the data.
-pub type Start<'a> = &'a mut (dyn FnMut(bool) -> io::Result<()> + Send);
+/// The check before an endpoint gets data of the pod. It learns whether a tunnel carries the data, and
+/// it gives the label of the data.
+pub type Start<'a> = &'a mut (dyn FnMut(bool) -> io::Result<Label> + Send);
 /// A connection that opens.
 pub type Opening<'a> = Pin<Box<dyn Future<Output = io::Result<Server>> + Send + 'a>>;
 type Dialer = Box<dyn for<'a> Fn(&'a Dial, Start<'a>) -> Opening<'a> + Send + Sync>;
@@ -894,7 +895,6 @@ fn cause(error: &hyper::Error) -> io::Error {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use lattice::Label;
     use lattice::proto::{PublicKey, Usage};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1010,7 +1010,7 @@ mod tests {
                 })
             })
         });
-        let (dial, mut pass) = (Dial::default(), |_| Ok(()));
+        let (dial, mut pass) = (Dial::default(), |_| Ok(Label::BOTTOM));
         let request = || Request::get("/").body(full("")).unwrap();
 
         let connection = upstream.prepare(&dial, &mut pass).await.unwrap();
@@ -1029,7 +1029,7 @@ mod tests {
         drop(server);
         let mut first_only = |framed: bool| match framed {
             true => Err(io::ErrorKind::PermissionDenied.into()),
-            false => Ok(()),
+            false => Ok(Label::BOTTOM),
         };
         let (response, sent) = tokio::join!(
             upstream.send(&dial, connection, request(), None, &mut first_only),
@@ -1080,7 +1080,7 @@ mod tests {
                     })
                 })
             });
-            let (mut old, mut pass) = (None, |_| Ok(()));
+            let (mut old, mut pass) = (None, |_| Ok(Label::BOTTOM));
             for is_signed in is_signed {
                 let connection = upstream.prepare(&dial, &mut pass).await.unwrap();
                 // The first connection closes before it takes the second request.

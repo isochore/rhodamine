@@ -195,12 +195,13 @@ impl Outbound {
 
     /// Opens a connection whose protocol is not HTTP, if `gate` permits each endpoint.
     pub async fn open(&self, dial: &Dial, gate: &mut Gate) -> io::Result<Io> {
-        let server = self.dial(dial, &mut |_| gate.permit().map(drop)).await?;
+        let server = self.dial(dial, &mut |_| gate.permit()).await?;
         Ok(server.io)
     }
 
     /// Opens a connection to an endpoint of the destination. `start` checks the rules of the
-    /// endpoint before it gets data, and the name in a TLS handshake is data too.
+    /// endpoint before it gets data, and the name in a TLS handshake is data too. The tunnel thus has
+    /// the label before the handshake.
     ///
     /// The kernel of a different node gives the connection of a governed pod to the proxy only if it
     /// knows the address of the pod. For a new pod, the application gets the first message of TLS.
@@ -217,7 +218,10 @@ impl Outbound {
             let mut is_new = false;
             for route in &routes {
                 self.remote.add_endpoint(route.address);
-                start(route.node.is_some())?;
+                let label = start(route.node.is_some())?;
+                if route.node.is_some() && dial.tls().is_some() {
+                    self.remote.send.raise(&read(&self.node.store), label);
+                }
                 let early = early.take().filter(|e| {
                     route.node.is_none() && e.endpoint.is_some_and(|(to, _)| to == route.address)
                 });
@@ -592,7 +596,7 @@ impl Outbound {
                 Some(_) => Err(denied(
                     "a guard of a different endpoint stopped the request",
                 )),
-                None => Ok(()),
+                None => Ok(label),
             }
         };
         let (mut response, channel) = upstream

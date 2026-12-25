@@ -59,7 +59,9 @@ where
     });
 }
 
-async fn http1(stream: TcpStream) -> http1::SendRequest<Body> {
+async fn http1(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+) -> http1::SendRequest<Body> {
     let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(connection.with_upgrades());
     sender

@@ -120,9 +120,11 @@ pub async fn transform(
         ..Default::default()
     };
     let exchange = async {
-        let connection = upstream.prepare(&dial, &mut |_| Ok(())).await?;
+        let connection = upstream.prepare(&dial, &mut |_| Ok(label)).await?;
         let (response, channel) = upstream
-            .send(&dial, connection, request, Some(envelope), &mut |_| Ok(()))
+            .send(&dial, connection, request, Some(envelope), &mut |_| {
+                Ok(label)
+            })
             .await?;
         let (mut head, body) = response.into_parts();
         if !head.status.is_success() {

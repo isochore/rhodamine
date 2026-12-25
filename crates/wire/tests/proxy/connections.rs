@@ -39,7 +39,7 @@ async fn labels_move_in_both_directions() {
 }
 
 /// Sends a request on a connection, and an answer after the client ended its side.
-async fn visit(client: &App, server: &App, listener: &TcpListener) {
+pub async fn visit(client: &App, server: &App, listener: &TcpListener) {
     let (mut a, mut b) = open(client.dial(server.at(80)).unwrap(), listener).await;
     exchange(&mut a, &mut b, "request").await;
     a.shutdown().await.unwrap();
@@ -50,7 +50,7 @@ async fn visit(client: &App, server: &App, listener: &TcpListener) {
 }
 
 /// Waits until the client has this number of tunnels to the server.
-async fn tunnels(client: &App, server: &App, count: usize) -> Vec<String> {
+pub async fn tunnels(client: &App, server: &App, count: usize) -> Vec<String> {
     let wait = async {
         loop {
             let open = client.connections(server.at(80));

@@ -210,7 +210,7 @@ request(r from the application):
 * The envelope has the address that the application selected, before the selection of the endpoint. The gateway behind this address thus finds its own address.
 * A connection to a server belongs to one connection of a client. Two clients never share one, because in a tunnel, one label applies to all data of a connection.
 * The proxy sends a request again only if a used or an early connection closed before it took the request. It does all checks again.
-* If the proxy starts TLS to the server inside the tunnel, the proxy at the other end sees no headers. The frame `LABEL` carries the label in this case, and the envelope for the server has a signature.
+* If the proxy starts TLS to the server inside the tunnel, the proxy at the other end sees no headers. The frames `HELLO` and `LABEL` carry the label in this case, and the envelope for the server has a signature. The tunnel gets the label of the request before the handshake, because the application selects the server name.
 
 An application can send two envelopes or two values of `Host` to confuse a receiver. The proxy removes all envelopes of the application. It permits one `Host`, which must be equal to the target of the request.
 

@@ -39,6 +39,8 @@ The proxy cannot read TLS that the application starts. A program at a TLS librar
 
 In `Originate` and `Intercept`, the proxy checks the certificate of the server with the root certificates in its image. The application thus cannot disable this check. In `Passthrough`, the application makes the check.
 
+If the server is a governed pod, this TLS goes through the [tunnel](wire-proxy.md#tunnel). The label of the request goes before the TLS handshake. A server that reads the server name and then closes the connection thus has the label too.
+
 `Originate` has these properties:
 
 * The proxy never makes a connection without TLS to the server. If the handshake fails, the request fails.

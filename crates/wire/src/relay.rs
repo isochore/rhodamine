@@ -738,11 +738,11 @@ impl Gate {
         Ok(violation.filter(|v| v.blocked))
     }
 
-    /// Fails if a guard does not accept a label. Does not report the violation.
-    pub fn accept(&mut self, label: Label) -> io::Result<()> {
+    /// Fails if a guard does not accept a label. Does not report the violation. Returns the label.
+    pub fn accept(&mut self, label: Label) -> io::Result<Label> {
         match self.evaluate(label)? {
             Some(violation) if violation.blocked => Err(denied("a guard of the endpoint")),
-            _ => Ok(()),
+            _ => Ok(label),
         }
     }
 

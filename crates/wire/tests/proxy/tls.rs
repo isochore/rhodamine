@@ -1,6 +1,7 @@
 //! TLS that the proxy starts or reads.
 
 use super::*;
+use crate::connections::{tunnels, visit};
 use crate::messages::{nats, until};
 use lattice::proto::{InterceptionCa, Protocol, TlsMode, resource};
 use std::io;
@@ -216,6 +217,58 @@ async fn trust(host: &TestNode) {
         }),
     )])
     .await;
+}
+
+/// The application selects the name, and the server can end the connection after it reads the name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn label_comes_before_the_name_in_tls() {
+    let host = TestNode::new().await;
+    trust(&host).await;
+    let connector = tokio_rustls::TlsConnector::from(node::AUTHORITY.client());
+    for (id, mode, has_tunnel) in [
+        (1, TlsMode::Originate, false),
+        (4, TlsMode::Originate, true),
+        (7, TlsMode::Intercept, false),
+        (10, TlsMode::Intercept, true),
+    ] {
+        let server = host.pod(&format!("server-{id}"), sandbox(id, vec![])).await;
+        let plain = sandbox(id + 1, only(&server));
+        let client = host.pod(&format!("client-{id}"), plain).await;
+        let listener = server.listen(80);
+        let mut before = vec![];
+        if has_tunnel {
+            visit(&client, &server, &listener).await;
+            before = tunnels(&client, &server, 1).await;
+        }
+        let tls = only(&server).remove(0).tls(&[mode]);
+        client.set_policy(sandbox(id + 2, vec![tls])).await;
+        client.taint(SECRET);
+        assert_eq!(server.label(), Label::BOTTOM);
+
+        let request = async {
+            let stream = client.dial(server.at(80)).unwrap();
+            let mut http = match mode {
+                TlsMode::Intercept => {
+                    let name = "sink.test".try_into().unwrap();
+                    http1(connector.connect(name, stream).await.unwrap()).await
+                }
+                _ => http1(stream).await,
+            };
+            send(&mut http, hosted("/")).await.status()
+        };
+        let hello = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = vec![0; 4096];
+            let length = stream.read(&mut hello).await.unwrap();
+            assert!(String::from_utf8_lossy(&hello[..length]).contains("sink.test"));
+            client.connections(server.at(80))
+        };
+        let (status, now) = tokio::join!(request, hello);
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!has_tunnel || now == before, "{mode:?}: the tunnel is new");
+        assert_eq!(server.label(), SECRET, "{mode:?}, {has_tunnel}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
