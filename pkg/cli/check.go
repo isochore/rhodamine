@@ -38,12 +38,14 @@ type nodePool struct {
 
 // nodeCheck is the output of the check command of the agent.
 type nodeCheck struct {
-	Kernel       string   `json:"kernel"`
-	Architecture string   `json:"architecture"`
-	Hooks        string   `json:"hooks"`
-	TaskScope    bool     `json:"taskScope"`
-	Geneve       bool     `json:"geneve"`
-	Problems     []string `json:"problems,omitempty"`
+	Kernel        string   `json:"kernel"`
+	Architecture  string   `json:"architecture"`
+	Hooks         string   `json:"hooks"`
+	HooksReliable bool     `json:"hooksReliable"`
+	TaskScope     bool     `json:"taskScope"`
+	UnixStreams   bool     `json:"unixStreams"`
+	Geneve        bool     `json:"geneve"`
+	Problems      []string `json:"problems,omitempty"`
 }
 
 type poolResult struct {
@@ -62,8 +64,9 @@ func checkCommand(o *options) *cobra.Command {
 The command runs one pod without privileges for each group of nodes that have
 the same pool, kernel, and architecture. It always deletes the pods. A node that
 is not ready is not in the result. The result comes from the type information of
-the kernel. The agent does a full probe when it starts, and "rhodaminectl status"
-shows that result.`,
+the kernel. If the kernel can change its preemption mode, the result is the one
+for the mode "full". The agent does a full probe when it starts, and
+"rhodaminectl status" shows that result.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kube, cfg, err := o.connect(cmd.ErrOrStderr())
@@ -110,9 +113,9 @@ shows that result.`,
 }
 
 func poolTable(w io.Writer, results []poolResult) {
-	row(w, "NODE POOL", "NODES", "TIER", "HOOKS", "TASKSCOPE", "TCX", "KERNEL", "ARCH", "PROBLEMS")
+	row(w, "NODE POOL", "NODES", "TIER", "HOOKS", "TASKSCOPE", "UNIXSTREAMS", "TCX", "KERNEL", "ARCH", "PROBLEMS")
 	for _, r := range results {
-		row(w, r.Name, r.Nodes, r.Tier, r.Hooks, r.TaskScope, r.Geneve, r.Kernel, r.Architecture, strings.Join(r.Problems, "; "))
+		row(w, r.Name, r.Nodes, r.Tier, r.Hooks, r.TaskScope, r.UnixStreams, r.Geneve, r.Kernel, r.Architecture, strings.Join(r.Problems, "; "))
 	}
 }
 
@@ -120,7 +123,7 @@ func tier(c nodeCheck) string {
 	switch {
 	case len(c.Problems) > 0:
 		return "Unsupported"
-	case c.Hooks == "None":
+	case !c.HooksReliable:
 		return "Minimum"
 	default:
 		return "Full"

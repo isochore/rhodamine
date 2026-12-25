@@ -18,6 +18,7 @@ Rhodamine does not create `Event` objects of Kubernetes, so `kubectl get events`
 | `CompartmentDictionary` | `Accepted` | The compartments of the specification are in use |
 | `DeclassifierBinding` | `Accepted` | The dictionary has a grant for the binding |
 | `FlowNode` | `Connected` | The node has a stream to the controller |
+| | `FunctionsAvailable` | The kernel of the node permits each [function](../concepts/architecture.md#capabilities-of-a-node), except for Geneve, which is an option of the installation |
 
 [Status conditions](../concepts/policies.md#status-conditions) has the reasons for `FlowLatticePolicy` and their effect on the pods. The other resources have these reasons:
 
@@ -28,9 +29,14 @@ Rhodamine does not create `Event` objects of Kubernetes, so `kubectl get events`
 | `DeclassifierBinding` | True | `Granted` | `status.effective` has the transform: the limits of the binding and of the grant together. |
 | | False | `NoGrant` | The dictionary has no grant for the namespace. |
 | | False | `ServiceAccountConflict` | A different binding of the namespace has the same ServiceAccount. The message has its name. |
-| `FlowNode` | True | `StreamOpen` | The controller received the first message of the stream. |
+| `FlowNode`, `Connected` | True | `StreamOpen` | The controller received the first message of the stream. |
 | | False | `StreamClosed` | The last stream of the node ended. |
 | | False | `NodeDeleted` | The `Node` object does not exist. The controller deletes the `FlowNode` object after the last key of the node ends. |
+| `FlowNode`, `FunctionsAvailable` | True | `AllAvailable` | No function is off. |
+| | False | `UnixStreamsRefused` | Two governed pods cannot connect their Unix sockets, because the kernel [can skip a tracing program](../limits.md#preemption-in-the-kernel). |
+| | False | `HooksSkipped` | The kernel can also skip a process hook. The message has the functions that are off, and the correction. |
+| | False | `NoHooks` | The kernel does not support the process hooks. |
+| | False | `NoTaskScope` | The kernel is older than Linux 6.6, so `TaskScope` is not available. |
 
 The condition `Connected` is information for an operator, and no component uses it for a decision. With the reason `NodeDeleted`, the stream can be open for a short time.
 
@@ -54,7 +60,7 @@ The enforcer sends no events. It writes a [log message](../operations/observabil
 
 | Kind | From | Meaning |
 | :--- | :--- | :--- |
-| `KIND_VIOLATION` | Kernel, wire proxy | A label does not agree with a guard, or a packet cannot carry its label. If `blocked` is false, the guard is in audit mode and the flow continued. |
+| `KIND_VIOLATION` | Kernel, wire proxy | A label does not agree with a guard, a packet cannot carry its label, or the kernel cannot follow the data of a socket. If `blocked` is false, the guard is in audit mode and the flow continued. |
 | `KIND_LABEL_CHANGE` | Kernel, wire proxy | The label of the pod increased. |
 | `KIND_UNREGISTERED` | Kernel, agent | A pod used the network, or a Unix socket of a different pod, before its registration. This is also the event if the wire proxy did not confirm a new pod. |
 | `KIND_FAIL_OPEN` | Kernel | The wire proxy does not operate, and a guard with `FailOpenWithAlert` permitted a new flow. |
@@ -97,7 +103,7 @@ The OpenTelemetry log record has the same data in its attributes. The record has
 | `method` | `http.request.method` | HTTP method, or `_OTHER` for a method that is not standard |
 | `path` | `url.path` | Path of an HTTP request without the query. It is empty if the destination is outside the cluster. |
 | `rules` | `rhodamine.rules` | Names, see below |
-| `reason` | The body of the record | Cause of `KIND_ENVELOPE_REJECTED`, or text from the agent |
+| `reason` | The body of the record | Cause of `KIND_ENVELOPE_REJECTED`, or text from the agent. A `KIND_VIOLATION` has a text only for a refused connection [between the Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods). |
 | `pid` | `process.pid` | Process, if the kernel knows it. If not, 0. |
 
 In an event from the wire proxy, `destination`, `method`, and `path` have 1024 bytes each at most. The proxy removes the end of a longer value.

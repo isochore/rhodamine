@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/sys/unix"
 
@@ -26,6 +27,7 @@ const (
 	EventUnregistered = EventKind(coreEventKindEVENT_UNREGISTERED)
 	EventFailOpen     = EventKind(coreEventKindEVENT_FAIL_OPEN)
 	EventMapFull      = EventKind(coreEventKindEVENT_MAP_FULL)
+	EventUnixStream   = EventKind(coreEventKindEVENT_UNIX_STREAM)
 )
 
 // Event is a report of a program.
@@ -86,6 +88,23 @@ func (d *Datapath) LostEvents() (uint64, error) {
 		return 0, fmt.Errorf("reading the number of lost events: %w", err)
 	}
 	return lost, nil
+}
+
+// SkippedRuns returns the number of calls for which the kernel did not run a program,
+// because it preempted a different thread in the same program.
+func (d *Datapath) SkippedRuns() (map[string]uint64, error) {
+	skipped := map[string]uint64{}
+	for name, p := range d.core.Programs {
+		if p.Type() != ebpf.Tracing && p.Type() != ebpf.LSM {
+			continue
+		}
+		stats, err := p.Stats()
+		if err != nil {
+			return nil, fmt.Errorf("reading the statistics of %s: %w", name, err)
+		}
+		skipped[name] = stats.RecursionMisses
+	}
+	return skipped, nil
 }
 
 // bootTime returns the clock of the programs.

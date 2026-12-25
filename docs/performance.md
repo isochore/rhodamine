@@ -59,6 +59,8 @@ The times of the programs for system calls come from the statistics of the kerne
 | `open`, file outside a volume | 25 ns | 48 ns | 49 ns | 39 ns | 72 ns | 72 ns |
 | `open`, file in a volume with a label | | 56 ns | 57 ns | | 82 ns | 86 ns |
 
+The rows `send`, TCP and `sendto`, UDP are from a version without the programs that follow the label of a process [during a call](internals/datapath-flows.md#calls-that-send-data). These programs run on a node with a pod in `TaskScope`. In such a pod, they add 0.18 µs to a `send` of 1 byte, 0.19 µs to a `send` of 64 KiB, and 0.16 µs to a `sendto`. This is 2 to 7 % of the complete call. For a process that is not in a pod, they add 0.03 µs or less. Each `read` and `write` of a file on such a node needs about 10 ns more, also outside of a pod. These values are from an `n2-standard-8` (Intel Xeon 2.80 GHz) with Linux 7.0. Do not compare them with the values in the table. Each one is the difference between the medians of 3 runs, and a run is the fastest of 15 times 4,000 calls or more.
+
 A `connect` that goes to the wire proxy does not meet the target of 500 ns. The kernel allocates memory for the state of the new socket, and this is about 60 % of the time. The complete connection needs 45 µs on amd64 and 42 µs on arm64 in this test.
 
 The programs for the Geneve option run for a packet with a label. On amd64, they need 286 ns at the sender and 277 ns at the receiver. On arm64, the values are 327 ns and 340 ns. They also contain the cost of the statistics.

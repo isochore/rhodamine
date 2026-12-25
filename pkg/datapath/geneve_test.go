@@ -478,6 +478,9 @@ func TestGeneveOnOneNode(t *testing.T) {
 // A process can read a packet a long time after the packet arrived.
 func TestGeneveLateRead(t *testing.T) {
 	a, b := geneveNodes(t)
+	if !b.caps.TaskScope {
+		t.Skip("the kernel does not support TaskScope")
+	}
 	a.enable(t)
 	b.enable(t)
 	if err := errors.Join(a.SetPeer(b.own.v4, true), b.SetPeer(a.own.v4, true)); err != nil {

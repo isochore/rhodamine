@@ -83,6 +83,10 @@ message Capabilities {
   bool task_scope = 3;
   bool geneve = 4;
   string architecture = 5;
+  // The kernel does not run each process hook, because it can preempt one.
+  bool skips_hooks = 6;
+  // The same for the programs that follow a Unix stream between two pods.
+  bool skips_tracing = 7;
 }
 
 // ConfigDelta changes a set of named resources. A stream starts with a

@@ -391,7 +391,7 @@ A receipt is a signed statement about a declassification. The wire proxy puts th
 | `FlowLatticePolicy` | `Accepted`, `ResolvedRefs`, `PodsConfined` | The last build |
 | `DeclassifierBinding` | `Accepted`, and the effective transform | The last build |
 | `CompartmentDictionary` | `Accepted`, the present and the previous epoch | The stored epochs |
-| `FlowNode` | `Connected`, public keys, capabilities, boot ID, addresses | The stream of the node |
+| `FlowNode` | `Connected`, `FunctionsAvailable`, public keys, capabilities, boot ID, addresses | The stream of the node |
 
 A condition shows what the controller compiled, and not what each node applied. The condition `Connected` becomes false when the stream ends, but the programs on the node continue.
 

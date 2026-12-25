@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the tests of pkg/datapath on other kernels, with and without the BPF LSM.
+# Runs the tests of pkg/datapath on other kernels, with and without the BPF LSM, and
+# with a kernel that does and does not preempt a thread in a program.
 #
 #   test/vmtest/run.sh [-r <test regexp>] [<kernel>[/<arch>]...]
 #
@@ -53,7 +54,7 @@ fetch() {
 }
 
 boot() {
-	local arch=$1 dir=$2 lsm=$3 accel=tcg cpu=max console=ttyS0 run=() qemu machine
+	local arch=$1 dir=$2 parameters=$3 accel=tcg cpu=max console=ttyS0 run=() qemu machine
 	case $arch in
 	amd64) qemu=qemu-system-x86_64 machine=q35 ;;
 	# QEMU needs much time to calculate the default algorithm for pointer authentication.
@@ -66,7 +67,7 @@ boot() {
 	timeout 60m "${run[@]}" "$qemu" -machine "$machine" -accel "$accel" -cpu "$cpu" -smp 4 -m 4G \
 		-nodefaults -nographic -serial stdio -no-reboot \
 		-kernel "$dir/vmlinuz" -initrd "$work/initrd" \
-		-append "console=$console quiet panic=-1 lsm=$lsm -- $regexp" </dev/null | tr -d '\r'
+		-append "console=$console quiet panic=-1 $parameters -- $regexp" </dev/null | tr -d '\r'
 }
 
 regexp=.
@@ -95,12 +96,12 @@ for target; do
 	cp "$root/test/vmtest/init" "$work/root/init"
 	(cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$work/root/pkg/datapath/datapath.test" ./pkg/datapath)
 	(cd "$work/root" && find . | cpio --quiet -o -H newc -R 0:0 | gzip -1) >"$work/initrd"
-	for lsm in capability capability,bpf; do
+	for parameters in lsm=capability{"",",bpf"}{""," preempt=full"}; do
 		log=$work/log
-		boot "$arch" "$dir" "$lsm" | tee "$log" || true
+		boot "$arch" "$dir" "$parameters" | tee "$log" || true
 		result=FAIL
 		if grep -qx 'exit status 0' "$log"; then result=PASS; else failed=1; fi
-		echo "== Linux $kernel $arch lsm=$lsm: $result," \
+		echo "== Linux $kernel $arch $parameters: $result," \
 			"$(grep -c '^ *--- PASS' "$log") passed, $(grep -c '^ *--- FAIL' "$log") failed, $(grep -c '^ *--- SKIP' "$log") skipped" |
 			tee -a "$work/summary"
 	done

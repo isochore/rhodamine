@@ -98,8 +98,8 @@ spec:
                     type: boolean
                   hooks:
                     description: |-
-                      Hooks is the type of the process hooks. None means that a Secret taints a pod at
-                      its start, and that TaskScope is not available.
+                      Hooks is the type of the process hooks. If it is None, a Secret taints a pod at its
+                      start and TaskScope is not available.
                     enum:
                     - None
                     - FmodRet
@@ -117,7 +117,7 @@ spec:
                 - taskScope
                 type: object
               conditions:
-                description: Conditions has the Connected condition.
+                description: Conditions are Connected and FunctionsAvailable.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

@@ -14,6 +14,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/expfmt"
+
+	"github.com/isochore/rhodamine/pkg/datapath"
 )
 
 // Each policy set keeps the dictionary of the time when the agent wrote it.
@@ -54,6 +56,19 @@ func TestEventMetrics(t *testing.T) {
 	}
 	if got := lost(errors.New("no map")); got != "error" {
 		t.Errorf("the lost events are %q without the map, want an error", got)
+	}
+	skipped, err := testutil.CollectAndFormat(skippedRuns(func() (map[string]uint64, error) {
+		return map[string]uint64{"file_open": 4}, nil
+	}), expfmt.TypeTextPlain, "rhodamine_program_runs_skipped_total")
+	if want := "\nrhodamine_program_runs_skipped_total{program=\"file_open\"} 4\n"; err != nil || !strings.Contains(string(skipped), want) {
+		t.Errorf("the skipped runs are %q, %v, want %q", skipped, err, want)
+	}
+}
+
+func TestUnixStreamEvent(t *testing.T) {
+	e := new(Agent).kernelEvent(datapath.Event{Kind: datapath.EventUnixStream, Blocked: true})
+	if e.Kind != pb.Event_KIND_VIOLATION || !e.Blocked || !strings.Contains(e.Reason, "Unix stream") {
+		t.Errorf("the event is %v, want a blocked violation with a reason", e)
 	}
 }
 

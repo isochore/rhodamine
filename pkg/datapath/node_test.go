@@ -66,6 +66,8 @@ func newNode(t testing.TB, options ...nodeOption) *node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The agent does not use TaskScope then.
+	caps.TaskScope = caps.TaskScope && !caps.SkipsHooks
 	n := &node{caps: caps, host: map[*process]netlink.Link{}}
 	root := makeCgroup(t, cgroupFS, "datapath-*")
 	space := startProcess(t, processConfig{name: "bridge", cgroup: root})
@@ -74,6 +76,9 @@ func newNode(t testing.TB, options ...nodeOption) *node {
 		PinPath: tempDir(t, bpfFS), CgroupRoot: root,
 		KubepodsCgroupID: inode(t, mkdir(t, root, "kubepods")), BlockUnregistered: true,
 		HostNetns: netnsCookie(t, n.netns), MaxPods: 256,
+	}
+	if withoutTracing {
+		n.caps.SkipsTracing = true
 	}
 	for _, o := range options {
 		o(&n.cfg, &n.caps)
@@ -100,6 +105,9 @@ func (n *node) load(t testing.TB) {
 	}
 	if err != nil {
 		t.Fatalf("Load() = %v", err)
+	}
+	if withoutTracing {
+		detachTracing(t, d)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

@@ -15,6 +15,8 @@ const (
 	ConditionPodsConfined = "PodsConfined"
 	// ConditionConnected is true if the agent of the node has a stream to the controller.
 	ConditionConnected = "Connected"
+	// ConditionFunctionsAvailable is true if the kernel of the node permits each function.
+	ConditionFunctionsAvailable = "FunctionsAvailable"
 	// ReasonNodeDeleted is the reason of ConditionConnected if the Kubernetes node does not
 	// exist. The FlowNode stays until its last key ends.
 	ReasonNodeDeleted = "NodeDeleted"

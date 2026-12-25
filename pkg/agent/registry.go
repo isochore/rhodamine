@@ -676,7 +676,7 @@ func (a *Agent) writePolicy(want *pb.Pod) error {
 }
 
 // syncVolumes sets the label that the first open of a volume adds. The label
-// goes directly to the pod if the kernel cannot see that open, if the pod could
+// goes directly to the pod if the kernel can miss that open, if the pod could
 // have read the volume before, or if the device already has a different label.
 func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 	var devices map[string]uint64
@@ -688,7 +688,7 @@ func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 		if old, ok := p.volumes[name]; ok && old == label {
 			continue
 		}
-		if devices == nil && p.entry == (datapath.Pod{}) && a.caps.Hooks != datapath.HooksNone {
+		if devices == nil && p.entry == (datapath.Pod{}) && a.caps.Hooks != datapath.HooksNone && !a.caps.SkipsHooks {
 			if devices, err = volumeDevices(a.opts.KubeletDir, p.uid); err != nil {
 				return err
 			}
@@ -737,7 +737,7 @@ func (a *Agent) podFlags(g pb.Granularity) uint32 {
 	switch {
 	case g == pb.Granularity_GRANULARITY_LEASE:
 		return datapath.LeaseScope
-	case g == pb.Granularity_GRANULARITY_TASK && a.caps.TaskScope:
+	case g == pb.Granularity_GRANULARITY_TASK && a.caps.TaskScope && !a.caps.SkipsHooks:
 		return datapath.TaskScope
 	default:
 		return 0

@@ -18,9 +18,60 @@ The commands use the Helm release `rhodamine` in the namespace `rhodamine-system
 | Ports of each node | 9464 is free for the agent, and 9465 and 9468 are free for the wire proxy |
 | Ports in a governed pod | The application does not use 15480 and 15481 |
 
+Activate the BPF LSM on each node if you can. See [Process hooks](#process-hooks).
+
 Some functions need more: labels for one process, and labels for UDP between governed pods. [Capabilities of a node](concepts/architecture.md#capabilities-of-a-node) has these requirements. A cluster can have nodes with different capabilities.
 
 The chart needs no other project. It has no admission webhook, so cert-manager is not necessary.
+
+### Process hooks
+
+The process hooks are programs that see the operations of a process, for example the first read of a Secret. The agent uses LSM programs if the BPF LSM is active, and `fmod_ret` programs if it is not. A kernel with the preemption mode `full` or `lazy` can [skip some programs](limits.md#preemption-in-the-kernel). The agent does not depend on such a program, so some functions are off:
+
+| Preemption mode | BPF LSM active | BPF LSM not active |
+| :--- | :--- | :--- |
+| `none`, `voluntary` | All functions | All functions |
+| `full`, `lazy` | Two governed pods cannot use a [connection between their Unix sockets](limits.md#unix-sockets-of-two-pods). | The same. A pod also gets the labels of its Secrets and volumes at its start, and `TaskScope` is not available. |
+
+`TaskScope` also needs Linux 6.6. On Linux 5.15, the last column also applies if the BPF LSM is active.
+
+These are the default settings of some kernels for amd64 in December 2026. They are from the configuration of each kernel:
+
+| Kernel | Mode | BPF LSM |
+| :--- | :--- | :--- |
+| Container-Optimized OS, Linux 6.6 and 6.12 | `none` | Active |
+| Debian 13, Linux 6.12 | `voluntary` | Active |
+| Ubuntu 24.04 `generic`, Linux 6.8 and 6.17 | `voluntary` | Not active |
+| Ubuntu 24.04 `generic`, Linux 7.0 | `lazy` | Active |
+| Ubuntu 24.04 `gcp`, Linux 7.0 | `lazy`, but the kernel cannot skip a program, because it does not have `CONFIG_PREEMPT_RCU`. All functions are available. | Active |
+| Fedora 43, Linux 7.3 | `lazy` | Active |
+| Talos Linux, Linux 7.3 | `lazy` | Active |
+
+To find the mode of a node, read this file. The active mode is in parentheses:
+
+```sh
+sudo cat /sys/kernel/debug/sched/preempt
+```
+
+If the file does not exist, the kernel has only the mode of its configuration. The agent finds the result in all cases. [`rhodaminectl status`](reference/cli.md#rhodaminectl-status) shows it after the installation.
+
+To activate the BPF LSM, do these steps on the node:
+
+1. Read the list of the active security modules. If it contains `bpf`, stop here.
+
+   ```sh
+   cat /sys/kernel/security/lsm
+   ```
+
+2. Add this list and `bpf` to the boot parameters of the kernel. The parameter replaces the default list, so keep all other names. For example:
+
+   ```text
+   lsm=lockdown,capability,landlock,yama,apparmor,bpf
+   ```
+
+3. [Restart the machine](#restart-a-machine).
+
+The file with the mode can also show `none` or `voluntary`. The boot parameter `preempt=none` or `preempt=voluntary` then makes all functions available, also without the BPF LSM. From Linux 7.0, amd64 and arm64 do not have these modes.
 
 ### Permissions
 
@@ -75,7 +126,7 @@ gh attestation verify oci://ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1 --repo
 bin/rhodaminectl check --image registry.example/rhodamine/agent:0.4.0-beta.1
 ```
 
-The command runs one pod without privileges on each type of node, and deletes it. It shows a tier for each node pool, and the exit status is 1 if a tier is `Unsupported`. [`rhodaminectl check`](reference/cli.md#rhodaminectl-check) describes the output.
+The command runs one pod without privileges on each type of node, and deletes it. It shows a tier for each node pool, and the exit status is 1 if a tier is `Unsupported`. If a kernel can change its preemption mode, the agent can find a higher tier than this command. [`rhodaminectl check`](reference/cli.md#rhodaminectl-check) describes the output.
 
 The pods run in the namespace `default` and have no `imagePullSecrets`. For a private registry, add the Secret to the ServiceAccount `default` of the namespace that you select with `--namespace`.
 

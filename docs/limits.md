@@ -55,7 +55,7 @@ A guard with `cidrBlocks: ["0.0.0.0/0"]` includes this address.
 | Kubernetes gives the start of a container in full seconds, and the clock of the node can change. | The condition `PodsConfined` does not find a container that started less than one second before the enforcement. After a step of the clock, the comparison can be incorrect. | After a restart of a machine, delete the pods that ran before the agent. |
 | The init container of a service mesh needs `CAP_NET_ADMIN`. | The pod has a privilege that can avoid the guards. | Use the CNI mode of the mesh. |
 | A pod with a label sends a UDP datagram that is larger than the MTU. The data comes from `sendfile`, `splice`, `MSG_ZEROCOPY`, or more than one call (`MSG_MORE`, `UDP_CORK`). | The kernel drops the datagram, and Rhodamine makes no event. The kernel cannot find the guard for a part of a datagram without a port. | Send the datagram with one call of `sendmsg`, or use smaller datagrams. |
-| A node has no process hooks. | A container with the capability `CAP_NET_RAW`, which many container runtimes give by default, can open `AF_PACKET` sockets. No guard applies to their packets. The packets can also go to the wire proxy as data of a different process of the same network namespace. Data in a Unix socket between two pods has no label. | Use nodes with process hooks, or use the Pod Security level `restricted`, which removes this capability. |
+| A node has no process hooks, or its kernel [can skip them](#preemption-in-the-kernel). | A container with the capability `CAP_NET_RAW`, which many container runtimes give by default, can open `AF_PACKET` sockets. No guard applies to their packets. The packets can also go to the wire proxy as data of a different process of the same network namespace. Data in a Unix socket between two pods has no label. | [Activate the BPF LSM](installation.md#process-hooks) on the node, or use the Pod Security level `restricted`, which removes this capability. |
 | A pod runs in a sandbox with its own network stack, such as Kata Containers (`runtimeClassName`). | Rhodamine cannot apply the guards to the pod. With some runtimes, a pod that a policy selects has no network, or its containers stop. The condition `PodsConfined` of the policy is false. This condition does not find a sandbox that is the default runtime of the node, because the pod then has no `runtimeClassName`. | See [Sandbox runtimes](#sandbox-runtimes). |
 | A pod uses the network of the node (`hostNetwork: true`). | The pod is never blocked before its registration. It does not get the labels of other governed pods through the wire proxy. No guard and no source applies to loopback addresses, and `kube-proxy` can accept a node port there. | Do not use the network of the node for governed pods. The level `baseline` rejects it. |
 | A person has root on a node. | The person controls the labels of this node, and can sign an envelope with each label and each workload ID. | See [Root on a node](operations/security.md#root-on-a-node). |
@@ -100,12 +100,45 @@ Do not use Rhodamine as the protection for such a pod. Do not select it with a p
 | In `TaskScope`, a call that sends data can wait for space in the socket while its process gets a new label. | The new label applies to all data in the queue of the socket, also to data from before the change. A guard can then stop the connection. | Read the sensitive data after the end of the call. |
 | In `TaskScope`, a call that sends data can be older than the change of the pod to `TaskScope`. | The call can still wait after the wire proxy confirmed the new policies. A new label of the process then does not apply to the data that this call copies later. | Start the pods again after you change their scope to `TaskScope`. |
 | In `TaskScope`, MPTCP sockets are not available. | The kernel returns `ENOPROTOOPT`, and an application with a fallback uses TCP. | None is necessary for most applications. |
-| `TaskScope` needs process hooks and Linux 6.6. | On other nodes, the pod uses `SandboxScope`, which is stricter. | Examine the column `TaskScope` of `kubectl get flownodes`. |
+| `TaskScope` needs Linux 6.6 and process hooks that the kernel [does not skip](#preemption-in-the-kernel). | On other nodes, the pod uses `SandboxScope`, which is stricter. | Examine the column `TaskScope` of `kubectl get flownodes`. |
 | In `ContextLeaseScope`, a process can keep data after a lease ends. | A later lease does not have the label of the data. An attacker who controls the process can use this. | Use `SandboxScope` for code that you do not trust. |
 | In `ContextLeaseScope`, data on a connection that is not HTTP goes into the direct label. | Each lease gets this label. | Use a lease only for servers that get sensitive data through HTTP. |
 | In `ContextLeaseScope`, work after the response and background tasks have no lease. | The request carries the label of the pod. | Complete the outbound requests before the response. |
 
 [Context leases](guides/context-leases.md#limits) has more details of the last three limits.
+
+## Preemption in the kernel
+
+A kernel can stop a thread and start a different one on the same CPU. If the first thread was in a program of Rhodamine, some kernels do not run this program for the second thread. This occurs only if the mode of the preemption is `full` or `lazy`, and only for the programs in this table. The guards and the labels of network packets do not depend on these programs.
+
+| Type of the process hooks | Programs that the kernel can skip | Functions that are off |
+| :--- | :--- | :--- |
+| `LSM` | Tracing programs | Connections between the Unix sockets of two governed pods |
+| `FmodRet` | Tracing programs and the process hooks | The same connections, `TaskScope`, and the label of a Secret or a volume at the first read. The pod gets this label at the registration, and a pod in `TaskScope` uses `SandboxScope`. The hooks stop most operations, but the kernel can permit an operation that they do not see. The effect of such an operation is the same as on a [node without process hooks](#privileges-and-trust). |
+
+Some kernels, for example Linux 5.15, also skip programs of the type `LSM`. The second row then applies to both types.
+
+The condition [`FunctionsAvailable`](reference/events.md#conditions) of the `FlowNode` is false on a node for which a row applies, and its reason names the functions. The metric `rhodamine_program_runs_skipped_total` counts the calls for which a program did not run.
+
+### Modes of the preemption
+
+[Process hooks](installation.md#process-hooks) shows how to read the mode, and has the results for some distributions. `rhodaminectl check` finds a kernel that can have such a mode before the installation.
+
+You can change the mode with `preempt=voluntary` or `preempt=none` in the boot parameters of the node. This needs `CONFIG_PREEMPT_DYNAMIC` and a kernel that has these modes. From Linux 7.0, amd64 and arm64 have only `full` and `lazy`.
+
+The agent reads the mode at its start. If it cannot read it, it uses the behavior for a kernel that skips the programs. Only root on the node can change the mode of a kernel that runs, and [root controls the labels of the node](operations/security.md#root-on-a-node). Start the agent again after such a change.
+
+### Unix sockets of two pods
+
+Two pods can use a Unix socket in a shared volume. The receiver must get the label of the sender before it reads the data. Only tracing programs run at the end of the wait of a reader. If the kernel can skip them, the kernel refuses the connections of the types `SOCK_STREAM` and `SOCK_SEQPACKET` between two governed pods:
+
+* `connect` fails with `EPERM` (`Operation not permitted`).
+* On a connection that is older than one of the policies, each `send` and `write` fails with `EPERM`. A new connection has the same result.
+* The event is a `VIOLATION` with a text in `REASON`.
+
+Datagrams continue. The containers of one pod can use all types, in each scope. The rule also does not apply to a connection with a process of the node or with a pod that no policy selects. A pod in the network of the node is a governed pod if a policy selects it. If your pods need such a connection, use TCP, or put the two processes into one pod.
+
+Before Linux 6.5, no program sees `sendfile` to a Unix socket. If the connection is older than one of the policies, this data can go to the other pod without its label. Start the pods again after you add the first policy.
 
 ## Policies
 
@@ -396,7 +429,7 @@ The maps in the kernel have these sizes for each node. If a map is full, the ope
 | Sockets in `TaskScope` | 262,144 |
 | Ends of connections between Unix sockets of different pods | 65,536 |
 
-All pods of a node share these maps. One pod can fill the maps of the open flows, of the Unix sockets, and of the processes and the sockets in `TaskScope`. New flows of other pods then fail until the pod closes its sockets or ends. If the map of the processes is full, a new process in `TaskScope` cannot send data. Data does not go out without a guard. To limit the number of processes, set `podPidsLimit` of the kubelet. To limit the number of sockets, set a memory limit for each container. On Linux 6.8, each open UDP socket uses 2.7 KB of this limit, so 262,144 sockets need about 700 MB.
+All pods of a node share these maps. One pod can fill the maps of the open flows, of the Unix sockets, and of the processes and the sockets in `TaskScope`. New flows of other pods then fail until the pod closes its sockets or ends. If the map of the processes is full, a new process in `TaskScope` cannot send data or start a process. Data does not go out without a guard. To limit the number of processes, set `podPidsLimit` of the kubelet. To limit the number of sockets, set a memory limit for each container. On Linux 6.8, each open UDP socket uses 2.7 KB of this limit, so 262,144 sockets need about 700 MB.
 
 The rules come from the policies of all namespaces with pods on the node:
 

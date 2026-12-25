@@ -19,21 +19,45 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `cgroup/sock_release` | Deletes the entry of a UDP socket, and of a TCP socket if `sockops` did not. | A UDP socket has no states. |
 | `sk_lookup` in the network namespace of a pod | Gives inbound connections to the wire proxy. | The destination port does not change, so a NetworkPolicy continues to apply. |
 | `socket_create` (LSM) | Denies socket families and protocols that the other programs do not see, such as `AF_PACKET` and SMC. | No later hook sees the packets of such a socket. |
-| `socket_sendmsg` (LSM) | Returns `EPERM` for a violation on an open socket. Records the label of the process in `TaskScope`. | It runs in the context of the process that sends. |
+| `socket_sendmsg` (LSM) | Returns `EPERM` for a violation on an open socket. In `TaskScope`, records the label of the process and the start of a [call that sends data](#calls-that-send-data). | It runs in the context of the process that sends. |
 | `socket_recvmsg`, `socket_getsockopt` (LSM) | In `TaskScope`, join the label of the socket into the process. | A process can receive data with each of these calls. Three options of `getsockopt` give it data or headers: `TCP_ZEROCOPY_RECEIVE`, `TCP_SAVED_SYN`, and `IPV6_2292PKTOPTIONS`. |
-| `sock_splice_read` (fentry) | The same for `splice`. | No LSM hook sees this call. |
+| `file_permission` (LSM) | The same for `splice`. | `splice` does not call the other two hooks. |
 | `file_open` (LSM) | Joins the label of a volume at the first open. | It runs before the process can read or map the file. |
 | `unix_stream_connect` (LSM) | Records the two pods of a [connection between Unix sockets](#unix-sockets-between-pods). | It is the only step that knows the listener and both ends. |
 | `socket_sendmsg`, `unix_may_send` (LSM) | Join the label of the sender into the pod at the other end of a Unix socket. | `unix_may_send` runs for each datagram, and knows the receiver. |
-| `unix_dgram_sendmsg`, `unix_dgram_connect` (fentry) | Record if a datagram to a Unix socket has files. | `unix_may_send` runs for both functions and does not know the message. `socket_sendmsg` does not run for each message of `sendmmsg`. |
+| `socket_sendmsg`, `socket_connect` (LSM) | Store the address of the message for `unix_may_send`, which must know if a datagram has files. | `unix_may_send` runs for a send and for `connect`, and does not know the message. `sendmmsg` calls `socket_sendmsg` only one time for equal addresses, but it uses one structure for all messages. |
 | `unix_stream_read_actor`, `unix_stream_splice_actor` (fentry), `__skb_try_recv_datagram` (fexit) | Join the label of the sender into the reader of a Unix socket. | They run for each part of a stream and for each packet, after the wait for the data and before the process gets it. |
-| `unix_sock_destructor` (fentry) | Deletes the record of a Unix socket. | It runs one time, after the last use of the socket. |
-| `inet_sendmsg`, `inet6_sendmsg` (fentry), `sock_send_length` (tracepoint) | In `TaskScope`, record the start and the end of a [call that sends data](#calls-that-send-data). | `socket_sendmsg` does not run for each message of `sendmmsg`, and no LSM hook sees the end of a call. |
-| `sched_process_fork`, `sched_process_exit` (tracepoints) | Copy the label to a child, and delete it at the end. | A child has a copy of the memory of its parent. |
-| `inet_sock_destruct` (fentry) | Deletes the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
+| `sock_send_length` (tracepoint) | In `TaskScope`, records the end of a [call that sends data](#calls-that-send-data). | No LSM hook sees the end of a call. |
+| `task_alloc` (LSM), `sched_process_fork` (tracepoint) | In `TaskScope`, copy the label to a child, and record the end of the copy of its memory. | `task_alloc` runs before the kernel copies the memory of the parent, and it can stop the `fork`. |
+| `sched_process_exit` (tracepoint), `task_free` (LSM) | Delete the label at the end of a process. | `task_free` runs some time after the end. It deletes each entry that the tracepoints did not delete. |
+| `sk_free_security` (LSM) | Deletes the record of a Unix socket, and the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
 | `tcx/egress`, `tcx/ingress` at the Geneve device | Add and read the [Geneve option](#geneve-option). | Only this device has the outer header. |
 
-A fentry program cannot return an error to the caller. If the label cannot join the process, the program stops the process with `SIGKILL`.
+A fentry program cannot return an error to the caller. If the label cannot join the reader of a Unix socket, the program stops the process with `SIGKILL`.
+
+### Programs that the kernel can skip
+
+The kernel counts the runs of each tracing program on each CPU. If a program starts while it already runs on the same CPU, the kernel skips it, because this is usually a recursion. With `CONFIG_PREEMPT_RCU` and the preemption mode `full` or `lazy`, a thread can lose the CPU in a program. The kernel then skips the program for a different thread, and nothing reports this to the caller. An `fmod_ret` program is also a tracing program. Before Linux 6.2, the kernel also counts LSM programs, and some later versions of Linux 6.1 have the correction.
+
+Thus no label and no guard depends on a program that the kernel can skip. This is the result for the tracing programs that are not a process hook:
+
+| Program | If the kernel skips it |
+| :--- | :--- |
+| `sock_send_length` | The call stays open until the next call of the thread. The label of the data can be too high, but not too low. |
+| `sched_process_fork` | Each new label of the parent also joins the pod, until the end of the child. |
+| `sched_process_exit` | `task_free` deletes the entry later. |
+| `unix_stream_read_actor`, `unix_stream_splice_actor`, `__skb_try_recv_datagram` | No LSM hook runs between the wait of a reader and its copy. On such a kernel, `unix_stream_connect` thus refuses a connection between two governed pods. `socket_sendmsg` refuses each send on a connection that is older than a policy. |
+
+If the kernel can also skip the process hooks, the labels of Secrets and volumes join the pod at the registration, and `TaskScope` becomes `SandboxScope`. The hooks stay attached, because they stop most of the operations that no guard can check.
+
+The agent finds such a kernel at its start:
+
+| Question | Sign |
+| :--- | :--- |
+| Can a thread lose the CPU in a program? | The type `task_struct` has the field `rcu_read_lock_nesting`, and the variable `preempt_dynamic_mode` does not exist or has a value other than `none` and `voluntary`. |
+| Does the kernel count LSM programs? | The function `__bpf_prog_enter_recur` does not exist. A kernel with this function uses it only for the tracing programs. |
+
+If the agent cannot read one of them, it assumes that the kernel can skip the programs. The metric `rhodamine_program_runs_skipped_total` has the counter of the kernel for each program.
 
 These programs are attached to no hook. The agent or the wire proxy starts them with `BPF_PROG_TEST_RUN`:
 
@@ -72,7 +96,7 @@ Two pods can use one Unix socket in a shared volume, and also in the network nam
 | Read from a stream or a `SOCK_SEQPACKET` socket | The present label of the pod that sent the data joins the reader. |
 | The pod that sent the data is deleted | Its label joins the pod at the other end if that pod did not read all data. |
 
-The read step is necessary because a call that sends can wait for space in the socket. It then copies data that is newer than its hook. For a datagram, the hook runs after the copy.
+The read step is necessary because a call that sends can wait for space in the socket. It then copies data that is newer than its hook. For a datagram, the hook runs after the copy. If the [kernel can skip](#programs-that-the-kernel-can-skip) the programs for this step, two governed pods can use only datagrams.
 
 The pod of a socket is the pod of the process that made it, with one exception. The kernel makes the socket that a server accepts during the `connect` of the client, so its cgroup is the one of the client. The entry in `unix_socks` has the correct pod.
 
@@ -227,9 +251,10 @@ process p calls recvmsg on s:
     label of p = label of p join received[s]
 
 process p calls sendmsg on s:
+    end the last call of this thread, if it is still open
+    record that p has an open call on s
     sent[s] = sent[s] join label of p join label of the pod
     apply the guards to this label; if a guard rejects it: EPERM
-    record that p has an open call on s
     copy the data into s; the call can wait for space
     sent[s] = sent[s] join label of p
     delete the record of the open call
@@ -254,7 +279,7 @@ These rules apply to processes:
 
 | Event | Rule |
 | :--- | :--- |
-| `fork` | The child starts with the label of the parent. If `tasks` has no space, the label joins the pod. |
+| `fork` | The child starts with the label of the parent. The kernel copies the memory after the hook, so each new label of the parent also joins the pod until the end of the copy. If `tasks` has no space for the child, the label joins the pod. If the parent has no entry, `fork` fails with `ENOMEM`. |
 | `exec` | The label stays. The process keeps its open files and its environment. |
 | End of a process | Its open calls end, and the entry is deleted. The label of the pod does not get it. |
 | Files, shared memory, Unix sockets, loopback connections between processes of the pod | Rhodamine does not follow them. See [Labels and scopes](../limits.md#labels-and-scopes). |
@@ -274,10 +299,13 @@ For a flow to the wire proxy, the egress program joins the label of the process 
 | A second process has an open call on the same socket. | The end of the call |
 | A packet refers to the memory of the process: `sendfile`, `splice`, `vmsplice`, `MSG_ZEROCOPY`. | The end of the socket. For a flow to the wire proxy, the end of the process, because the proxy can read the memory later. |
 | The process sends data to a Unix socket of a different governed pod. The reader finds only the label of the pod. | The end of the process |
+| The process makes a new process. | The end of the copy of the memory |
 
-The programs for the start and the end of a call run for each process of the node that sends data. The agent thus attaches them immediately before it registers the first pod in `TaskScope`. They stay attached when this pod ends.
+The programs for the end of a call, for `file_permission`, and for new processes run for each process of the node. The agent thus attaches them immediately before it registers the first pod in `TaskScope`. They stay attached when this pod ends.
 
-`sends` contains the open call of each thread. If the agent starts again during a call, the programs can miss the end of this call. The next call of the thread, or the end of the thread, then deletes the record. Until then, the socket has a label that can be too high, but not too low.
+`sends` contains the open call of each thread. `sendmmsg` gives the flag `MSG_BATCH` to each message except the last one, and the messages can have no hook of their own. The call thus stays open between them.
+
+If the agent starts again during a call, the programs can miss the end of this call. The next call of the thread, or the end of the thread, then deletes the record. Until then, the socket has a label that can be too high, but not too low.
 
 The kernel threads of `io_uring` belong to the process that made them, and have its process ID and start time. The same rules thus apply to a request in `io_uring`.
 
@@ -312,7 +340,7 @@ One number does not identify these volumes:
 * A volume with the same device as the directories of the kubelet, for example a directory of the local disk.
 * A volume in which a different file system is mounted. Its files have more than one device.
 
-The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, or if the node has no process hooks. It also applies if a container of the pod runs before the entries exist. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-rhodamine-does-not-see).
+The label of such a volume joins the pod at the registration. The same applies if the mount is not in `mountinfo`, or if the node has no process hooks that [always run](#programs-that-the-kernel-can-skip). It also applies if a container of the pod runs before the entries exist. The agent reads the mounts one time. A file system that is mounted in the volume later thus [gives no label](../limits.md#data-that-rhodamine-does-not-see).
 
 The agent finds a volume by the name of its directory. This is the name of the PersistentVolume for a claim, and the name in the pod for each other volume. If a claim and a different volume have the same name, the controller adds the label of the claim to the initial label. The agent cannot find this case alone, because a block device has no directory there. If the agent finds a name in the directories of two plugins, the label also joins the pod at the registration.
 
@@ -438,13 +466,14 @@ The agent tests each function of the kernel at its start. It does not compare ve
 | Atomic operations that return a value | Loads a program with such an operation. If this fails, the agent cannot run. |
 | LSM programs | Attaches a program to `socket_create`, opens a socket, and reads if the program counted it. The kernel accepts an LSM program also if `bpf` is not in the list of active security modules, but never calls it. |
 | `fmod_ret` programs | The same test, if the LSM test fails. The two types use the same bytecode. |
-| `TaskScope` | One of the two. The type information of the kernel must also have the functions for `splice`, the function `inet6_sendmsg`, and the tracepoint `sock_send_length`. |
+| Programs that always run | Reads the types, the functions, and the preemption mode of the kernel. See [Programs that the kernel can skip](#programs-that-the-kernel-can-skip). |
+| `TaskScope` | Process hooks that always run. The type information of the kernel must also have the function `splice_to_socket` and the tracepoint `sock_send_length`. |
 | `tcx` | Asks for the programs of the loopback device. |
 
 | Tier | Difference |
 | :--- | :--- |
 | LSM programs | None |
-| `fmod_ret` programs | None. This tier needs no boot parameter. |
+| `fmod_ret` programs | None if the kernel cannot skip them. If it can, Secrets and volumes join the pod at the registration, and `TaskScope` becomes `SandboxScope`. This tier needs no boot parameter. |
 | No process hooks | Secrets and volumes join the pod at the registration. `AF_PACKET` sockets are not blocked, and the agent reports this. Data in a Unix socket between two pods has no label. A violation on an open socket drops the packet, and `sendmsg` returns no error. `TaskScope` becomes `SandboxScope`. |
 | No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. `copy_pages` is a `clsact` filter. |
 

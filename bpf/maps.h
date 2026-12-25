@@ -52,6 +52,7 @@ struct task {
 	struct label label;
 	__u64 cgroup_id; /* of the pod */
 	__u64 exposed;	 /* if not 0, each new label also joins the pod: a call sends data that no socket entry follows */
+	__u64 parent;	 /* key of the process that makes this one now; 0 = the copy is complete */
 };
 
 enum task_sock_flag {
@@ -76,7 +77,8 @@ struct task_sock {
 /* The last call of a thread that sends data in TaskScope. */
 struct send {
 	__u64 cookie;  /* of the socket; 0 = the call ended */
-	__u64 counted; /* 1: in calls of the socket, 0: in exposed of the process */
+	__u32 counted; /* 1: in calls of the socket, 0: in exposed of the process */
+	__u32 batch;   /* 1: sendmmsg can send more messages without the hook */
 };
 
 /* The pods of a connection between the Unix sockets of two pods. */
@@ -205,7 +207,7 @@ struct {
 	__type(value, __u64);
 } lost_events SEC(".maps");
 
-/* The processes that received data. task_key makes the key. */
+/* The processes that received data. task_key makes the key. See inherited_task for the other key. */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -239,13 +241,13 @@ struct {
 	__type(value, struct unix_ends);
 } unix_socks SEC(".maps");
 
-/* 0 if the present datagram of the thread to a Unix socket has no files. */
+/* The address of the message that the thread sends to a Unix socket now. 0 = the call is connect. */
 struct {
 	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, int);
-	__type(value, __u32);
-} file_senders SEC(".maps");
+	__type(value, __u64);
+} datagrams SEC(".maps");
 
 /*
  * The number of times that compartments moved to other bits. The rules in socks

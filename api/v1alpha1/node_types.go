@@ -82,7 +82,7 @@ type FlowNodeStatus struct {
 	// +optional
 	Stream string `json:"stream,omitempty"`
 
-	// Conditions has the Connected condition.
+	// Conditions are Connected and FunctionsAvailable.
 	//
 	// +listType=map
 	// +listMapKey=type
@@ -114,8 +114,8 @@ type NodeCapabilities struct {
 	// +optional
 	Architecture string `json:"architecture,omitempty"`
 
-	// Hooks is the type of the process hooks. None means that a Secret taints a pod at
-	// its start, and that TaskScope is not available.
+	// Hooks is the type of the process hooks. If it is None, a Secret taints a pod at its
+	// start and TaskScope is not available.
 	//
 	// +required
 	Hooks ProcessHooks `json:"hooks"`

@@ -3,8 +3,12 @@
 package datapath
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -37,7 +41,15 @@ func (h Hooks) String() string {
 // Capabilities are the functions of the running kernel that select a tier
 // of the datapath.
 type Capabilities struct {
-	Hooks     Hooks
+	Hooks Hooks
+	// SkipsTracing is true if a thread can stop in a tracing program. The kernel then skips
+	// this program for the other threads on the same CPU.
+	SkipsTracing bool
+	// SkipsHooks is true if the same applies to the process hooks, so that no label can
+	// depend on them.
+	SkipsHooks bool
+	// TaskScope is true if the kernel has the functions for TaskScope. A label is complete
+	// only if SkipsHooks is false.
 	TaskScope bool
 	Tcx       bool // needed for Geneve
 	Kernel    string
@@ -68,13 +80,14 @@ func Probe() (Capabilities, error) {
 	if err := probeAtomics(); err != nil {
 		return Capabilities{}, err
 	}
-	if caps.Hooks != HooksNone {
-		var err error
-		if caps.TaskScope, err = hasTaskScope(); err != nil {
-			return Capabilities{}, fmt.Errorf("probing TaskScope: %w", err)
-		}
+	types, err := btf.LoadKernelSpec()
+	if err != nil {
+		return Capabilities{}, fmt.Errorf("reading the types of the kernel: %w", err)
 	}
-	_, err := link.QueryPrograms(link.QueryOptions{Target: loopbackIndex, Attach: ebpf.AttachTCXIngress})
+	if err := caps.ReadTypes(types); err != nil {
+		return Capabilities{}, err
+	}
+	_, err = link.QueryPrograms(link.QueryOptions{Target: loopbackIndex, Attach: ebpf.AttachTCXIngress})
 	switch {
 	case err == nil:
 		caps.Tcx = true
@@ -82,6 +95,24 @@ func Probe() (Capabilities, error) {
 		return Capabilities{}, fmt.Errorf("probing tcx: %w", err)
 	}
 	return caps, nil
+}
+
+// ReadTypes sets the fields that depend on Hooks and on the types of the kernel. It needs
+// privileges only to find that a kernel with a dynamic preemption does not skip a program.
+func (c *Capabilities) ReadTypes(types *btf.Spec) error {
+	skips, lsmRuns, err := probeSkips(types)
+	if err != nil {
+		return fmt.Errorf("probing the preemption: %w", err)
+	}
+	c.SkipsTracing = skips
+	c.SkipsHooks = skips && (c.Hooks == HooksFmodRet || c.Hooks == HooksLSM && !lsmRuns)
+	if c.Hooks == HooksNone {
+		return nil
+	}
+	if c.TaskScope, err = hasTaskScope(types); err != nil {
+		return fmt.Errorf("probing TaskScope: %w", err)
+	}
+	return nil
 }
 
 // probeAtomics returns ErrAtomics if the JIT compiler does not compile an atomic
@@ -167,14 +198,10 @@ func ignoreUnsupported(err error) error {
 }
 
 // hasTaskScope reports whether each send on a socket calls the sendmsg hook, and
-// whether the kernel has the functions of sendPrograms. Before splice_to_socket,
-// sendfile did not call the hook.
-func hasTaskScope() (bool, error) {
-	types, err := btf.LoadKernelSpec()
-	if err != nil {
-		return false, err
-	}
-	for _, name := range []string{"splice_to_socket", "sock_splice_read", "inet6_sendmsg", "btf_trace_sock_send_length"} {
+// whether the kernel has the tracepoint for its end. Before splice_to_socket, sendfile
+// did not call the hook.
+func hasTaskScope(types *btf.Spec) (bool, error) {
+	for _, name := range []string{"splice_to_socket", "btf_trace_sock_send_length"} {
 		if _, err := types.AnyTypesByName(name); errors.Is(err, btf.ErrNotFound) {
 			return false, nil
 		} else if err != nil {
@@ -184,10 +211,85 @@ func hasTaskScope() (bool, error) {
 	return true, nil
 }
 
+// Values of preempt_dynamic_mode in the kernel.
+const (
+	preemptNone      = 0
+	preemptVoluntary = 1
+)
+
+// probeSkips reports whether the kernel can skip a tracing program, and whether it always
+// runs an LSM program. If the result is not known, the kernel can skip it.
+func probeSkips(types *btf.Spec) (skips, lsmRuns bool, err error) {
+	var task *btf.Struct
+	if err := types.TypeByName("task_struct", &task); err != nil {
+		return false, false, err
+	}
+	// The field exists only with CONFIG_PREEMPT_RCU. Without it, the lock that the kernel
+	// holds around each program also stops the preemption.
+	skips = slices.ContainsFunc(task.Members, func(m btf.Member) bool { return m.Name == "rcu_read_lock_nesting" })
+	symbols, err := os.Open("/proc/kallsyms")
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = symbols.Close() }()
+	var mode uint64
+	lines := bufio.NewScanner(symbols)
+	for lines.Scan() {
+		switch f := strings.Fields(lines.Text()); f[2] {
+		case "__bpf_prog_enter_recur":
+			lsmRuns = true // A different function has the test, and it is only for tracing programs.
+		case "preempt_dynamic_mode":
+			if _, err := fmt.Sscanf(f[0], "%x", &mode); err != nil {
+				return false, false, err
+			}
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return false, false, err
+	}
+	if !skips || mode == 0 {
+		return skips, lsmRuns, nil
+	}
+	value, err := readKernel(mode)
+	if errors.Is(err, os.ErrPermission) {
+		return true, lsmRuns, nil
+	}
+	return value != preemptNone && value != preemptVoluntary, lsmRuns, err
+}
+
+// readKernel reads 4 bytes of kernel memory. The result is a negative number if this fails.
+func readKernel(addr uint64) (uint32, error) {
+	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
+		Type: ebpf.SchedCLS, License: "GPL",
+		Instructions: asm.Instructions{
+			asm.Mov.Reg(asm.R1, asm.RFP),
+			asm.Add.Imm(asm.R1, -8),
+			asm.Mov.Imm(asm.R2, 4),
+			asm.LoadImm(asm.R3, int64(addr), asm.DWord),
+			asm.FnProbeReadKernel.Call(),
+			asm.JNE.Imm(asm.R0, 0, "exit"), // with a negative number
+			asm.LoadMem(asm.R0, asm.RFP, -8, asm.Word),
+			asm.Return().WithSymbol("exit"),
+		},
+	})
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = prog.Close() }()
+	return prog.Run(&ebpf.RunOptions{Data: make([]byte, 14)})
+}
+
+// voidHooks have no result that a program can change. The value is the function that calls the hook.
+var voidHooks = map[string]string{"sk_free_security": "security_sk_free", "task_free": "security_task_free"}
+
 // useFmodRet changes an LSM program to a program on the function that calls the
 // LSM hooks. The arguments and the result have the same meaning.
 func useFmodRet(p *ebpf.ProgramSpec) {
 	p.Type = ebpf.Tracing
+	if function, ok := voidHooks[p.AttachTo]; ok {
+		p.AttachType, p.AttachTo = ebpf.AttachTraceFEntry, function
+		return
+	}
 	p.AttachType = ebpf.AttachModifyReturn
 	p.AttachTo = "security_" + p.AttachTo
 }

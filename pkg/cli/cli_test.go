@@ -491,7 +491,10 @@ func TestStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := func(name string, connected metav1.ConditionStatus, reason string) *v1alpha1.FlowNode {
-		c := []metav1.Condition{{Type: v1alpha1.ConditionConnected, Status: connected, Reason: reason}}
+		c := []metav1.Condition{
+			{Type: v1alpha1.ConditionConnected, Status: connected, Reason: reason},
+			{Type: v1alpha1.ConditionFunctionsAvailable, Status: metav1.ConditionFalse, Reason: "HooksSkipped", Message: "add bpf"},
+		}
 		return &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.FlowNodeStatus{Conditions: c}}
 	}
 	tests := []struct {
@@ -538,8 +541,9 @@ func TestStatus(t *testing.T) {
 			if diff := cmp.Diff([]policyStatus{tt.want}, s.Policies, cmp.AllowUnexported(policyStatus{})); diff != "" || s.Healthy != tt.healthy {
 				t.Errorf("healthy = %t, want %t; policies (-want +got):\n%s", s.Healthy, tt.healthy, diff)
 			}
-			if len(s.Nodes) != 1 || s.Nodes[0].Name != "a" {
-				t.Errorf("the nodes are %v, want only the node that exists", s.Nodes)
+			want := objectStatus{Name: "a", Ready: true, Message: "HooksSkipped: add bpf"}
+			if len(s.Nodes) != 1 || s.Nodes[0].objectStatus != want {
+				t.Errorf("the nodes are %+v, want only the node that exists: %+v", s.Nodes, want)
 			}
 			if got := s.Components[0].Image; got != "agent:1" {
 				t.Errorf("the image of the DaemonSet is %q, want that of the agent", got)

@@ -174,6 +174,31 @@ func TestMergeKeys(t *testing.T) {
 	}
 }
 
+func TestFunctionsAvailable(t *testing.T) {
+	for _, tt := range []struct {
+		hooks  v1alpha1.ProcessHooks
+		caps   *pb.Capabilities
+		reason string
+		action string
+	}{
+		{v1alpha1.HooksLSM, &pb.Capabilities{TaskScope: true}, "AllAvailable", ""},
+		{v1alpha1.HooksFmodRet, &pb.Capabilities{TaskScope: true}, "AllAvailable", ""},
+		{v1alpha1.HooksLSM, &pb.Capabilities{}, "NoTaskScope", "TaskScope"},
+		{v1alpha1.HooksLSM, &pb.Capabilities{TaskScope: true, SkipsTracing: true}, "UnixStreamsRefused", "Unix stream"},
+		{v1alpha1.HooksLSM, &pb.Capabilities{SkipsTracing: true}, "UnixStreamsRefused", "TaskScope"},
+		{v1alpha1.HooksFmodRet, &pb.Capabilities{SkipsTracing: true, SkipsHooks: true}, "HooksSkipped", "lsm="},
+		{v1alpha1.HooksLSM, &pb.Capabilities{SkipsTracing: true, SkipsHooks: true}, "HooksSkipped", "later kernel"},
+		{v1alpha1.HooksNone, &pb.Capabilities{SkipsTracing: true}, "NoHooks", "TaskScope"},
+	} {
+		n := &v1alpha1.FlowNode{Status: v1alpha1.FlowNodeStatus{Capabilities: &v1alpha1.NodeCapabilities{Hooks: tt.hooks}}}
+		setFunctions(n, tt.caps)
+		c := n.Status.Conditions[0]
+		if available := c.Status == metav1.ConditionTrue; c.Reason != tt.reason || available != (tt.action == "") || !strings.Contains(c.Message, tt.action) {
+			t.Errorf("hooks %s, %v: the condition is %+v", tt.hooks, tt.caps, c)
+		}
+	}
+}
+
 func TestRelevant(t *testing.T) {
 	flowNode := func(change func(*v1alpha1.FlowNodeStatus)) *v1alpha1.FlowNode {
 		n := &v1alpha1.FlowNode{Status: v1alpha1.FlowNodeStatus{

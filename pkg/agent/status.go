@@ -34,7 +34,7 @@ func newMetrics(reg prometheus.Registerer, a *Agent) *metrics {
 		}),
 	}
 	reg.MustRegister(m.errors, m.echoTimeouts)
-	reg.MustRegister(lostEvents(a.datapath.LostEvents))
+	reg.MustRegister(lostEvents(a.datapath.LostEvents), skippedRuns(a.datapath.SkippedRuns))
 	gauge := func(name, help string, labels prometheus.Labels, value func() float64) {
 		reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help, ConstLabels: labels}, func() float64 {
 			a.mu.Lock()
@@ -100,6 +100,25 @@ func (f lostEvents) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(lostEventsDesc, prometheus.CounterValue, float64(n))
 }
 
+// skippedRuns has a counter of the kernel for each program.
+type skippedRuns func() (map[string]uint64, error)
+
+var skippedRunsDesc = prometheus.NewDesc("rhodamine_program_runs_skipped_total",
+	"Calls for which the kernel did not run a program, because it preempted a different thread in the same program.", []string{"program"}, nil)
+
+func (skippedRuns) Describe(ch chan<- *prometheus.Desc) { ch <- skippedRunsDesc }
+
+func (f skippedRuns) Collect(ch chan<- prometheus.Metric) {
+	programs, err := f()
+	if err != nil {
+		ch <- prometheus.NewInvalidMetric(skippedRunsDesc, err)
+		return
+	}
+	for name, n := range programs {
+		ch <- prometheus.MustNewConstMetric(skippedRunsDesc, prometheus.CounterValue, float64(n), name)
+	}
+}
+
 // capabilities returns what the node can do now. The caller holds Agent.mu.
 func (a *Agent) capabilities() *pb.Capabilities {
 	return Capabilities(a.caps, a.registry.geneveLink != 0)
@@ -112,8 +131,8 @@ func Capabilities(c datapath.Capabilities, geneve bool) *pb.Capabilities {
 		datapath.HooksFmodRet: pb.Capabilities_HOOKS_FMOD_RET,
 	}
 	return &pb.Capabilities{
-		Kernel: c.Kernel, Hooks: hooks[c.Hooks], TaskScope: c.TaskScope,
-		Geneve: geneve && c.Tcx, Architecture: runtime.GOARCH,
+		Kernel: c.Kernel, Hooks: hooks[c.Hooks], TaskScope: c.TaskScope && !c.SkipsHooks,
+		Geneve: geneve && c.Tcx, Architecture: runtime.GOARCH, SkipsHooks: c.SkipsHooks, SkipsTracing: c.SkipsTracing,
 	}
 }
 
@@ -147,6 +166,7 @@ var (
 		datapath.EventUnregistered: pb.Event_KIND_UNREGISTERED,
 		datapath.EventFailOpen:     pb.Event_KIND_FAIL_OPEN,
 		datapath.EventMapFull:      pb.Event_KIND_MAP_FULL,
+		datapath.EventUnixStream:   pb.Event_KIND_VIOLATION,
 	}
 )
 
@@ -155,6 +175,9 @@ func (a *Agent) kernelEvent(e datapath.Event) *pb.Event {
 	out := &pb.Event{
 		Time: timestamppb.New(e.Time), Kind: eventKinds[e.Kind], Blocked: e.Blocked,
 		Label: e.Label.Proto(), Pid: e.PID, Protocol: protocolNames[e.Protocol],
+	}
+	if e.Kind == datapath.EventUnixStream {
+		out.Reason = "the kernel can skip the programs that follow a Unix stream between two pods"
 	}
 	if e.Protocol != 0 && out.Protocol == "" {
 		out.Protocol = strconv.Itoa(int(e.Protocol))

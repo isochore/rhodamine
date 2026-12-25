@@ -124,7 +124,11 @@ func readInstallation(ctx context.Context, kube client.Client, namespace string)
 		if c := meta.FindStatusCondition(n.Status.Conditions, v1alpha1.ConditionConnected); c != nil && c.Reason == v1alpha1.ReasonNodeDeleted {
 			continue
 		}
-		s.Nodes = append(s.Nodes, nodeStatus{condition(n.Name, v1alpha1.ConditionConnected, n.Status.Conditions), n.Status.AgentVersion, n.Status.Capabilities})
+		connected := condition(n.Name, v1alpha1.ConditionConnected, n.Status.Conditions)
+		if connected.Ready {
+			connected.Message = condition(n.Name, v1alpha1.ConditionFunctionsAvailable, n.Status.Conditions).Message
+		}
+		s.Nodes = append(s.Nodes, nodeStatus{connected, n.Status.AgentVersion, n.Status.Capabilities})
 	}
 	var dictionary v1alpha1.CompartmentDictionary
 	err := kube.Get(ctx, types.NamespacedName{Name: v1alpha1.DictionaryName}, &dictionary)
@@ -182,13 +186,13 @@ func (s *installation) table(w io.Writer) {
 		row(w, c.Name, fmt.Sprintf("%d/%d", c.Ready, c.Desired), c.Image)
 	}
 	_, _ = fmt.Fprintln(w)
-	row(w, "NODE", "CONNECTED", "HOOKS", "TASKSCOPE", "GENEVE", "KERNEL", "VERSION")
+	row(w, "NODE", "CONNECTED", "HOOKS", "TASKSCOPE", "GENEVE", "KERNEL", "VERSION", "MESSAGE")
 	for _, n := range s.Nodes {
 		c := n.Capabilities
 		if c == nil {
 			c = &v1alpha1.NodeCapabilities{}
 		}
-		row(w, n.Name, n.Ready, c.Hooks, c.TaskScope, c.Geneve, c.Kernel, n.Version)
+		row(w, n.Name, n.Ready, c.Hooks, c.TaskScope, c.Geneve, c.Kernel, n.Version, n.Message)
 	}
 	_, _ = fmt.Fprintln(w)
 	row(w, "POLICY", "ACCEPTED", "CONFINED", "MODE", "GRANULARITY", "PODS", "MESSAGE")

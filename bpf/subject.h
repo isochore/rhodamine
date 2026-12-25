@@ -12,6 +12,11 @@
 const volatile __u64 kubepods_id;
 const volatile __u64 host_netns; /* cookie */
 const volatile bool block_unregistered;
+/*
+ * The kernel skips a tracing program if a different thread stopped in it on the same CPU. If
+ * this is true, no label can depend on such a program. The kernel runs an lsm program always.
+ */
+const volatile bool skips_tracing;
 
 /*
  * The level depends on the cgroup namespaces around the node, which user space
@@ -144,6 +149,14 @@ static __always_inline __u64 current_task_key(void)
 	return task_key(bpf_get_current_task_btf());
 }
 
+/* A new process has no number in task_alloc. Its first entry thus has the address of its thread as the key. */
+static __always_inline struct task *inherited_task(void)
+{
+	__u64 key = (__u64)bpf_get_current_task();
+
+	return bpf_map_lookup_elem(&tasks, &key);
+}
+
 /* The label of the calling process. Returns -1 if the slot does not exist. */
 static __always_inline int process_label(const struct pod *pod, struct label *out)
 {
@@ -157,6 +170,8 @@ static __always_inline int process_label(const struct pod *pod, struct label *ou
 		__u64 key = current_task_key();
 		struct task *task = bpf_map_lookup_elem(&tasks, &key);
 
+		if (!task)
+			task = inherited_task();
 		if (task)
 			merge(out, &task->label);
 	}
