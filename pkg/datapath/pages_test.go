@@ -299,9 +299,20 @@ func TestInterfacesWithSharedPages(t *testing.T) {
 	}
 	check("before a restart")
 
-	links := n.copyLinks(t)
-	if n.caps.Tcx && len(links) != 3 {
-		t.Errorf("%d links, want 3", len(links))
+	links, want := n.copyLinks(t), 0
+	for _, p := range []*pod{p, gone} {
+		devices, err := handleAt(t, p.netns).LinkList()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += len(devices) - 1 // without lo. Some kernels also add a tunnel, for example sit0.
+	}
+	if n.caps.Tcx && len(links) != want {
+		t.Errorf("%d links, want %d", len(links), want)
+	}
+	deleted, err := handleAt(t, gone.netns).LinkByName("eth0")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := n.bridge.LinkDel(n.host[gone.process]); err != nil {
 		t.Fatal(err)
@@ -314,7 +325,9 @@ func TestInterfacesWithSharedPages(t *testing.T) {
 	}
 	attach(p)
 	check("after the attachment again")
-	maps.DeleteFunc(links, func(pin string, _ link.ID) bool { return strings.HasPrefix(pin, netnsPin(copyPrefix, gone.netns)) })
+	maps.DeleteFunc(links, func(pin string, _ link.ID) bool {
+		return strings.HasPrefix(pin, netnsPin(copyPrefix, gone.netns)) && strings.HasSuffix(pin, fmt.Sprintf("-%d", deleted.Attrs().Index))
+	})
 	if got := n.copyLinks(t); !maps.Equal(got, links) {
 		t.Errorf("the links after the restarts = %v, want %v", got, links)
 	}
