@@ -135,9 +135,11 @@ The proxy finds the protocol from the first bytes of the client:
 | First bytes | Protocol |
 | :--- | :--- |
 | Preface of HTTP/2 | HTTP/2 without TLS |
-| Method of 32 characters at most, a space, a target, and `HTTP/1.` | HTTP/1.1 |
+| Request line of HTTP: a method, a target, and `HTTP/` with a version. Empty lines can come before it. | HTTP/1.1 |
 | TLS ClientHello | TLS |
 | Other bytes, or no result in 64 KiB or in 10 seconds | Opaque |
+
+HTTP servers do not agree about the form of a request line. The proxy thus also finds a line with different spaces, with a space in the target, or with the version in lowercase. It answers with 400 if its own HTTP parser does not accept the line.
 
 If a rule declares `protocol: NATS`, the server speaks first, and the proxy does not wait for the client. If a rule declares `protocol: Kafka`, data that is not TLS goes to the Kafka adapter.
 
@@ -229,9 +231,15 @@ accept(socket, client address):
             serve HTTP or opaque data, as HELLO tells
     else:
         find the protocol; serve HTTP or opaque data
+
+serve opaque data:
+    if the first line of the client is a request line of HTTP: event opaque_http, reset
+    copy the bytes in both directions
 ```
 
 A tunnel is mandatory for a governed client. If the proxy accepted a plain connection, the data would come without a label. A plain connection occurs in the first seconds of a new server pod. The node of the client does not know yet that this pod is governed. The client must then connect again. The opposite case is in [Client that is new](#client-that-is-new).
+
+A client controls when its first bytes arrive, and the proxy of the client controls `HELLO`. Data can thus be opaque although it is HTTP. The application would then get a request with false `x-laminar-*` headers and without a lease. The proxy thus looks for a request line in opaque data too, and resets the connection before the application gets the end of this line. This has no time limit. It does not delay other data. Other protocols do not start with such a line.
 
 For HTTP, the proxy does these steps for each request:
 

@@ -27,8 +27,8 @@ use crate::outbound::{CONNECT_TIMEOUT, SHORT_SILENCE};
 use crate::pod::{CONNECTION, Connection, Pod, Reservation, Subject, Task};
 use crate::policy::Traffic;
 use crate::relay::{
-    Gate, Intake, Io, Protocol, Remote, Stream, Tracked, Watched, denied, first_bytes, no_tunnel,
-    relay,
+    Gate, Intake, Io, NotHttp, Protocol, Remote, Stream, Tracked, Watched, denied, first_bytes,
+    no_tunnel, relay,
 };
 use crate::sync::{lock, read};
 use crate::tls::Channel;
@@ -207,7 +207,9 @@ impl Inbound {
                 let (node, subject, remote) = (&self.node, &self.subject, &self.remote);
                 let gate = Gate::new(node, subject, remote, Traffic::Opaque, &about);
                 let intake = Intake::new(node, subject, remote, &about);
-                relay(server, client, gate, intake).await
+                let (node, pod) = (node.clone(), subject.pod.clone());
+                let refuse = move || node.rejected(&pod, &about, "opaque_http");
+                relay(server, NotHttp::boxed(client, refuse), gate, intake).await
             }
             Err(error) => {
                 client.abort();

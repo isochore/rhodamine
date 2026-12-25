@@ -305,9 +305,13 @@ pub fn end_connection_headers(headers: &mut HeaderMap) -> bool {
         .filter_map(|name| name.trim().parse().ok())
         .collect();
     // This proxy continues with HTTP/1.1 when a client offers cleartext HTTP/2.
+    let is_h2c = |p: &HeaderValue| {
+        let mut items = p.as_bytes().split(|b| *b == b',');
+        items.any(|item| item.trim_ascii().eq_ignore_ascii_case(b"h2c"))
+    };
     let upgrade = headers
         .remove(header::UPGRADE)
-        .filter(|p| listed.contains(&header::UPGRADE) && p != "h2c");
+        .filter(|p| listed.contains(&header::UPGRADE) && !is_h2c(p));
     let trailers = headers
         .get(header::TE)
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"trailers"));
@@ -983,13 +987,15 @@ mod tests {
             headers(&[("connection", "upgrade"), ("upgrade", "websocket")])
         );
 
-        let mut h = headers(&[
-            ("connection", "Upgrade, HTTP2-Settings"),
-            ("upgrade", "h2c"),
-            ("http2-settings", "x"),
-        ]);
-        assert!(!end_connection_headers(&mut h));
-        assert!(h.is_empty());
+        for protocol in ["h2c", "H2C", "websocket, H2c"] {
+            let mut h = headers(&[
+                ("connection", "Upgrade, HTTP2-Settings"),
+                ("upgrade", protocol),
+                ("http2-settings", "x"),
+            ]);
+            assert!(!end_connection_headers(&mut h), "{protocol}");
+            assert!(h.is_empty());
+        }
     }
 
     impl crate::relay::Stream for tokio::io::DuplexStream {}

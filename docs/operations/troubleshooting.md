@@ -150,6 +150,7 @@ Examine the client and the server, because the guards of the server apply to its
 | `VIOLATION` with empty `RULES` | A packet that is not TCP cannot carry the label to a governed pod or to a Service. | Use TCP, or enable Geneve. See [Traffic between governed pods](../limits.md#traffic-between-governed-pods). |
 | `UNREGISTERED` | The pod is not registered. | See [A pod has no network](#a-pod-has-no-network). |
 | `ENVELOPE_REJECTED` with the reason `no_tunnel` | A node did not know the address of a new governed pod. | Connect again. If it continues, make sure that the two nodes are [connected](#a-node-is-not-connected). |
+| `ENVELOPE_REJECTED` with the reason `opaque_http` | The client sent HTTP in a form that the proxy did not find at the start of the connection. | See [Reasons of a rejected envelope](#reasons-of-a-rejected-envelope). |
 | The same event for each connection to one Service, and the controller writes `governed pods cannot send labels to service/<namespace>/<name>` | The Service is above a limit, so nodes get only its cluster addresses. | Decrease the number of its external addresses and ports. See [Policies and Services of one namespace](../limits.md#policies-and-services-of-one-namespace). |
 | No event. The client gets `Connection refused` immediately. | The flow needs the wire proxy, and the proxy does not operate. | Start the proxy. See [Failure mode](../concepts/policies.md#failure-mode). |
 | No event. Many connections of one node end at the same time, and the log of the proxy has `draining`. | The wire proxy started again. | Connect again. |
@@ -234,6 +235,7 @@ An envelope has the label of a request or a message, with a signature of the nod
 | `replay_cache_full` | The receiver gets more requests than its cache can record. | Use more replicas. See [Replay protection](../guides/gateways.md#replay-protection). |
 | `dictionary_epoch` | The two nodes have different epochs of the dictionary. | Wait for the configuration. If it continues, make sure that the two nodes are connected. |
 | `no_tunnel` | A connection from a governed pod did not use the tunnel. | See [A connection has a timeout or ends](#a-connection-has-a-timeout-or-ends). |
+| `opaque_http` | The request line of the client was not complete in 10 seconds, or the client sent HTTP/2 after the server sent data. The proxy could not remove the reserved headers. | Send the request line at once. A client with HTTP/2 must send its preface before it waits for the server. |
 | `wrong_workload` | The address of the endpoint of a `DeclassifierBinding` led to a pod with a different ServiceAccount. The proxy did not send the request to it. | Examine the Service and its EndpointSlices. A different Service can have the same address in `externalIPs`. |
 
 ### Status 403 from a gateway

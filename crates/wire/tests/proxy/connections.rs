@@ -1015,6 +1015,117 @@ async fn http_removes_reserved_headers_and_carries_labels() {
     assert_eq!(client.label(), SECRET.join(PII));
 }
 
+/// A tolerant server reads each of these requests, also if the proxy does not find HTTP in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn http_cannot_hide_from_the_inbound_proxy() {
+    const HEADERS: &str = "host: a\r\nconnection: close\r\nx-laminar-label-secrecy: forged\r\n\r\n";
+    let host = TestNode::new().await;
+    // The proxy gets each client of a pod in lease scope.
+    let lease = host.pod("lease", leases(1, vec![])).await;
+    let governed = host.pod("governed", sandbox(2, vec![])).await;
+    let client = host
+        .pod("client", sandbox(3, vec![target("0.0.0.0/0", 0)]))
+        .await;
+    let internal = host.internal("internal");
+    let echo = |request: Request<Incoming>| async move {
+        Response::new(web::full(format!("{:?}", request.headers())))
+    };
+    let settings_first = move |stream: TcpStream| async move {
+        let service =
+            service_fn(move |request| async move { Ok::<_, Infallible>(echo(request).await) });
+        let builder = auto::Builder::new(TokioExecutor::new()).http2_only();
+        drop(
+            builder
+                .serve_connection(TokioIo::new(stream), service)
+                .await,
+        );
+    };
+    let mut tests = tokio::task::JoinSet::new();
+    for (from, to) in [(&internal, &lease), (&client, &governed)] {
+        serve(to.listen(80), echo);
+        let listener = to.listen(81);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(settings_first(stream));
+            }
+        });
+        for (first, rest, is_served) in [
+            ("\r\nGET / HTTP/1.1\r\n", "", true),
+            (" GET / HTTP/1.1\r\n", "", false),
+            ("GET / name HTTP/1.1\r\n", "", false),
+            (
+                "GET-WITH-A-NAME-OF-MORE-THAN-32-CHARACTERS / HTTP/1.1",
+                "\r\n",
+                false,
+            ),
+            ("GET / HT", "TP/1.1\r\n", false),
+            ("GET / HTTP/1.1", "\r\n", false),
+        ] {
+            let mut stream = from.dial(to.at(80)).unwrap();
+            let name = to.name.clone();
+            tests.spawn(async move {
+                stream.write_all(first.as_bytes()).await.unwrap();
+                if !rest.is_empty() {
+                    // The proxy waits for 10 seconds.
+                    tokio::time::sleep(Duration::from_secs(11)).await;
+                }
+                let mut answer = Vec::new();
+                let rest = format!("{rest}{HEADERS}");
+                if stream.write_all(rest.as_bytes()).await.is_ok() {
+                    drop(stream.read_to_end(&mut answer).await);
+                }
+                let answer = String::from_utf8_lossy(&answer);
+                assert_eq!(
+                    answer.contains(" 200 "),
+                    is_served,
+                    "{name} {first:?}: {answer}"
+                );
+                assert_eq!(
+                    answer.contains("x-forwarded-for"),
+                    is_served,
+                    "{name} {first:?}"
+                );
+                assert!(!answer.contains("forged"), "{name} {first:?}: {answer}");
+            });
+        }
+        // The server sends SETTINGS first, so the proxy does not wait for the client.
+        let stream = from.dial(to.at(81)).unwrap();
+        let name = to.name.clone();
+        tests.spawn(async move {
+            tokio::time::sleep(SILENCE * 2).await;
+            let mut http = http2(stream).await;
+            let request = Request::builder()
+                .uri("http://server.test/")
+                .header("x-laminar-label-secrecy", "forged")
+                .body(web::full(""))
+                .unwrap();
+            assert!(http.send_request(request).await.is_err(), "{name}");
+        });
+        // Other protocols continue, also if the first line is not complete in time.
+        let listener = to.listen(82);
+        let mut a = from.dial(to.at(82)).unwrap();
+        tests.spawn(async move {
+            a.write_all(b"HELLO").await.unwrap();
+            // The proxy can open a connection before the client speaks, and close it without data.
+            let mut b = loop {
+                let (mut b, _) = listener.accept().await.unwrap();
+                if b.read_exact(&mut [0; 5]).await.is_ok() {
+                    break b;
+                }
+            };
+            for data in [" HTTP/1.1", "\r\n", "GET / HTTP/1.1\r\n"] {
+                exchange(&mut a, &mut b, data).await;
+            }
+        });
+    }
+    let mut failed = 0;
+    while let Some(result) = tests.join_next().await {
+        failed += usize::from(result.is_err());
+    }
+    assert_eq!(failed, 0);
+}
+
 /// When a pod ends, its network can go away before the proxy closes the connection. The client would
 /// then wait for a reply that cannot come.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -274,8 +274,68 @@ pub enum Protocol {
     Server,
 }
 
+/// Finds the first line of a client if an HTTP server can use it as a request line with headers after
+/// it. Some servers ignore empty lines before it, or accept different spaces, a target with spaces, or
+/// the version in lowercase.
+#[derive(Default)]
+struct RequestLine {
+    /// The number of words until now.
+    words: usize,
+    /// The first bytes of the last word.
+    word: Vec<u8>,
+    in_word: bool,
+    /// The second word is a path or a URL.
+    has_url: bool,
+}
+
+impl RequestLine {
+    /// Reads more bytes. Returns `None` until the result is known.
+    fn read(&mut self, bytes: &[u8]) -> Option<bool> {
+        const VERSION: &[u8] = b"http/";
+        for &b in bytes {
+            // Python has the most separators.
+            let is_space = matches!(b, b'\t'..=b'\r' | 0x1c..=b' ' | 0x85 | 0xa0);
+            if !is_space {
+                if !self.in_word {
+                    self.has_url |= self.words == 2
+                        && (self.word[0] == b'/'
+                            || self.word.eq_ignore_ascii_case(b"http:/")
+                            || self.word.eq_ignore_ascii_case(b"https:"));
+                    self.words += 1;
+                    self.word.clear();
+                }
+                if self.words == 1 && !is_token(b) {
+                    return Some(false);
+                }
+                if self.word.len() <= VERSION.len() {
+                    self.word.push(b);
+                }
+            }
+            self.in_word = !is_space;
+            if !matches!(b, b'\r' | b'\n') {
+                continue;
+            }
+            let is_version = self.word.last().is_some_and(u8::is_ascii_digit)
+                && self.word[..self.word.len() - 1].eq_ignore_ascii_case(VERSION);
+            // A line of a log can also end with the version, but its second word is not a URL.
+            if is_version && (self.words == 3 || self.words > 3 && self.has_url) {
+                return Some(true);
+            }
+            if b == b'\n' && self.words > 0 {
+                return Some(false);
+            }
+        }
+        None
+    }
+}
+
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
 /// Finds the protocol from the first bytes. Returns `None` if it needs more bytes. A client that
-/// hides HTTP from this function gets the guards for opaque traffic, which are stricter.
+/// hides HTTP from this function gets the guards for opaque traffic, which are stricter. A governed
+/// server gets such HTTP only through [`NotHttp`].
 fn classify(bytes: &[u8]) -> Option<Protocol> {
     const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     const MAX_METHOD: usize = 32;
@@ -312,27 +372,65 @@ fn classify(bytes: &[u8]) -> Option<Protocol> {
             }
         };
     }
-    let is_token = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
-    let method = bytes.iter().take_while(|b| is_token(b)).count();
-    match bytes.get(method) {
-        None if method <= MAX_METHOD => return None,
-        Some(b' ') if (1..=MAX_METHOD).contains(&method) => {}
-        _ => return Some(Protocol::Opaque),
+    let method = bytes.iter().take_while(|b| is_token(**b)).count();
+    match (RequestLine::default().read(bytes), bytes.get(method)) {
+        (Some(true), _) => Some(Protocol::Http),
+        // The request line can be incomplete.
+        (None, None) if method <= MAX_METHOD => None,
+        (None, Some(b' ')) if (1..=MAX_METHOD).contains(&method) => None,
+        _ => Some(Protocol::Opaque),
     }
-    let line = &bytes[..bytes.iter().position(|b| *b == b'\n')?];
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let mut parts = line.split(|b| *b == b' ').skip(1);
-    let version = (parts.next(), parts.next(), parts.next());
-    let is_http = matches!(
-        version,
-        (Some([_, ..]), Some(b"HTTP/1.1" | b"HTTP/1.0"), None)
-    );
-    Some(if is_http {
-        Protocol::Http
-    } else {
-        Protocol::Opaque
-    })
 }
+
+/// The client of an opaque connection to a governed application. The connection ends before the
+/// application gets a complete request line of HTTP, because the proxy does not read the headers.
+pub struct NotHttp {
+    io: Io,
+    /// Absent when the first line is not HTTP.
+    line: Option<RequestLine>,
+    refuse: Box<dyn Fn() + Send>,
+}
+
+impl NotHttp {
+    /// Examines the first line of `io`. `refuse` runs before the connection ends.
+    pub fn boxed(io: Io, refuse: impl Fn() + Send + 'static) -> Io {
+        Box::new(Self {
+            io,
+            line: Some(RequestLine::default()),
+            refuse: Box::new(refuse),
+        })
+    }
+}
+
+impl Stream for NotHttp {
+    fn abort(&mut self) {
+        self.io.abort();
+    }
+}
+
+impl AsyncRead for NotHttp {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.io).poll_read(cx, buf))?;
+        let is_http = |line: &mut RequestLine| line.read(&buf.filled()[before..]);
+        match self.line.as_mut().and_then(is_http) {
+            Some(true) => {
+                (self.refuse)();
+                buf.set_filled(before);
+                return Poll::Ready(Err(denied("HTTP on an opaque connection")));
+            }
+            Some(false) => self.line = None,
+            None => {}
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+write_through!(NotHttp);
 
 /// Reports whether an HTTP server can send these bytes before its client speaks: `SETTINGS` of
 /// HTTP/2, or the answer of a server that is too busy.
@@ -968,10 +1066,19 @@ mod tests {
             (b"PRI * HTTP/2.0\r\n", None),
             (b"GET /", None),
             (b"GET / HTTP/1.1", None),
+            (b"\r\nGET / HTTP/1.1\r\n", Some(Protocol::Http)),
+            (b"\r\n\r\n\0\r\nQUIT\n", Some(Protocol::Opaque)),
+            (b" GET\t/  http/1.1 \n", Some(Protocol::Http)),
+            (b"GET / HTTP/1.1\rHost: a\r\n", Some(Protocol::Http)),
+            (b"GET\r/\xa0HTTP/1.1\n", Some(Protocol::Http)),
+            (b"GET /a b HTTP/1.1\r\n", Some(Protocol::Http)),
+            (b"GET http://a/b c HTTP/1.1\r\n", Some(Protocol::Http)),
+            (b"PRI * HTTP/2.0\r\n\r\nXX", Some(Protocol::Http)),
+            (b"INFO request GET / HTTP/1.1\n", Some(Protocol::Opaque)),
+            (b"GET /a HTTP/1.1 200 34\n", Some(Protocol::Opaque)),
+            (b"<13>a GET / HTTP/1.1\n", Some(Protocol::Opaque)),
             (b"SET key value\r\n", Some(Protocol::Opaque)),
             (b"GET /\r\n", Some(Protocol::Opaque)),
-            (b"GET / x HTTP/1.1\r\n", Some(Protocol::Opaque)),
-            (b"\r\nGET / HTTP/1.1\r\n", Some(Protocol::Opaque)),
             (b"\x00\x00\x00\x08\x04\xd2\x16\x2f", Some(Protocol::Opaque)),
             (b"\x16\x03\x01\xff\xff\xff\xff", Some(Protocol::Opaque)),
             (&[b'A'; 40], Some(Protocol::Opaque)),

@@ -60,7 +60,7 @@ The proxy reads each request and writes a new one. It thus controls the framing 
 | :--- | :--- |
 | `Host` and target | Permits one `Host`, and makes it equal to the target. Refuses a target with user information, or with a scheme other than HTTP. |
 | Headers for one connection, and the headers that `Connection` names | Removes them. `te: trailers` stays for gRPC. |
-| `Upgrade: h2c` | Removes it, because the proxy could not read the connection after it. |
+| `Upgrade` with `h2c` | Removes it, because the proxy could not read the connection after it. |
 | Other `Upgrade`, `CONNECT` | Applies the guards for opaque data. After status 101 or 200, it copies the bytes with the checks for each part. |
 | Headers `x-laminar-*`, `ce-laminarflow` | Removes them after it reads the lease. |
 | `x-http-method-override`, `x-http-method`, `x-method-override` | Uses each item of these values as an additional method for `httpMethods`, because many frameworks obey them. See [Conditions of a guard](gateways.md#conditions-of-a-guard). |

@@ -258,6 +258,14 @@ The proxy cannot read these types of traffic. The label then applies to the conn
 * WebSocket and `CONNECT`, after the first request
 * protocols that are not HTTP, Kafka, or NATS
 
+An inbound proxy does not send HTTP to the application if it cannot read the headers. It resets a connection with a request line that is not complete in 10 seconds. The same occurs if a client with HTTP/2 sends no data for 500 milliseconds and the server sends its `SETTINGS` first. The proxy does not find HTTP in these cases, and the application can thus get `x-laminar-*` headers that the client made:
+
+* TLS of the application
+* an application that accepts the PROXY protocol, or a different header before the request
+* an application that accepts a request line with text after the version, for example `GET / HTTP/1.1 a`
+
+The proxy starts no lease for such a request. If the application copies a lease ID of the client to an outbound request, this request has the label of the pod.
+
 These limits apply to CloudEvents over HTTP. For both, give the source of the event broker the highest label that the guards of the producers permit:
 
 * The proxy finds an event only by a header that starts with `ce-`, or by a content type that starts with `application/cloudevents`. If an event broker accepts an event without them, for example with the content type `application/json`, the event has no envelope.
