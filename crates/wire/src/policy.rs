@@ -49,6 +49,7 @@ pub struct Policy {
     rules: Vec<Arc<Rule>>,
     /// The result of [`Rules::json_fields`] for all rules.
     pub json_fields: Vec<Arc<JsonFields>>,
+    pub has_credentials: bool,
 }
 
 impl Policy {
@@ -71,6 +72,9 @@ impl Policy {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             json_fields: json_fields(&rules),
+            has_credentials: rules
+                .iter()
+                .any(|r| r.sinks.iter().any(|s| s.has_credential())),
             id: set.kernel_id,
             epoch: set.dictionary_epoch,
             granularity: set.granularity(),
@@ -180,10 +184,34 @@ impl Sink {
         })
     }
 
+    fn has_credential(&self) -> bool {
+        !self.guard.credential_names.is_empty()
+    }
+
+    fn has_name(&self, host: &str) -> bool {
+        self.guard.credential_names.iter().any(|name| name == host)
+    }
+
+    /// The guard for traffic that cannot get its credential.
+    fn closed(&self) -> Self {
+        let guard = proto::SinkGuard {
+            action: Action::Deny.into(),
+            ..self.guard.clone()
+        };
+        Self {
+            guard,
+            bounds: Guard {
+                closed: true,
+                ..self.bounds
+            },
+            json_fields: self.json_fields.clone(),
+        }
+    }
+
     fn applies(&self, traffic: &Traffic) -> bool {
         match traffic {
-            Traffic::Opaque => true,
-            Traffic::Other => {
+            Traffic::Opaque | Traffic::WebSocket { .. } => true,
+            Traffic::Query | Traffic::Other => {
                 self.guard.http_methods.is_empty()
                     && self.guard.mcp_tools.is_empty()
                     && self.json_fields.is_empty()
@@ -192,6 +220,7 @@ impl Sink {
                 methods,
                 tools,
                 json,
+                ..
             } => {
                 guard_applies(&self.guard, methods, tools.as_deref())
                     && (self.json_fields.is_empty() || json.matches(&self.json_fields))
@@ -211,14 +240,31 @@ pub enum Traffic {
     /// The proxy cannot parse it. Each condition matches.
     Opaque,
     Http {
+        /// The host that gets a credential. It is `None` if a guard with a credential cannot accept
+        /// the request.
+        host: Option<Arc<str>>,
         /// The result of [`lattice::request_methods`].
         methods: Vec<String>,
         /// The MCP tools that the request calls. `None` if the proxy cannot know them.
         tools: Option<Vec<String>>,
         json: Json,
     },
-    /// The proxy parsed it, and it is not a request: a response or a DNS query.
+    /// A WebSocket whose first request has the credential for this host. Each condition matches.
+    WebSocket { host: Arc<str> },
+    /// A DNS query. It has no credential, and it does not go to the destination of the guard.
+    Query,
+    /// The proxy parsed it, and it is not a request, for example a response.
     Other,
+}
+
+impl Traffic {
+    fn host(&self) -> Option<&str> {
+        match self {
+            Self::Http { host, .. } => host.as_deref(),
+            Self::WebSocket { host } => Some(host),
+            _ => None,
+        }
+    }
 }
 
 /// What the proxy knows about the body of a request, for `jsonFields`.
@@ -335,6 +381,32 @@ impl Rules {
         self.iter().any(|r| r.tls.contains(&mode))
     }
 
+    fn sinks(&self) -> impl Iterator<Item = &Arc<Sink>> {
+        self.iter().flat_map(|r| &r.sinks)
+    }
+
+    /// The guards that have a credential for `host`.
+    pub fn named(&self, host: &str) -> impl Iterator<Item = &Arc<Sink>> {
+        self.sinks().filter(move |s| s.has_name(host))
+    }
+
+    /// Reports whether a guard has a credential for `host` that does not need TLS. The compiler makes
+    /// such a rule only for the addresses of a Service.
+    pub fn permits_plain(&self, host: &str) -> bool {
+        let mut plain = self.iter().filter(|r| r.tls.is_empty());
+        plain.any(|r| r.sinks.iter().any(|s| s.has_name(host)))
+    }
+
+    /// Reports whether a guard with a credential does not accept `traffic`. Some names can share an
+    /// address, so a different guard can have the host. But a guard that only reports does not make an
+    /// enforced guard accept more.
+    fn refuses(&self, sink: &Sink, traffic: &Traffic) -> bool {
+        let accepts = |host| self.named(host).any(|s| sink.guard.audit || !s.guard.audit);
+        sink.has_credential()
+            && !matches!(traffic, Traffic::Query)
+            && !traffic.host().is_some_and(accepts)
+    }
+
     /// Selects the guards that apply to `traffic`.
     pub fn checks(&self, traffic: &Traffic) -> Checks {
         let mut checks = Checks {
@@ -350,13 +422,18 @@ impl Rules {
             checks.enforce = checks.enforce.meet(enforce);
             checks.audit = checks.audit.meet(audit);
             for sink in rule.sinks.iter().filter(|s| s.applies(traffic)) {
+                let sink = if self.refuses(sink, traffic) {
+                    Arc::new(sink.closed())
+                } else {
+                    sink.clone()
+                };
                 let folded = if sink.guard.audit {
                     &mut checks.audit
                 } else {
                     &mut checks.enforce
                 };
                 *folded = folded.meet(sink.bounds);
-                checks.sinks.push(sink.clone());
+                checks.sinks.push(sink);
             }
         }
         checks
@@ -388,6 +465,11 @@ impl Violation {
             .map(|s| s.binding());
         let first = bindings.next()??;
         bindings.all(|b| b.is_some()).then_some(first)
+    }
+
+    /// Reports whether a guard does not accept the traffic with any label.
+    pub fn is_closed(&self) -> bool {
+        self.sinks.iter().any(|s| s.bounds.closed)
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -464,6 +546,7 @@ mod tests {
         };
         let (pay, read) = (vec!["pay_out".to_owned()], vec!["read".to_owned()]);
         let http = |methods: &[&str], tools| Traffic::Http {
+            host: None,
             methods: methods.iter().map(|m| (*m).to_owned()).collect(),
             tools,
             json: Json::Empty,
@@ -494,6 +577,44 @@ mod tests {
     }
 
     #[test]
+    fn credential_needs_its_host() {
+        let guard = |name: &str, audit| proto::SinkGuard {
+            audit,
+            bounds: Some(bounds(255, 0)),
+            action: Action::RedirectToDeclassifier.into(),
+            credential_names: vec![format!("{name}.test")],
+            ..sink(name, &[], &[])
+        };
+        let http = |host: &str| Traffic::Http {
+            host: Some(host.into()),
+            methods: vec!["GET".into()],
+            tools: None,
+            json: Json::Empty,
+        };
+        let socket = |host: &str| Traffic::WebSocket { host: host.into() };
+        let guards = vec![guard("a", false), guard("b", false), guard("c", true)];
+        let rules = policy(guards).rules([1]).unwrap();
+        for (traffic, want) in [
+            (http("a.test"), vec![]),
+            (socket("b.test"), vec![]),
+            (Traffic::Query, vec![]),
+            // The guard that only reports does not open the address for its host.
+            (http("c.test"), vec!["a", "b"]),
+            (http("d.test"), vec!["a", "b", "c"]),
+            (Traffic::Other, vec!["a", "b", "c"]),
+            (Traffic::Opaque, vec!["a", "b", "c"]),
+        ] {
+            let violation = rules.checks(&traffic).violation(Label::BOTTOM);
+            let got = violation.as_ref().map_or(vec![], |v| v.names());
+            assert_eq!(got, want, "{traffic:?}");
+            assert!(violation.is_none_or(|v| v.blocked && v.binding().is_none()));
+        }
+        let rules = policy(vec![guard("c", true)]).rules([1]).unwrap();
+        let violation = rules.checks(&http("d.test")).violation(Label::BOTTOM);
+        assert!(!violation.unwrap().blocked);
+    }
+
+    #[test]
     fn json_fields_select_guards() {
         let guard = |name: &str| proto::SinkGuard {
             json_fields: vec![proto::JsonField {
@@ -509,6 +630,7 @@ mod tests {
         };
         let names = |method: &str, json: &Json| {
             let traffic = Traffic::Http {
+                host: None,
                 methods: vec![method.into()],
                 tools: None,
                 json: json.clone(),

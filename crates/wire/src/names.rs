@@ -540,7 +540,7 @@ impl Resolver {
             protocol: "dns",
             ..Default::default()
         };
-        if let Some(violation) = rules.checks(&Traffic::Other).violation(label) {
+        if let Some(violation) = rules.checks(&Traffic::Query).violation(label) {
             node.violation(&subject.pod, label, &about, &violation);
             if violation.blocked {
                 return Ok(Permit::Refused);

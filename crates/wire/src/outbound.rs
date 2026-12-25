@@ -17,13 +17,14 @@ use tokio::time::{sleep, timeout};
 use tokio_rustls::{TlsAcceptor, rustls};
 
 use crate::config::Route;
+use crate::credential;
 use crate::keys::random;
 use crate::lease::LEASE_HEADER;
 use crate::maps::TCP;
 use crate::messages::{Envelopes, EventStream, Messages};
 use crate::node::{Description, Node};
 use crate::pod::{Connection, Pod, Subject, Task};
-use crate::policy::{Json, Traffic, Violation};
+use crate::policy::{Json, Policy, Traffic, Violation};
 use crate::relay::{
     Early, Gate, Guarded, Intake, Io, Prefixed, Protocol, Remote, Stream, Tracked, Watched, denied,
     first_bytes, relay, supervise,
@@ -458,6 +459,17 @@ impl Outbound {
                 security => security,
             },
         };
+        let mut authorized = None;
+        if policy.has_credentials {
+            let found = self.host(&policy, &dial, &target, &head, relayed);
+            if let Some(name) = found.map_err(internal)?
+                && let Some(credential) = read(&node.store).credential(&rules, &name)?
+            {
+                // A declassifier does not get the credentials of the application.
+                credential.remove(&mut head.headers);
+                authorized = Some(Arc::<str>::from(name));
+            }
+        }
         let in_cluster = read(&node.store).is_internal(self.remote.address);
         let mut json_fields = rules.json_fields();
         if in_cluster {
@@ -513,12 +525,14 @@ impl Outbound {
                 // The gate reads each part before the server gets it.
                 Err(_) => {}
             }
-            match relayed {
-                true => Traffic::Opaque,
-                false => {
+            match (relayed, authorized.clone()) {
+                (true, Some(host)) => Traffic::WebSocket { host },
+                (true, None) => Traffic::Opaque,
+                (false, host) => {
                     let methods =
                         lattice::request_methods(head.method.as_str().as_bytes(), headers());
                     Traffic::Http {
+                        host,
                         methods,
                         tools,
                         json,
@@ -559,6 +573,15 @@ impl Outbound {
             return Err(Problem::denied(&violation));
         }
         let connection = connection.map_err(|e| Problem::gateway(pod, &e))?;
+        let credential = match &authorized {
+            Some(host) => {
+                let policy = pod.policy().map_err(internal)?;
+                let rules = self.remote.rules(node, &policy).map_err(internal)?;
+                let selected = read(&node.store).credential(&rules, host)?;
+                Some(selected.ok_or(NO_CREDENTIAL)?)
+            }
+            None => None,
+        };
 
         let mut live = None;
         let mut has_calls = false;
@@ -622,6 +645,13 @@ impl Outbound {
                     web::checked(stream, move || gate.chunk())
                 }
             }
+        };
+        let body = match credential {
+            Some(credential) => {
+                credential.set(&mut head.headers);
+                web::with_trailers(body, move |trailers| credential.remove(trailers))
+            }
+            None => body,
         };
         let mut again = gate.clone();
         let mut start = |framed| {
@@ -732,6 +762,46 @@ impl Outbound {
         Ok(Response::from_parts(head, body))
     }
 
+    /// Returns the host of a request in the form of a policy, if the server must have this name and the
+    /// request has no identity of the application that the proxy cannot remove.
+    fn host(
+        &self,
+        policy: &Policy,
+        dial: &Dial,
+        target: &Target,
+        head: &request::Parts,
+        relayed: bool,
+    ) -> io::Result<Option<String>> {
+        let upgrade = head.headers.get(header::UPGRADE);
+        let is_websocket = upgrade.is_some_and(|p| p.as_bytes().eq_ignore_ascii_case(b"websocket"));
+        // The answer to TRACE has the headers of the request.
+        if [Method::CONNECT, Method::TRACE].contains(&head.method)
+            || relayed && !is_websocket
+            || head.uri.query().is_some_and(credential::is_in_query)
+        {
+            return Ok(None);
+        }
+        let canonical = |name: &str| {
+            let name = name.strip_suffix('.').unwrap_or(name);
+            name.to_ascii_lowercase()
+        };
+        let Some(host) = target.host().map(|host| canonical(&host)) else {
+            return Ok(None);
+        };
+        let is_server = match &dial.security {
+            Security::Proxy(name) => canonical(name) == host,
+            // Only the address that the application used shows the name. A different Service can have
+            // the same endpoint and also other ones.
+            Security::Plain => {
+                let maps = self.node.maps()?;
+                let indexes = maps.lookup(policy.id, self.remote.address, TCP)?;
+                policy.rules(indexes)?.permits_plain(&host)
+            }
+            Security::Client | Security::Tunnel(_) => false,
+        };
+        Ok(is_server.then_some(host))
+    }
+
     /// Applies the guards to a request. Returns the new label if a declassifier changed the request.
     async fn admit(
         &self,
@@ -817,6 +887,10 @@ async fn reach(node: &Arc<Node>, pod: &Arc<Pod>, to: SocketAddr) -> io::Result<I
 const NO_HOST: Problem = Problem::new(
     StatusCode::BAD_REQUEST,
     "the request has no host for the TLS connection",
+);
+const NO_CREDENTIAL: Problem = Problem::new(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "the guards changed during the request",
 );
 const BAD_MESSAGE: Problem = Problem::new(
     StatusCode::BAD_REQUEST,

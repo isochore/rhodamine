@@ -188,6 +188,8 @@ Each request has its own check, also on a connection with many requests:
 request(r from the application):
     lease = lease of the header x-rhodamine-lease, if it is active
     remove all headers x-rhodamine-* and ce-rhodamineflow
+    if a guard has a credential for the host:
+        remove the credentials of the application      see "Credentials"
     read the body into memory, if its content is necessary for a guard or for an envelope
     label = label(lease)                               see "Leases"
     traffic = method, and the names of the MCP tools
@@ -198,6 +200,7 @@ request(r from the application):
     check the guards again
     if the destination is in the cluster:
         add an envelope (LIVE, label, binding of r, destination)
+    if a guard has a credential for the host: set it in the header
     send r; for each part of the body: send(part)
 
     a = answer of the server
@@ -213,6 +216,8 @@ request(r from the application):
 * A connection to a server belongs to one connection of a client. Two clients never share one, because in a tunnel, one label applies to all data of a connection.
 * The proxy sends a request again only if a used or an early connection closed before it took the request. It does all checks again.
 * If the proxy starts TLS to the server inside the tunnel, the proxy at the other end sees no headers. The frames `HELLO` and `LABEL` carry the label in this case, and the envelope for the server has a signature. The tunnel gets the label of the request before the handshake, because the application selects the server name.
+
+[Credentials](wire-proxy-protocols.md#credentials) has the conditions for a credential.
 
 An application can send two envelopes or two values of `Host` to confuse a receiver. The proxy removes all envelopes of the application. It permits one `Host`, which must be equal to the target of the request.
 

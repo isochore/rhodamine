@@ -65,6 +65,7 @@ The proxy reads each request and writes a new one. It thus controls the framing 
 | Headers `x-rhodamine-*`, `ce-rhodamineflow` | Removes them after it reads the lease, in each [form of the name](gateways.md#names-of-headers). |
 | `x-http-method-override`, `x-http-method`, `x-method-override` | Uses each item of these values as an additional method for `httpMethods`, because many frameworks obey them. See [Conditions of a guard](gateways.md#conditions-of-a-guard). |
 | Trailers | Removes the names `x-rhodamine-*` and sends the others |
+| Headers with a key or a password | Removes them if a guard has a [credential](#credentials) for the host |
 
 A server can change the protocol only if the proxy applied the guards for opaque data to the request. If a server sends the status 101 in a different case, the proxy answers with 502.
 
@@ -140,6 +141,43 @@ Two servers can select different members if a name exists two times, so each mem
 The comparison holds the start of one name, one bit for each position in each pattern, and one item for each open array or object. Its memory thus does not depend on the size of the body, and the proxy can examine a body in parts. It has one result for each division of a body into parts, and the tests compare it with a different parser.
 
 The proxy reads a body with 4 MiB at most before it applies the guards. For a larger one, it applies the guards for the parts that it has, and then for each new part before it sends the part. It keeps the last part until the end of the body, because only the end shows that the document is correct. If a guard denies the request, the proxy resets the stream to the server.
+
+## Credentials
+
+A guard with a `credential` accepts only an HTTP request to one of its hosts. For all other traffic to the destination, the guard is closed: no label satisfies it, also not the lowest one.
+
+```text
+credential(request):
+    guards = guards of the destination that have a credential
+    if guards is empty: no change
+
+    host = host of the target, in lower case, without the port and the final dot
+    accepted =  the method is not CONNECT or TRACE
+            and an Upgrade is only websocket
+            and no name in the query shows an identity
+            and if the proxy starts TLS:  host is the name in the TLS handshake
+                else:                     a guard without a TLS mode has host,
+                                          at the address that the application selected
+    named = guards that have host
+    if not accepted, or named is empty: each guard is closed
+
+    values = credentials that the controller sent for named
+    if a value is absent, is not for host, or is different from the others: 503
+
+    before the declassifier:  remove the header of the credential
+                              and each header whose name shows an identity
+    as the last step:         remove them again, also in the trailers, and set the credential
+```
+
+The certificate of the server must be valid for the name in the TLS handshake. Many hosts can share one address, so the address alone does not show the host. For a Service without TLS, the address is the only evidence. A different Service can have the same endpoint and also other endpoints, so the address of this other Service is not sufficient.
+
+An enforced guard is also closed for a host that only a guard in the mode `Audit` has. If all guards are in this mode, the proxy reports the request and sends it without a change. It does not add the credential to it. The status 503 is the same in both modes, because it is not a decision of a guard.
+
+The words of a name show an identity, for example `key`, `token`, `auth`, or `cookie`. No list can have the header names of all servers. `idempotency-key`, `sec-websocket-key`, and a token for a page of a list are not an identity. The proxy removes such a header, because many client libraries always send one. It refuses such a name in the query, because servers do not agree about the parts of a query. The proxy also removes such an item from `Sec-WebSocket-Protocol`, because some servers accept a key there.
+
+The controller sends the value and the policy set separately. The value has the hosts that it is for, so a new value never goes to the host of an old policy set.
+
+The value has the mark of a sensitive header. HTTP/2 thus does not keep it in the table of the connection, and a debug text does not show it.
 
 ## CloudEvents over HTTP
 

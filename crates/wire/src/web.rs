@@ -83,9 +83,13 @@ impl Problem {
         }
     }
 
-    /// A guard does not accept the label.
+    /// A guard does not accept the request.
     pub fn denied(violation: &Violation) -> Self {
-        let detail = "a guard does not accept the label of the data";
+        let detail = if violation.is_closed() {
+            "a guard with a credential does not accept this host, this method, or a key in the query"
+        } else {
+            "a guard does not accept the label of the data"
+        };
         Self {
             guards: violation.names(),
             ..Self::new(StatusCode::FORBIDDEN, detail)
@@ -269,6 +273,17 @@ impl<C: FnMut() -> io::Result<()> + Unpin> HttpBody for Checked<C> {
     fn size_hint(&self) -> SizeHint {
         self.body.size_hint()
     }
+}
+
+/// Changes the trailers of a body.
+pub fn with_trailers(body: Body, mut change: impl FnMut(&mut HeaderMap) + Send + 'static) -> Body {
+    let change = move |mut frame: Frame<Bytes>| {
+        if let Some(trailers) = frame.trailers_mut() {
+            change(trailers);
+        }
+        frame
+    };
+    body.map_frame(change).boxed_unsync()
 }
 
 /// A body with a check of its data. See [`examined`].

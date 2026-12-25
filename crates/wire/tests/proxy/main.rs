@@ -4,6 +4,7 @@
 
 mod benchmark;
 mod connections;
+mod credentials;
 mod lifecycle;
 mod messages;
 mod node;
