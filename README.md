@@ -1,5 +1,7 @@
 # Rhodamine
 
+[![CI](https://github.com/isochore/rhodamine/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/isochore/rhodamine/actions/workflows/ci.yaml?query=branch%3Amain)
+
 Rhodamine is information flow control for Kubernetes. It keeps a label for each pod that records how secret and how trusted the data is that the pod received. If the pod sends data to a destination that doesn't accept this label, Rhodamine stops the flow.
 
 Your containers don't change. eBPF programs and a node proxy do the work outside the application.
