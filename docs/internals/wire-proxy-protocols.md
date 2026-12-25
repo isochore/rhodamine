@@ -85,6 +85,7 @@ tools(headers, body):
     for each message in body (one object, or each object of an array):
         if two members of the message have the name method, or the name params: return UNKNOWN
         if params is present, and is not an object: return UNKNOWN
+        if a NUL is in method, in one of these names, or in params.name: return UNKNOWN
         if method is "tools/call":
             if params is absent, or has no name or two names: return UNKNOWN
             add params.name
@@ -94,7 +95,7 @@ tools(headers, body):
 condition(mcpTools) matches  <=>  tools is UNKNOWN, or one of the tools is in mcpTools
 ```
 
-Two JSON parsers can select different values if a member exists two times. The application could thus show the proxy a harmless tool and call a different one. Some parsers ignore the case of a name, so `Name` and `name` are the same name in this comparison. This includes the two characters outside ASCII that become `s` and `k` in lower case. Some parsers also ignore `_`, `-`, and spaces in a name. For the proxy, `meth_od` is thus the same name as `method`. `UNKNOWN` makes each condition match, so an attacker gets the strictest guards.
+Two JSON parsers can select different values if a member exists two times. The application could thus show the proxy a harmless tool and call a different one. Some parsers ignore the case of a name, so `Name` and `name` are the same name in this comparison. This includes the two characters outside ASCII that become `s` and `k` in lower case. Some parsers also ignore `_`, `-`, and spaces in a name. For the proxy, `meth_od` is thus the same name as `method`. A server in C reads only the part of a text before a NUL. `UNKNOWN` makes each condition match, so an attacker gets the strictest guards.
 
 A server can also decode the bytes in a different way. Some HTTP frameworks obey the `charset` of `Content-Type`, and `+AHQ-ools/call` is `tools/call` in UTF-7. RFC 8259 permits only UTF-8 for JSON, so the proxy needs no other decoder:
 
