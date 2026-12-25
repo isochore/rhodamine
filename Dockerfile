@@ -43,23 +43,23 @@ cargo auditable build --locked --release --target "$(cat /triple)" --package wir
 install -D "target/$(cat /triple)/release/wire" /out/wire
 EOF
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS controller
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS controller
 COPY LICENSE bpf/LICENSES/ /licenses/
 COPY --from=go /out/controller /out/rhodaminectl /
 ENTRYPOINT ["/controller"]
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS enforcer
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS enforcer
 COPY LICENSE bpf/LICENSES/ /licenses/
 COPY --from=go /out/enforcer /
 ENTRYPOINT ["/enforcer"]
 
 # The agent and the wire proxy need capabilities, which only UID 0 gets from Kubernetes.
-FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS agent
+FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a AS agent
 COPY LICENSE bpf/LICENSES/ /licenses/
 COPY --from=go /out/agent /
 ENTRYPOINT ["/agent"]
 
-FROM gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa AS wire
+FROM gcr.io/distroless/cc-debian13:latest@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS wire
 COPY LICENSE bpf/LICENSES/ /licenses/
 COPY --from=rust /out/wire /
 ENTRYPOINT ["/wire"]
@@ -71,6 +71,6 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -o /out/e2e ./test/e2e/pod
 
 # The clients and servers of the end-to-end tests open raw sockets.
-FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS e2e
+FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a AS e2e
 COPY --from=go-e2e /out/e2e /
 ENTRYPOINT ["/e2e"]
