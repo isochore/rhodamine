@@ -5,6 +5,7 @@ package datapath
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"path/filepath"
 	"testing"
@@ -372,6 +373,75 @@ func TestAudit(t *testing.T) {
 	conn.mustReceive(t, "audited")
 	if e := n.event(t, func(e Event) bool { return e.Kind == EventViolation }); e.Blocked || e.Rule != 1 {
 		t.Errorf("the event = %+v, want a violation of rule 1 that is not blocked", e)
+	}
+}
+
+// The kernel applies a closed guard also to a pod with the lowest label. The proxy applies
+// its own guards.
+func TestClosedGuard(t *testing.T) {
+	closed := lattice.Guard{MaxSecrecy: math.MaxUint8, AllowedCompartments: math.MaxUint64, Closed: true}.Proto()
+	for _, tt := range []struct {
+		name   string
+		rule   *pb.Rule
+		flags  uint32
+		blocks bool
+	}{
+		{"enforce", &pb.Rule{Redirect: true, OpaqueEnforce: closed}, Closed, true},
+		{"enforce for a process", &pb.Rule{Redirect: true, OpaqueEnforce: closed}, Closed | TaskScope, true},
+		{"audit", &pb.Rule{Redirect: true, OpaqueAudit: closed}, Closed, false},
+		{"audit for a process", &pb.Rule{Redirect: true, OpaqueAudit: closed}, Closed | TaskScope, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t)
+			if tt.flags&TaskScope != 0 && !n.caps.TaskScope {
+				t.Skip("the kernel does not support TaskScope")
+			}
+			server := n.external(t, "server")
+			p := n.governed(t, "client", tt.flags)
+			check := func(what string, receiver *sock) {
+				t.Helper()
+				if tt.blocks {
+					receiver.mustNotReceive(t, what)
+				} else {
+					receiver.mustReceive(t, "x")
+				}
+			}
+			var clients, receivers []*sock
+			for _, typ := range []int{unix.SOCK_STREAM, unix.SOCK_DGRAM} {
+				receiver := server.listen(t, typ, server.v4, 0)
+				client := p.socket(t, unix.AF_INET, typ, 0)
+				if err := client.connect(receiver.addr(t)); err != nil {
+					t.Fatal(err)
+				}
+				if typ == unix.SOCK_STREAM {
+					receiver, _ = receiver.accept(t)
+				}
+				clients, receivers = append(clients, client), append(receivers, receiver)
+			}
+			n.policy(t, policyID, guard(everyIPv4, tt.rule))
+
+			for i, client := range clients {
+				if err := client.send("x"); tt.blocks && n.caps.Hooks != HooksNone && !errors.Is(err, unix.EPERM) {
+					t.Errorf("send() on the open socket %d = %v, want EPERM", i, err)
+				}
+				check(fmt.Sprintf("open socket %d", i), receivers[i])
+			}
+			receiver := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)
+			client := p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+			if err := client.sendTo("x", receiver.addr(t)); tt.blocks != errors.Is(err, unix.EPERM) {
+				t.Errorf("sendto() = %v", err)
+			}
+			check("a datagram", receiver)
+			if e := n.event(t, func(e Event) bool { return e.Kind == EventViolation }); e.Blocked != tt.blocks || e.Rule != 1 {
+				t.Errorf("the event = %+v, want a violation of rule 1", e)
+			}
+
+			proxy := n.proxy(t, n.wire(t, p), unix.SOCK_STREAM, loopback4, wirePort)
+			if err := p.socket(t, unix.AF_INET, unix.SOCK_STREAM, 0).connect(netip.AddrPortFrom(server.v4, 80)); err != nil {
+				t.Errorf("connect() through the proxy = %v", err)
+			}
+			proxy.accept(t)
+		})
 	}
 }
 

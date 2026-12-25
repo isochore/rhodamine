@@ -62,7 +62,7 @@ The wire proxy parses data that an attacker can select. It thus has no Kubernete
 
 ## From a policy to a rule
 
-The controller reads the policies, the dictionary, the Services and their endpoints, the pods, the nodes, and the metadata of Secrets and PersistentVolumeClaims. After a change, it compiles all policies that select a pod into one policy set and sends the differences to the nodes.
+The controller reads the policies, the dictionary, the Services and their endpoints, the pods, the nodes, and the metadata of Secrets and PersistentVolumeClaims. It reads the value of a Secret only for a guard with a `credential`. After a change, it compiles all policies that select a pod into one policy set and sends the differences to the nodes.
 
 A policy set does not change. For a new version, the agent does these steps:
 

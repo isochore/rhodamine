@@ -96,6 +96,8 @@ const (
 	buildIdle = 4
 	// buildInterval applies changes that depend only on time.
 	buildInterval = 10 * time.Minute
+	// readInterval is the time to the next build after the API server did not return a Secret.
+	readInterval = 10 * time.Second
 )
 
 // New returns a manager that runs the controller.
@@ -214,6 +216,9 @@ func (r *stateReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.R
 	select {
 	case r.built <- event.GenericEvent{Object: &v1alpha1.CompartmentDictionary{}}:
 	default: // the status controller did not start, or has a request
+	}
+	if st.incomplete {
+		return ctrl.Result{RequeueAfter: readInterval}, nil
 	}
 	return ctrl.Result{RequeueAfter: buildInterval}, nil
 }

@@ -29,7 +29,7 @@ fn guard(name: &str) -> proto::SinkGuard {
         bounds: Some(proto::Guard {
             max_secrecy: 64,
             min_integrity: 128,
-            allowed_compartments: 0,
+            ..Default::default()
         }),
         ..Default::default()
     }
@@ -89,9 +89,25 @@ fn gateway() -> Gateway {
             mcp_tools: vec!["payout".into()],
             ..guard("audit-tool")
         },
+        proto::SinkGuard {
+            json_fields: vec![proto::JsonField {
+                name: "mcp_servers".into(),
+                values: vec![],
+            }],
+            ..guard("field")
+        },
         redirect("async", "prod/async"),
         redirect("deleted", "prod/deleted"),
         bad,
+        proto::SinkGuard {
+            credential_names: vec!["ledger.prod".into()],
+            ..redirect("credential", "prod/async")
+        },
+        proto::SinkGuard {
+            audit: true,
+            credential_names: vec!["ledger.prod".into()],
+            ..guard("audit-credential")
+        },
     ];
     let bundle = proto::ConfigDelta {
         synced: true,
@@ -268,6 +284,13 @@ fn guards_decide() {
         (&["audit", "all"], TAINTED, "GET", Part::Headers, 403),
         (&["none"], Label::BOTTOM, "GET", Part::Headers, 403),
         (&["bad"], Label::BOTTOM, "GET", Part::Headers, 403),
+        (
+            &["async", "credential"],
+            Label::BOTTOM,
+            "GET",
+            Part::Headers,
+            403,
+        ),
         (&["async"], TAINTED, "GET", Part::Headers, 428),
         (&["async", "all"], TAINTED, "GET", Part::Headers, 403),
         (&["all", "async"], TAINTED, "GET", Part::Headers, 403),
@@ -294,12 +317,12 @@ fn guards_decide() {
         assert_eq!(!outcome.audit.is_empty(), sinks.contains(&"audit"));
     }
     // The filter examines the two parts one after the other, and counts each violation once.
-    let sinks = config("internal", &["audit", "audit-tool"]);
+    let sinks = config("internal", &["audit", "audit-tool", "audit-credential"]);
     let audit = |part| {
         let headers = [(":method".to_owned(), "POST".into())];
         gateway.check(&sinks, TAINTED, &headers, part).audit
     };
-    assert_eq!(audit(Part::Headers), ["audit"]);
+    assert_eq!(audit(Part::Headers), ["audit", "audit-credential"]);
     assert_eq!(audit(call), ["audit-tool"]);
     assert!(gateway.needs_body(&config("internal", &["all", "payout"])));
     assert!(!gateway.needs_body(&config("internal", &["all"])));
@@ -318,6 +341,29 @@ fn the_headers_of_a_body_select_the_guards() {
         let config = config("internal", &["payout"]);
         let outcome = gateway().check(&config, TAINTED, &headers, Part::Body(Some(body)));
         assert_eq!(outcome.denial.map(|d| d.status), want, "{name}: {value}");
+    }
+}
+
+#[test]
+fn a_field_of_the_body_selects_the_guards() {
+    let gateway = gateway();
+    let config = config("internal", &["field"]);
+    assert!(gateway.needs_body(&config));
+    for (kind, part, want) in [
+        ("application/json", Part::Headers, None),
+        ("application/json", Part::Body(None), Some(403)),
+        ("application/json", Part::Body(Some(br#"{"a":1}"#)), None),
+        (
+            "application/json",
+            Part::Body(Some(br#"{"mcpServers":1}"#)),
+            Some(403),
+        ),
+        ("text/plain", Part::Body(Some(br#"{"a":1}"#)), Some(403)),
+    ] {
+        let headers = [(":method", "POST"), ("content-type", kind)];
+        let headers = headers.map(|(n, v)| (n.to_owned(), v.to_owned().into()));
+        let outcome = gateway.check(&config, TAINTED, &headers, part);
+        assert_eq!(outcome.denial.map(|d| d.status), want, "{kind}: {part:?}");
     }
 }
 

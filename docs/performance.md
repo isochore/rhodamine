@@ -59,7 +59,7 @@ The times of the programs for system calls come from the statistics of the kerne
 | `open`, file outside a volume | 25 ns | 48 ns | 49 ns | 39 ns | 72 ns | 72 ns |
 | `open`, file in a volume with a label | | 56 ns | 57 ns | | 82 ns | 86 ns |
 
-The rows `send`, TCP and `sendto`, UDP are from a version without the programs that follow the label of a process [during a call](internals/datapath-flows.md#calls-that-send-data). These programs run on a node with a pod in `TaskScope`. In such a pod, they add 0.18 µs to a `send` of 1 byte, 0.19 µs to a `send` of 64 KiB, and 0.16 µs to a `sendto`. This is 2 to 7 % of the complete call. For a process that is not in a pod, they add 0.03 µs or less. Each `read` and `write` of a file on such a node needs about 10 ns more, also outside of a pod. These values are from an `n2-standard-8` (Intel Xeon 2.80 GHz) with Linux 7.0. Do not compare them with the values in the table. Each one is the difference between the medians of 3 runs, and a run is the fastest of 15 times 4,000 calls or more.
+The rows `send`, TCP and `sendto`, UDP are from a version without the programs that follow the label of a process [during a call](internals/datapath-flows.md#calls-that-send-data). These programs run on a node with a pod in `TaskScope`. In such a pod, they add 0.18 µs to a `send` of 1 byte and 0.19 µs to a `send` of 64 KiB. They add 0.16 µs to a `sendto`. This is 2 to 7 % of the complete call. For a process that is not in a pod, they add 0.03 µs or less. Each `read` and `write` of a file on such a node needs about 10 ns more, also outside of a pod. These values are from an `n2-standard-8` (Intel Xeon 2.80 GHz) with Linux 7.0. Do not compare them with the values in the table. Each one is the difference between the medians of 3 runs, and a run is the fastest of 15 times 4,000 calls or more.
 
 A `connect` that goes to the wire proxy does not meet the target of 500 ns. The kernel allocates memory for the state of the new socket, and this is about 60 % of the time. The complete connection needs 45 µs on amd64 and 42 µs on arm64 in this test.
 
@@ -147,6 +147,19 @@ This benchmark runs the client, the server, and the proxies on one machine, so t
 | arm64, p99 | 41 µs | 79 µs | 271 µs |
 | arm64, requests/s | 224,200 | 78,280 | 19,310 |
 | arm64, throughput | 5.6 GB/s | 2.7 GB/s | 1.4 GB/s |
+
+### Credentials and conditions on a JSON body
+
+This benchmark sends requests with a JSON body through one proxy, on one connection. It ran on a `c4a-standard-8` machine (Google Axion, 8 vCPU) with Linux 7.0, and with a version after 0.4.0-beta.1. The body has text with some escapes. The condition `jsonFields` has 5 names, and the label of the pod does not satisfy its guard. The values are the median latency. The server is not a governed pod, so it gets no credential without TLS.
+
+| Function of the guards | HTTP, 1 KiB | HTTP, 100 KiB | HTTP, 10 MiB | TLS to the server, 1 KiB | TLS, 100 KiB | TLS, 10 MiB |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None of the two | 73 µs | 130 µs | 4.0 ms | 79 µs | 172 µs | 6.8 ms |
+| `credential` | - | - | - | 81 µs | 177 µs | 6.8 ms |
+| `jsonFields` | 96 µs | 551 µs | 19 ms | 102 µs | 596 µs | 22 ms |
+| `credential` and `jsonFields` | - | - | - | 106 µs | 600 µs | 22 ms |
+
+With `jsonFields`, the proxy examines each byte. If the body has 4 MiB at most, it sends no byte before it has the complete body. The time also depends on the content. In a test of this function alone, 10 MiB of short messages needed 54 ms, and 10 MiB with a Base64 image needed 8 ms.
 
 ## New connections
 

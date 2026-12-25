@@ -46,12 +46,13 @@ check(request, route):
     tools = tools of the request, or UNKNOWN
     result = 200
     if a guard of route does not exist: return 403
-    for each group in [guards without mcpTools, guards with mcpTools]:
+    for each group in [guards without mcpTools and jsonFields, guards with one of them]:
         for each guard of route in the group:
-            if the condition of the guard does not match methods and tools: continue
-            if label satisfies the bounds: continue
+            if the conditions of the guard do not match methods, tools, and body: continue
+            if label satisfies the bounds, and the guard has no credential: continue
             if the guard is in audit mode: count it; continue
-            if its action is RedirectToDeclassifier, and the binding exists:
+            if its action is RedirectToDeclassifier, and the binding exists,
+                    and the guard has no credential:
                 if result is 200: result = 428 with the URI of the declassifier
             else: result = 403
         if result is not 200: stop
@@ -65,7 +66,8 @@ check(request, route):
 These properties are necessary for a correct change:
 
 * The default is to deny. An unknown mode, an unknown guard, an error in a policy, and an absent configuration each deny the request.
-* The guards without `mcpTools` decide first. If one of them denies the request, the guards with `mcpTools` have no effect. The filter can thus decide before it has the body, and the enforcer gives the same result.
+* A guard with a credential accepts no label. It promises that only its hosts get a request with the credential, and a gateway cannot examine this. The controller does not send the credential to a gateway.
+* The guards that do not need the body decide first. If one of them denies the request, the guards with `mcpTools` or `jsonFields` have no effect. The filter can thus decide before it has the body, and the enforcer gives the same result.
 * In each of these two groups, a guard that denies has priority over a guard that permits declassification. The sequence of the guards in the route has no effect on the result.
 * One request uses one version of the configuration. The enforcer holds a read lock for the check of the envelope and the guards. The filter keeps a reference to the version that it had at the headers, also when it continues at the body.
 * An answer of the component contains no part of the request, because the request can contain the data that the guard stopped.
@@ -77,7 +79,7 @@ The filter removes the headers before the checks and keeps the envelope in its m
 Some servers make a variable from the name of a header, as CGI does. WSGI and Rack do this too. `X_Rhodamine_Lease` and `x-rhodamine-lease` are then the same header for the application. Some servers also replace each other character that is not a letter or a digit. The enforcer, the filter, and the wire proxy thus compare names with one rule: each such character is equal to `-`. The rule applies to these headers:
 
 * the reserved headers `x-rhodamine-*`, which the components remove in each form
-* the headers that replace the method, and the content type and the content coding of a body for `mcpTools`
+* the headers that replace the method, and the content type and the content coding of a body for `mcpTools` and `jsonFields`
 
 A component reads an envelope or a lease only from the name with `-`.
 
@@ -102,13 +104,17 @@ The enforcer applies an update of the stream only when it is [complete](control-
 | Absent, and the request can have a body | `UNKNOWN` |
 | Absent, and the request has none | No tool |
 
-`UNKNOWN` makes each condition on this value match. The enforcer sees a body only if Envoy has the option `with_request_body`. Envoy removes `transfer-encoding` before the check, and HTTP/2 does not announce a body. The enforcer thus treats an absent body as possible, except for `GET` and `HEAD` without `content-length` and without a header that replaces the method. An MCP client uses such a `GET` to open a stream of events.
+`UNKNOWN` makes each condition on this value match.
+
+`jsonFields` also needs the body. A complete body is compared with the [algorithm of the wire proxy](wire-proxy-protocols.md#fields-of-a-json-body), and the condition does not match a request that has none. It matches in each other row of the table.
+
+The enforcer sees a body only if Envoy has the option `with_request_body`. Envoy removes `transfer-encoding` before the check, and HTTP/2 does not announce a body. The enforcer thus treats an absent body as possible, except for `GET` and `HEAD` without `content-length` and without a header that replaces the method. An MCP client uses such a `GET` to open a stream of events.
 
 The parser in each language gets the headers together with the body, so no caller can forget the encoding. Envoy gives a repeated header to the enforcer as one value with commas. The rule thus refuses a repeated header and a comma in the same way. If the configuration of Envoy excludes `content-type` or `content-encoding`, the enforcer sees the same request as without the header. Correct requests without these headers exist, so the enforcer cannot refuse them. The [guide](../guides/gateways.md#envoy) thus forbids this configuration.
 
-The filter applies the guards without `mcpTools` before Envoy sends the headers to the server. It asks for the body only if a guard of the route has `mcpTools`. It then keeps the headers in memory until the body is complete. The server can thus receive the headers of a request that a guard with `mcpTools` denies, but no byte of its body.
+The filter applies the guards without `mcpTools` and `jsonFields` before Envoy sends the headers to the server. It asks for the body only if a guard of the route has one of these conditions. It then keeps the headers in memory until the body is complete. The server can thus receive the headers of a request that such a guard denies, but no byte of its body.
 
-The filter cannot hold these headers. By default, Envoy gives no body to a filter that stops at the headers. The option `allow_on_headers_stop_iteration` changes this, but the filter cannot see if it is set, and without it each request with a body would stop. The guard loses no protection: it permits a request with the same headers that calls a different tool.
+The filter cannot hold these headers. By default, Envoy gives no body to a filter that stops at the headers. The option `allow_on_headers_stop_iteration` changes this, but the filter cannot see if it is set, and without it each request with a body would stop. The guard loses no protection: it permits a request with the same headers and a different body.
 
 ## Request without an envelope
 

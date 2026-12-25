@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fmt, rc::Rc};
 
 use lattice::{
-    Guard, Label, ReplayId, Verifier, VerifyError,
+    Guard, JsonFields, Label, ReplayId, Verifier, VerifyError,
     proto::{
         ConfigDelta, DeclassifierBinding, PolicySet, SinkGuard, resource::Kind,
         sink_guard::Action::RedirectToDeclassifier,
@@ -138,9 +138,9 @@ impl Denial {
 /// The part of a request that [`Gateway::check`] examines.
 #[derive(Clone, Copy, Debug)]
 pub enum Part<'a> {
-    /// The headers. All guards without `mcpTools` apply.
+    /// The headers. All guards without `mcpTools` and `jsonFields` apply.
     Headers,
-    /// The body, or `None` if the filter did not read it. All guards with `mcpTools` apply.
+    /// The body, or `None` if the filter did not read it. All other guards apply.
     Body(Option<&'a [u8]>),
 }
 
@@ -157,10 +157,15 @@ pub struct Outcome {
 pub(crate) struct NamedGuard {
     guard: SinkGuard,
     bounds: Guard,
+    json_fields: JsonFields,
     set: Rc<PolicySet>,
 }
 
 impl NamedGuard {
+    fn needs_body(&self) -> bool {
+        !self.guard.mcp_tools.is_empty() || !self.json_fields.is_empty()
+    }
+
     /// Reports whether the guard applies to a TCP connection to a destination in an
     /// envelope. The rule for the port and the rule for all ports apply together, the
     /// same as in the kernel.
@@ -240,10 +245,13 @@ impl Gateway {
     fn add_guard(&mut self, set: &Rc<PolicySet>, guard: &SinkGuard, problems: &mut Vec<String>) {
         match Guard::try_from(guard.bounds.as_ref()) {
             Err(e) => problems.push(format!("{}: {e}", guard.name)),
-            Ok(bounds) => {
+            Ok(mut bounds) => {
+                // Only the wire proxy of the source can set the credential.
+                bounds.closed |= !guard.credential_names.is_empty();
                 let named = NamedGuard {
                     guard: guard.clone(),
                     bounds,
+                    json_fields: JsonFields::new(&guard.json_fields),
                     set: set.clone(),
                 };
                 self.guards.insert(guard.name.clone(), named);
@@ -290,14 +298,14 @@ impl Gateway {
         Ok(label)
     }
 
-    /// Reports whether the guards of the plugin need the MCP tools of a request.
+    /// Reports whether the guards of the plugin need the body of a request.
     #[must_use]
     pub fn needs_body(&self, config: &Config) -> bool {
         config
             .sinks
             .iter()
             .filter_map(|name| self.guards.get(name))
-            .any(|named| !named.guard.mcp_tools.is_empty())
+            .any(NamedGuard::needs_body)
     }
 
     /// Applies the guards of the plugin that need this part of the request. `headers` has
@@ -313,13 +321,11 @@ impl Gateway {
         let headers = || headers.iter().map(|(n, v)| (n.as_str(), v.as_slice()));
         let method = headers().find(|(name, _)| *name == ":method");
         let methods = lattice::request_methods(method.map_or(&[], |(_, value)| value), headers());
-        let (needs_body, tools) = match part {
+        let (needs_body, body) = match part {
             Part::Headers => (false, None),
-            Part::Body(body) => (
-                true,
-                body.and_then(|body| lattice::mcp_tools(headers(), body)),
-            ),
+            Part::Body(body) => (true, body),
         };
+        let tools = body.and_then(|body| lattice::mcp_tools(headers(), body));
         let mut outcome = Outcome::default();
         for name in &config.sinks {
             let Some(named) = self.guards.get(name) else {
@@ -328,9 +334,11 @@ impl Gateway {
                 return outcome;
             };
             let guard = &named.guard;
-            if guard.mcp_tools.is_empty() == needs_body
+            let fields = &named.json_fields;
+            if named.needs_body() != needs_body
                 || label.satisfies(named.bounds)
                 || !lattice::guard_applies(guard, &methods, tools.as_deref())
+                || !fields.is_empty() && !fields.matches(headers(), body)
             {
                 continue;
             }
@@ -340,6 +348,12 @@ impl Gateway {
             }
             // A guard that denies has priority over one that permits declassification.
             match self.bindings.get(&guard.binding) {
+                _ if named.bounds.closed => {
+                    let reason = format!(
+                        "sink guard {name} has a credential, and a gateway cannot apply such a guard"
+                    );
+                    outcome.denial = Some(Denial::forbidden(reason));
+                }
                 Some(binding) if guard.action() == RedirectToDeclassifier => {
                     outcome.denial.get_or_insert_with(|| Denial {
                         status: 428,

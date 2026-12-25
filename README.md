@@ -89,7 +89,8 @@ The eBPF programs join the label of new data into the label of the pod before th
 | Function | More information |
 | :--- | :--- |
 | Labels for data from Services, addresses, DNS names, MCP servers, Secrets, and volumes | [Labels](docs/concepts/labels.md), [Secrets and volumes](docs/guides/secrets-and-volumes.md) |
-| Guards for addresses, DNS names, HTTP methods, and MCP tools | [Policies](docs/concepts/policies.md) |
+| Guards for addresses, DNS names, HTTP methods, MCP tools, and fields of a JSON body | [Policies](docs/concepts/policies.md) |
+| API keys that the proxy sets, so that a pod can't use a different account | [APIs of language models](docs/guides/model-apis.md) |
 | Labels for one pod, one process, or one request | [Context leases](docs/guides/context-leases.md) |
 | Labels in CloudEvents, Kafka, and NATS JetStream | [Events and storage](docs/guides/events-and-storage.md) |
 | Declassifiers with signed receipts | [Declassification](docs/guides/declassification.md) |

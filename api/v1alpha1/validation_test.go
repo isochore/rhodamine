@@ -2,9 +2,11 @@ package v1alpha1_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -116,6 +118,23 @@ spec:
     onViolation: {action: RedirectToDeclassifier, declassifierBindingRef: settlement-webhook-validator}
     failureMode: FailClosed
 `
+	credential = `
+apiVersion: rhodamine.isochore.github.io/v1alpha1
+kind: FlowLatticePolicy
+metadata: {name: model-api, namespace: default}
+spec:
+  workloadSelector:
+    matchLabels: {app: agent}
+  sinkGuards:
+  - name: model-api
+    target:
+      dnsPatterns: [api.example.com]
+      tls: {mode: Originate}
+    bounds: {maxSecrecyTier: 192, minIntegrityTier: 0}
+    credential:
+      header: x-api-key
+      secretKeyRef: {name: model-api, key: token}
+`
 )
 
 // edit replaces one text in a valid manifest.
@@ -141,6 +160,8 @@ func TestCreateValidation(t *testing.T) {
 		target      = `kubernetesService: {name: settlement-ledger-api, namespace: finance-prod}`
 		methods     = `httpMethods: [POST, PUT, PATCH, DELETE]`
 		sourceMatch = `kubernetesService: {name: claims-postgres, namespace: data-prod}`
+		names       = "dnsPatterns: [api.example.com]"
+		originate   = "tls: {mode: Originate}"
 		selector    = "workloadSelector:\n    matchLabels: {app.kubernetes.io/component: claims-triage-agent}"
 	)
 	labels := func(n int) string {
@@ -197,6 +218,13 @@ func TestCreateValidation(t *testing.T) {
 		{"policy_exclude_without_block", policy, edit{target, target + "\n      excludeCIDRs: [10.0.0.0/8]"}, "excludeCIDRs needs cidrBlocks"},
 		{"policy_method_in_source", policy, edit{sourceMatch, sourceMatch + "\n      httpMethods: [GET]"}, "valid only in a sink guard"},
 		{"policy_tool_in_source", policy, edit{sourceMatch, sourceMatch + "\n      mcpTools: [fetch]"}, "valid only in a sink guard"},
+		{"policy_field_in_source", policy, edit{sourceMatch, sourceMatch + "\n      jsonFields: [{name: a}]"}, "valid only in a sink guard"},
+		{"policy_fields", policy, edit{methods, methods + "\n      jsonFields: [{name: mcp_servers}, {name: type, values: [\"web_*\", \"true\"]}]"}, ""},
+		{"policy_fields_with_protocol", policy, edit{methods, "jsonFields: [{name: a}]\n      protocol: NATS"}, "need HTTP"},
+		{"policy_field_of_separators", policy, edit{methods, methods + "\n      jsonFields: [{name: \"_- \"}]"}, "jsonFields"},
+		{"policy_field_not_ascii", policy, edit{methods, methods + "\n      jsonFields: [{name: Überweisung}]"}, "jsonFields"},
+		{"policy_field_value_with_space", policy, edit{methods, methods + "\n      jsonFields: [{name: a, values: [\"a b\"]}]"}, "values"},
+		{"policy_field_twice", policy, edit{methods, methods + "\n      jsonFields: [{name: a}, {name: a}]"}, "Duplicate value"},
 		{"policy_protocol_in_source", policy, edit{sourceMatch, sourceMatch + "\n      protocol: Kafka\n      ports: [9092]"}, ""},
 		{"policy_protocol_with_originate", policy, edit{sourceMatch, sourceMatch + "\n      protocol: Kafka\n      tls: {mode: Originate}"}, "tls.mode Originate needs HTTP"},
 		{"policy_protocol_with_passthrough", policy, edit{sourceMatch, sourceMatch + "\n      protocol: NATS\n      tls: {mode: Passthrough}"}, ""},
@@ -214,11 +242,56 @@ func TestCreateValidation(t *testing.T) {
 		{"policy_selector_expressions", policy, edit{selector, expressions(64, 64)}, ""},
 		{"policy_selector_many_expressions", policy, edit{selector, expressions(65, 1)}, "64 items at most"},
 		{"policy_selector_many_values", policy, edit{selector, expressions(1, 65)}, "64 items at most"},
+
+		{"credential", credential, edit{}, ""},
+		{"credential_prefix", credential, edit{"header: x-api-key", "header: Authorization\n      prefix: 'Bearer '"}, ""},
+		{"credential_prefix_with_new_line", credential, edit{"header: x-api-key", "header: x-api-key\n      prefix: \"Bearer\\n\""}, "prefix"},
+		{"credential_intercept", credential, edit{"Originate", "Intercept"}, ""},
+		{"credential_of_service", credential, edit{names + "\n      " + originate, "kubernetesService: {name: a}"}, ""},
+		{"credential_of_service_and_blocks", credential, edit{names + "\n      " + originate, "kubernetesService: {name: a}\n      cidrBlocks: [10.0.0.0/8]"}, "need tls.mode Originate or Intercept"},
+		{"credential_without_tls", credential, edit{originate, "ports: [443]"}, "need tls.mode Originate or Intercept"},
+		{"credential_with_passthrough", credential, edit{"Originate", "Passthrough"}, "need tls.mode Originate or Intercept"},
+		{"credential_with_blocks", credential, edit{names, names + "\n      cidrBlocks: [160.79.104.0/23]"}, ""},
+		{"credential_of_blocks", credential, edit{names, "cidrBlocks: [160.79.104.0/23]"}, "needs dnsPatterns or kubernetesService"},
+		{"credential_of_wildcard", credential, edit{names, `dnsPatterns: ["*.example.com"]`}, "needs exact names"},
+		{"credential_with_methods", credential, edit{names, names + "\n      httpMethods: [GET]"}, "applies to all requests"},
+		{"credential_with_fields", credential, edit{names, names + "\n      jsonFields: [{name: a}]"}, "applies to all requests"},
+		{"credential_with_mcp_server", credential, edit{names, names + "\n      mcpServers: ['mcp://api.example.com']"}, "applies to all requests"},
+		{"credential_with_open_failure", credential, edit{"credential:", "failureMode: FailOpenWithAlert\n    credential:"}, "FailOpenWithAlert is not valid"},
+		{"credential_in_bad_header", credential, edit{"x-api-key", "'x-api-key:'"}, "header"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := kube.Create(t.Context(), parse(t, tt.manifest, tt.edit), client.DryRunAll)
 			check(t, err, tt.want)
+		})
+	}
+}
+
+func TestCredentialHeaderVectors(t *testing.T) {
+	b, err := os.ReadFile("../../test/vectors/sink.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Names []struct {
+			Name   string
+			Want   bool
+			Header *bool
+		} `json:"is_identity"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	isHeader := regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	for _, c := range v.Names {
+		want := "credential.header"
+		if isHeader.MatchString(c.Name) && c.Want && (c.Header == nil || *c.Header) {
+			want = ""
+		}
+		t.Run(c.Name, func(t *testing.T) {
+			u := parse(t, credential, edit{"header: x-api-key", fmt.Sprintf("header: %q", c.Name)})
+			check(t, kube.Create(t.Context(), u, client.DryRunAll), want)
 		})
 	}
 }

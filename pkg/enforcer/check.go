@@ -135,16 +135,22 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 		return d, policyInput{}
 	}
 	methods := requestMethods(r.Method, headers)
-	tools, known := requestTools(r, headers, methods)
+	body, known := requestBody(r, headers, methods)
+	tools, toolsKnown := []string(nil), known
+	if len(body) > 0 {
+		tools, toolsKnown = mcpTools(headers, body)
+	}
 	apply := func(needsBody bool) {
 		for _, g := range guards {
-			if len(g.McpTools) > 0 == needsBody && guardApplies(g.SinkGuard, methods, tools, known) && !from.label.Satisfies(g.bounds) {
-				s.violation(&d, g.SinkGuard)
+			if (len(g.McpTools) > 0 || len(g.JsonFields) > 0) == needsBody && !from.label.Satisfies(g.bounds) &&
+				guardApplies(g.SinkGuard, methods, tools, toolsKnown) &&
+				(len(g.JsonFields) == 0 || !known || hasJSONField(headers, body, g.JsonFields)) {
+				s.violation(&d, g)
 			}
 		}
 	}
-	// The Envoy filter decides before it has the body if a guard without mcpTools denies
-	// the request, and the two components must give the same result.
+	// The Envoy filter decides before it has the body if a guard without mcpTools and
+	// jsonFields denies the request, and the two components must give the same result.
 	if apply(false); d.status == http.StatusOK {
 		apply(true)
 	}
@@ -157,7 +163,7 @@ func (s *Server) checkGuards(r *authv3.AttributeContext_HttpRequest, headers, ex
 
 // violation reports a violation and adds it to d. A guard that denies has
 // priority over a guard that permits declassification.
-func (s *Server) violation(d *decision, g *pb.SinkGuard) {
+func (s *Server) violation(d *decision, g *sinkGuard) {
 	if g.Audit {
 		s.Metrics.violations.WithLabelValues(g.Name, "audit").Inc()
 		s.Log.Warn("a request violates a guard in audit mode", "guard", g.Name, "label", d.subject.label, "workload", d.subject.workload)
@@ -166,6 +172,8 @@ func (s *Server) violation(d *decision, g *pb.SinkGuard) {
 	s.Metrics.violations.WithLabelValues(g.Name, "enforce").Inc()
 	binding := s.Store.bindings[g.Binding]
 	switch {
+	case g.bounds.Closed:
+		d.status, d.reason, d.declassifier = http.StatusForbidden, "sink guard "+g.Name+" has a credential, and a gateway cannot apply such a guard", ""
 	case g.Action != pb.SinkGuard_ACTION_REDIRECT_TO_DECLASSIFIER || binding == nil:
 		d.status, d.reason, d.declassifier = http.StatusForbidden, "the label violates sink guard "+g.Name, ""
 	case d.status == http.StatusOK:
@@ -224,20 +232,17 @@ func requestHeaders(r *authv3.AttributeContext_HttpRequest) map[string]string {
 	return headers
 }
 
-// requestTools returns the MCP tools that a request calls. known is false if the
-// request can have a body that Envoy did not send completely.
-func requestTools(r *authv3.AttributeContext_HttpRequest, headers map[string]string, methods []string) (tools []string, known bool) {
-	body := r.RawBody
-	if len(body) == 0 {
-		body = []byte(r.Body)
-	}
+// requestBody returns the body of a request. known is false if the request can have a
+// body that Envoy did not send completely.
+func requestBody(r *authv3.AttributeContext_HttpRequest, headers map[string]string, methods []string) (body []byte, known bool) {
 	if headers[partialBodyHeader] == "true" {
 		return nil, false
 	}
-	if len(body) > 0 {
-		return mcpTools(headers, body)
+	body = r.RawBody
+	if len(body) == 0 {
+		body = []byte(r.Body)
 	}
-	return nil, !canHaveBody(r, headers, methods)
+	return body, len(body) > 0 || !canHaveBody(r, headers, methods)
 }
 
 // canHaveBody reports whether a request can have a body that the enforcer does

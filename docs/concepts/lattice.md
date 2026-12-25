@@ -113,6 +113,8 @@ The proof is the same as for (1), with the order reversed. Guards from different
 
 Example: the guards $(192, \lbrace\text{PII}\rbrace, 0)$ and $(255, \lbrace\text{PII}, \text{Card}\rbrace, 128)$ give $(192, \lbrace\text{PII}\rbrace, 128)$.
 
+Each guard in $\mathcal{L}$ accepts $\bot$. To stop all data, Rhodamine adds the closed guard, whose set of accepted labels is empty. The empty set is also closed downward and closed under the join, so both properties apply. The meet of a closed guard and a different guard is closed.
+
 ### Folding of rules
 
 A policy selects destinations with address blocks, and blocks can contain each other. Take a guard on `0.0.0.0/0` and a source on `10.1.2.3/32`. For the address `10.1.2.3`, both must apply. But the kernel finds a rule with the longest prefix that matches, and returns only this one. The rule of the source would hide the guard.

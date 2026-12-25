@@ -521,6 +521,59 @@ func TestNames(t *testing.T) {
 }
 
 // A name has the items of all wildcards that include it.
+func TestGuardedNames(t *testing.T) {
+	names := func(names ...v1alpha1.DNSPattern) v1alpha1.Destination {
+		return v1alpha1.Destination{DNSPatterns: names}
+	}
+	p := newPolicy("p", []v1alpha1.Source{source("s", names("read.example.com"), v1alpha1.LatticeLabel{})},
+		guard("g", names("*.example.com", "write.example.com")))
+	set := mustCompile(t, Input{Policies: []*v1alpha1.FlowLatticePolicy{p}, Settings: settings()})
+	got := map[string]bool{}
+	for _, f := range set.Fqdns {
+		got[f.Pattern] = f.Guarded
+	}
+	want := map[string]bool{"*.example.com": false, "read.example.com": false, "write.example.com": true}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("guarded names (-want +got):\n%s", diff)
+	}
+}
+
+// Only the proxy sets a credential, and only at an address that identifies the server.
+func TestCredential(t *testing.T) {
+	names := []string{"a.data", "a.data.svc", "a.data.svc.cluster.local"}
+	in := Input{Settings: settings(), Services: map[types.NamespacedName]Service{{Namespace: "data", Name: "a"}: {
+		Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.2.0.1/32")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}}, Names: []string{"lb.example.com"},
+	}}}
+	in.Settings.ClusterDomain = "cluster.local"
+	bounds := lattice.Guard{MaxSecrecy: 64}.Proto()
+	closed := lattice.Guard{MaxSecrecy: 64, Closed: true}.Proto()
+	for _, tt := range []struct {
+		name string
+		mode v1alpha1.TLSMode
+		// The guard at the external name of the Service.
+		enforce *pb.Guard
+		names   []string
+	}{
+		{"plain", v1alpha1.TLSPassthrough, closed, nil},
+		{"tls", v1alpha1.TLSOriginate, bounds, names},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := guard("g", v1alpha1.Destination{KubernetesService: &v1alpha1.ServiceReference{Namespace: "data", Name: "a"}, TLS: &v1alpha1.TLSOptions{Mode: tt.mode}})
+			g.Credential = &v1alpha1.Credential{Header: "x-api-key"}
+			in.Policies = []*v1alpha1.FlowLatticePolicy{newPolicy("p", nil, g)}
+			set := mustCompile(t, in)
+			check := func(rule *pb.Rule, enforce *pb.Guard, names []string) {
+				t.Helper()
+				if !proto.Equal(rule.Enforce, enforce) || !proto.Equal(rule.OpaqueEnforce, closed) || !rule.Redirect || rule.FailOpen || !slices.Equal(rule.SinkGuards[0].CredentialNames, names) {
+					t.Errorf("rule = %v, want the guards %v and %v, the proxy, and the names %v", rule, enforce, closed, names)
+				}
+			}
+			check(lookup(set, netip.MustParseAddr("10.2.0.1"), space{80, protoTCP}), bounds, names)
+			check(set.Rules[set.Fqdns[0].Rule-1], tt.enforce, tt.names)
+		})
+	}
+}
+
 func TestFoldNames(t *testing.T) {
 	for seed := range uint64(200) {
 		g := generator{rand.New(rand.NewPCG(seed, 0))}
@@ -614,6 +667,8 @@ func TestLeaseScopeNeedsProxy(t *testing.T) {
 	target := cidrs("10.0.0.1/32")
 	post := target
 	post.HTTPMethods = []v1alpha1.HTTPMethod{"POST"}
+	field := target
+	field.JSONFields = []v1alpha1.JSONField{{Name: "mcp_servers"}}
 	kafka := target
 	kafka.Protocol = v1alpha1.ProtocolKafka
 	src := []v1alpha1.Source{source("s", target, v1alpha1.LatticeLabel{SecrecyTier: 128})}
@@ -634,6 +689,7 @@ func TestLeaseScopeNeedsProxy(t *testing.T) {
 		{"open_guard", "10.0.0.1", newPolicy("p", nil, open("g", target)), effect{false, false, true, true}, effect{true, false, false, true}},
 		{"open_protocol_guard", "10.0.0.1", newPolicy("p", nil, open("g", kafka)), effect{true, true, true, true}, effect{true, false, false, true}},
 		{"open_l7_guard", "10.0.0.1", newPolicy("p", nil, open("g", post)), effect{true, true, false, true}, effect{true, true, false, true}},
+		{"open_field_guard", "10.0.0.1", newPolicy("p", nil, open("g", field)), effect{true, true, false, true}, effect{true, true, false, true}},
 		{"open_l7_guard_and_source", "10.0.0.1", newPolicy("p", src, open("g", post)), effect{true, true, false, true}, effect{true, false, false, true}},
 		{"open_l7_guard_and_guard", "10.0.0.1", newPolicy("p", nil, open("a", post), open("b", target)), effect{true, true, true, true}, effect{true, false, false, true}},
 		{"external_label", "203.0.113.7", newPolicy("p", nil), effect{}, effect{Redirect: true}},

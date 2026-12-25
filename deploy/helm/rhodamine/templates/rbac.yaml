@@ -26,10 +26,12 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [servicecidrs]
     verbs: [get, list, watch]
-  # The controller asks only for the metadata.
+  # The controller lists only the metadata. It gets only its own Secrets, and the Secrets that
+  # a policy and the annotation of the Secret permit as a credential. The verb list alone
+  # already permits a client to read each value.
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [list, watch]
+    verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [list, create]

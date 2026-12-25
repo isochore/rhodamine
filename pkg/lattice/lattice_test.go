@@ -32,6 +32,7 @@ type guardJSON struct {
 	MaxSecrecy          uint8  `json:"max_secrecy"`
 	MinIntegrity        uint8  `json:"min_integrity"`
 	AllowedCompartments uint64 `json:"allowed_compartments"`
+	Closed              bool   `json:"closed"`
 }
 
 type transformJSON struct {

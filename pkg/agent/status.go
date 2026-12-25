@@ -224,5 +224,14 @@ func ruleNames(rule *pb.Rule, kind pb.Event_Kind, label lattice.Label) []string 
 			names = append(names, g.Name)
 		}
 	}
+	if len(names) > 0 {
+		return names
+	}
+	// A guard with a credential refuses each label if the traffic avoids the proxy.
+	for _, g := range rule.SinkGuards {
+		if len(g.CredentialNames) > 0 {
+			names = append(names, g.Name)
+		}
+	}
 	return names
 }

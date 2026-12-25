@@ -173,6 +173,8 @@ func (s *Store) addGuard(set *pb.PolicySet, g *pb.SinkGuard) error {
 	if err != nil {
 		return fmt.Errorf("sink guard %q: %w", g.Name, err)
 	}
+	// Only the wire proxy of the source can set the credential.
+	bounds.Closed = bounds.Closed || len(g.CredentialNames) > 0
 	s.guards[g.Name] = &sinkGuard{g, bounds, set}
 	return nil
 }

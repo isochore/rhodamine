@@ -65,6 +65,8 @@ Rhodamine does not read these objects:
 * Secrets from a CSI driver, such as the Secrets Store CSI driver
 * `hostPath` and `emptyDir` volumes
 
+If an application needs the Secret only as a key for an HTTP server, the pod does not have to read it. The wire proxy can set the [credential](../concepts/policies.md#credential-of-a-destination) in the requests, and the pod then gets no label from the Secret.
+
 For a Secret that a pod reads from an API, use a [source](../concepts/policies.md#sources) for the address of the API.
 
 ## Time of the label
@@ -125,7 +127,7 @@ A static pod cannot use Secrets or PersistentVolumeClaims from the API, so its l
 
 ## Access of the controller
 
-The controller keeps only the metadata of Secrets in memory. It reads the data only of its own Secrets in its own namespace. Kubernetes RBAC cannot limit the permission `list` for Secrets to the metadata. A person who controls the controller can thus read the Secrets of the cluster. See [Security](../operations/security.md).
+The controller keeps only the metadata of Secrets in memory. It reads the data only of its own Secrets in its own namespace, and of a Secret that a guard uses as its [credential](../concepts/policies.md#credential-of-a-destination). Kubernetes RBAC cannot limit the permission `list` for Secrets to the metadata. A person who controls the controller can thus read the Secrets of the cluster. See [Security](../operations/security.md).
 
 ## Limits
 

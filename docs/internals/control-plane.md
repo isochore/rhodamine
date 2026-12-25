@@ -35,7 +35,8 @@ Two replicas must not compile different sets from the same objects. The compiler
 | `CompartmentDictionary` | Bits of the compartments |
 | `DeclassifierBinding`, and the grants in the dictionary | Transforms that a node permits |
 | `Pod` | Selection by policies, initial label, addresses, host ports |
-| `Secret` (only metadata), `PersistentVolumeClaim` | Labels from annotations |
+| `Secret` (only metadata), `PersistentVolumeClaim` | Labels from annotations, and the hosts that can get a credential |
+| `Secret` (one key), if the annotation permits it | The `credential` of a guard |
 | `Service`, `EndpointSlice` | Addresses in `kubernetesService`, governed Services |
 | `Node` | Node names, node addresses for node ports, removal of nodes |
 | `FlowNode` | Public keys, capabilities, more node addresses for node ports |
@@ -178,13 +179,16 @@ After an error, a client waits for 1 to 30 seconds with a random part, and conne
 | Pods and their policy sets | The node of the pod |
 | Geneve keys | Nodes |
 | Interception CA with its private key | Nodes with a pod that uses the TLS mode `Intercept` |
+| Credential of a guard | Nodes with a pod that this guard applies to |
 | Dictionary, public keys, bindings, one set for each policy | Gateways |
 
-Before the controller sends a private key, it reads the `Node` object from the API server and not from its cache. A deleted node thus cannot get a new key, also if its stream is still open.
+Before the controller sends a private key or a credential, it reads the `Node` object from the API server and not from its cache. A deleted node thus cannot get a new key, also if its stream is still open.
+
+The credential is not in the policy set. A new value in the Secret thus needs no new rules in the kernel. The controller watches only the metadata of Secrets, and reads the Secret again when its version changes. If the API server does not answer, the nodes keep the last value, and the controller tries again after 10 seconds.
 
 ### Copy on the node
 
-The agent writes the configuration to `/run/rhodamine/config.pb` after each change. The file has the mode 0600, because it can contain the Geneve keys and the interception CA. The agent writes a temporary file and renames it, so the file is always complete.
+The agent writes the configuration to `/run/rhodamine/config.pb` after each change. The file has the mode 0600, because it can contain the Geneve keys, the interception CA, and the credentials of guards. The agent writes a temporary file and renames it, so the file is always complete.
 
 The file lets an agent start without a controller. It also has the slot, the cgroup, and the network namespace of each registered pod. `/run` is in memory, so the file does not stay after a restart of the machine.
 

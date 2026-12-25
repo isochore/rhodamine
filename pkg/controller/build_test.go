@@ -50,9 +50,15 @@ type memoryCache struct {
 type secretReader struct {
 	client.Reader
 	secret *corev1.Secret
+	err    error
+	reads  int
 }
 
 func (r *secretReader) Get(_ context.Context, key client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+	r.reads++
+	if r.err != nil {
+		return r.err
+	}
 	out, ok := o.(*corev1.Secret)
 	if !ok || key != client.ObjectKeyFromObject(r.secret) {
 		return fmt.Errorf("no data for %T %s", o, key)

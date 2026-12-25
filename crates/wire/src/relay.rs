@@ -614,6 +614,7 @@ pub fn covers(upper: Label, label: Label) -> bool {
         max_secrecy: upper.secrecy,
         min_integrity: upper.integrity,
         allowed_compartments: upper.compartments,
+        closed: false,
     })
 }
 
@@ -851,6 +852,16 @@ impl Gate {
             return Err(denied("the label of the subject does not satisfy a guard"));
         }
         Ok(label)
+    }
+
+    /// Compares a part of the body, or its end, with the guards before the server gets it.
+    pub fn read(&mut self, part: Option<&[u8]>) -> io::Result<()> {
+        if let Traffic::Http { json, .. } = &mut self.traffic
+            && json.read(part)
+        {
+            self.last = None;
+        }
+        self.chunk()
     }
 
     /// Checks a chunk that the subject sent.

@@ -43,6 +43,7 @@ type stateBuilder struct {
 	secrets  objectLabels
 	claims   map[types.NamespacedName]claim
 	own      map[string]*corev1.Secret // own Secrets, by name
+	values   map[types.NamespacedName]secretValues
 	faults   map[string]string
 }
 
@@ -56,8 +57,10 @@ type compiled struct {
 	bindings  []string
 	intercept bool
 	lease     bool
-	findings  []policy.Finding // only for a set of one policy
-	err       error
+	// credentials has the names of the resources.
+	credentials []string
+	findings    []policy.Finding // for a set of more policies, only the conflicts
+	err         error
 }
 
 // report has the results that the status of the objects shows.
@@ -201,25 +204,27 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		next.version = b.prev.version + 1
 	}
 	p := &pass{
-		b:          b,
-		in:         o,
-		dictionary: dictionary,
-		record:     own.dictionary,
-		report:     report{stored: stored},
-		secrets:    secretLabels(secrets, dictionary, faults),
-		claims:     claims,
-		resolved:   b.resolve(o),
-		faults:     faults,
-		sets:       map[string]*compiled{},
-		defaults:   map[string]*compiled{},
-		sent:       newBudget(),
-		pods:       make(map[types.UID]*podResources, len(b.pods)),
-		peers:      map[netip.Addr]*pb.Resource{},
-		governed:   map[string][]labels.Set{},
-		intercept:  map[string]struct{}{},
-		global:     map[string]*pb.Resource{},
-		gateway:    map[string]*pb.Resource{},
-		nodes:      map[string]map[string]*pb.Resource{},
+		b:           b,
+		in:          o,
+		dictionary:  dictionary,
+		record:      own.dictionary,
+		report:      report{stored: stored},
+		secrets:     secretLabels(secrets, dictionary, faults),
+		claims:      claims,
+		resolved:    b.resolve(o),
+		faults:      faults,
+		sets:        map[string]*compiled{},
+		defaults:    map[string]*compiled{},
+		sent:        newBudget(),
+		pods:        make(map[types.UID]*podResources, len(b.pods)),
+		values:      map[types.NamespacedName]secretValues{},
+		peers:       map[netip.Addr]*pb.Resource{},
+		governed:    map[string][]labels.Set{},
+		intercept:   map[string]struct{}{},
+		global:      map[string]*pb.Resource{},
+		gateway:     map[string]*pb.Resource{},
+		nodes:       map[string]map[string]*pb.Resource{},
+		credentials: map[string]*pb.Resource{},
 	}
 	if !maps.Equal(p.secrets, b.secrets) || !maps.Equal(p.claims, b.claims) {
 		b.pods = nil
@@ -227,7 +232,9 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 	p.addCommon(now)
 	p.addBindings()
 	p.addNamespaces()
+	next.incomplete = !p.addCredentials(ctx, secrets)
 	p.addPods()
+	p.addPlainEndpoints()
 	p.addServices()
 
 	next.authorities = own.authorities
@@ -255,7 +262,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		next.nodes[name] = segmentOf(b.prev.nodes[name], resources)
 	}
 	b.prev, b.compiled = next, p.sets
-	b.pods, b.secrets, b.claims = p.pods, p.secrets, p.claims
+	b.pods, b.secrets, b.claims, b.values = p.pods, p.secrets, p.claims, p.values
 	b.logFaults(faults)
 	policySets.Set(float64(len(p.sets)))
 	rejected := 0
@@ -484,12 +491,14 @@ type pass struct {
 	pods      map[types.UID]*podResources
 	granted   map[string]*bindingReport
 	peers     map[netip.Addr]*pb.Resource
+	values    map[types.NamespacedName]secretValues
 	governed  map[string][]labels.Set // labels of the pods that a policy selects, by namespace
 	intercept map[string]struct{}     // nodes that need the interception CA
 
-	global  map[string]*pb.Resource
-	gateway map[string]*pb.Resource
-	nodes   map[string]map[string]*pb.Resource
+	global      map[string]*pb.Resource
+	gateway     map[string]*pb.Resource
+	nodes       map[string]map[string]*pb.Resource
+	credentials map[string]*pb.Resource // for the nodes with a pod of the guard
 }
 
 // addCommon adds the resources that do not depend on pods.
@@ -761,6 +770,8 @@ func compileSet(in policy.Input) *compiled {
 	c := &compiled{lease: mode == pb.Granularity_GRANULARITY_LEASE}
 	if len(in.Policies) == 1 {
 		c.findings = policy.Lint(in)
+	} else {
+		c.findings = policy.CredentialConflicts(in.Policies, in.Settings.ClusterDomain)
 	}
 	set, err := policy.Compile(in)
 	if err != nil {
@@ -781,10 +792,15 @@ func compileSet(in policy.Input) *compiled {
 			if g.Binding != "" {
 				c.bindings = append(c.bindings, g.Binding)
 			}
+			if len(g.CredentialNames) > 0 {
+				c.credentials = append(c.credentials, credentialResource(g.Name))
+			}
 		}
 	}
 	slices.Sort(c.bindings)
 	c.bindings = slices.Compact(c.bindings)
+	slices.Sort(c.credentials)
+	c.credentials = slices.Compact(c.credentials)
 	return c
 }
 
@@ -834,6 +850,9 @@ func (s *pass) addPods() {
 						r.combined++
 					}
 				}
+			}
+			if len(selected) > 1 {
+				addConflicts(selected, set.findings)
 			}
 		}
 		s.addPod(p, podInput{
@@ -905,6 +924,11 @@ func (s *pass) addPod(p *corev1.Pod, in podInput) {
 		s.addSet(resources, in.set)
 		if in.set.intercept {
 			s.intercept[p.Spec.NodeName] = struct{}{}
+		}
+		for _, name := range in.set.credentials {
+			if r := s.credentials[name]; r != nil {
+				resources[name] = r
+			}
 		}
 	}
 }

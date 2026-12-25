@@ -1,11 +1,11 @@
 //! HTTP parts that both directions use.
 
 use std::error::Error as _;
-use std::io;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
+use std::{io, mem};
 
 use bytes::Bytes;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -83,9 +83,13 @@ impl Problem {
         }
     }
 
-    /// A guard does not accept the label.
+    /// A guard does not accept the request.
     pub fn denied(violation: &Violation) -> Self {
-        let detail = "a guard does not accept the label of the data";
+        let detail = if violation.is_closed() {
+            "a guard with a credential does not accept this host, this method, or a key in the query"
+        } else {
+            "a guard does not accept the label of the data"
+        };
         Self {
             guards: violation.names(),
             ..Self::new(StatusCode::FORBIDDEN, detail)
@@ -268,6 +272,70 @@ impl<C: FnMut() -> io::Result<()> + Unpin> HttpBody for Checked<C> {
 
     fn size_hint(&self) -> SizeHint {
         self.body.size_hint()
+    }
+}
+
+/// Changes the trailers of a body.
+pub fn with_trailers(body: Body, mut change: impl FnMut(&mut HeaderMap) + Send + 'static) -> Body {
+    let change = move |mut frame: Frame<Bytes>| {
+        if let Some(trailers) = frame.trailers_mut() {
+            change(trailers);
+        }
+        frame
+    };
+    body.map_frame(change).boxed_unsync()
+}
+
+/// A body with a check of its data. See [`examined`].
+struct Examined<C> {
+    /// Absent after its end.
+    body: Option<Body>,
+    check: C,
+    held: Option<Frame<Bytes>>,
+}
+
+/// Adds a check of the data to a body. The check gets each part before the peer, and gets `None` at the
+/// end. The last data waits for this end, because a peer that knows the length does not wait.
+pub fn examined<C>(body: Body, check: C) -> Body
+where
+    C: FnMut(Option<&[u8]>) -> io::Result<()> + Send + Unpin + 'static,
+{
+    Examined {
+        body: Some(body),
+        check,
+        held: None,
+    }
+    .boxed_unsync()
+}
+
+impl<C: FnMut(Option<&[u8]>) -> io::Result<()> + Unpin> HttpBody for Examined<C> {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        loop {
+            let Some(body) = &mut self.body else {
+                return Poll::Ready(None);
+            };
+            let next = ready!(Pin::new(body).poll_frame(cx)?);
+            match next.as_ref().and_then(Frame::data_ref) {
+                // This frame would release the last data.
+                Some(data) if data.is_empty() => continue,
+                Some(data) => (self.check)(Some(data))?,
+                None if self.held.as_ref().is_some_and(Frame::is_data) => (self.check)(None)?,
+                None => {}
+            }
+            if next.is_none() {
+                self.body = None;
+            }
+            let held = mem::replace(&mut self.held, next);
+            if held.is_some() || self.body.is_none() {
+                return Poll::Ready(held.map(Ok));
+            }
+        }
     }
 }
 
@@ -897,6 +965,7 @@ fn cause(error: &hyper::Error) -> io::Error {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use http_body_util::StreamBody;
     use lattice::proto::{PublicKey, Usage};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -930,6 +999,37 @@ mod tests {
         assert_eq!(lease.unwrap(), "a, b");
         assert!(none.is_none());
         assert_eq!(h.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn last_data_waits_for_the_end() {
+        let data = |text: &'static str| Frame::data(Bytes::from_static(text.as_bytes()));
+        let trailers = || Frame::trailers(headers(&[("a", "b")]));
+        for (end, is_valid) in [
+            (vec![], false),
+            (vec![data("")], false),
+            (vec![trailers()], false),
+            (vec![data(""), trailers()], true),
+        ] {
+            let frames = [data("a"), data("b")].into_iter().chain(end).map(Ok);
+            let frames = StreamBody::new(tokio_stream::iter(frames)).boxed_unsync();
+            let check = move |part: Option<&[u8]>| match part {
+                None if !is_valid => Err(io::ErrorKind::InvalidData.into()),
+                _ => Ok(()),
+            };
+            let mut body = examined(frames, check);
+            assert_eq!(
+                body.frame().await.unwrap().unwrap().into_data().unwrap(),
+                "a"
+            );
+            if !is_valid {
+                assert!(body.frame().await.unwrap().is_err());
+                continue;
+            }
+            let rest = body.collect().await.unwrap();
+            assert!(rest.trailers().is_some());
+            assert_eq!(rest.to_bytes(), "b");
+        }
     }
 
     #[test]
@@ -1147,8 +1247,7 @@ mod tests {
         let chunked = |size| {
             let chunk = Bytes::from(vec![7; 64 << 10]);
             let chunks = std::iter::repeat_n(chunk.clone(), size / chunk.len());
-            http_body_util::StreamBody::new(tokio_stream::iter(chunks.map(|c| Ok(Frame::data(c)))))
-                .boxed_unsync()
+            StreamBody::new(tokio_stream::iter(chunks.map(|c| Ok(Frame::data(c))))).boxed_unsync()
         };
         let node = Node::for_test(4 * MAX_BODY);
         let pod = Pod::new("pod/a".into(), Default::default(), None, node.pod_memory);

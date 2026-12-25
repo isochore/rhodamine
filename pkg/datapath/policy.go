@@ -119,6 +119,9 @@ func compileRule(r *pb.Rule) (coreRule, error) {
 		out.Guards[kind].MaxSecrecy = g.MaxSecrecy
 		out.Guards[kind].MinIntegrity = g.MinIntegrity
 		out.Guards[kind].Allowed = g.AllowedCompartments
+		if g.Closed {
+			out.Guards[kind].Closed = 1
+		}
 	}
 	if r.GetRedirect() {
 		out.Flags |= uint32(coreRuleFlagRULE_REDIRECT)

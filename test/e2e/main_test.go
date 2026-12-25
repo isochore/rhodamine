@@ -12,11 +12,17 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -50,7 +56,12 @@ const (
 	// owned is the label of each namespace that the tests make and delete. Its value is
 	// system for the namespace of the release, and test for all others.
 	owned = "rhodamine.isochore.github.io/e2e"
+	// apiCertificate is a Secret with the certificate for apiNames, and a ConfigMap that lets
+	// the wire proxy trust it.
+	apiCertificate = "e2e-apis"
 )
+
+var apiNames = []string{"api.anthropic.com", "api.openai.com"}
 
 var (
 	kube      client.Client
@@ -118,6 +129,9 @@ func install(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
+	if err := createCertificate(ctx); err != nil {
+		return err
+	}
 	if err := createNamespace(ctx, collectorNamespace, "test", "baseline"); err != nil {
 		return err
 	}
@@ -141,6 +155,7 @@ func install(ctx context.Context) error {
 		"--set", "image.repository=" + registry, "--set", "image.tag=" + version,
 		"--set", "agent.env[0].name=OTEL_EXPORTER_OTLP_ENDPOINT",
 		"--set", "agent.env[0].value=http://collector." + collectorNamespace + ".svc:4317",
+		"--set", "wire.rootsConfigMap=" + apiCertificate,
 	}
 	if err := helm(ctx, append(args, strings.Fields(os.Getenv("HELM_ARGS"))...)...); err != nil {
 		return err
@@ -151,6 +166,43 @@ func install(ctx context.Context) error {
 	dictionary := &v1alpha1.CompartmentDictionary{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DictionaryName}}
 	_, err = controllerutil.CreateOrUpdate(ctx, kube, dictionary, func() error { return example(dictionary) })
 	return err
+}
+
+// createCertificate keeps the certificate of an earlier run, because the wire proxy reads
+// it only at its start.
+func createCertificate(ctx context.Context) error {
+	name := metav1.ObjectMeta{Namespace: systemNamespace, Name: apiCertificate}
+	secret := &corev1.Secret{ObjectMeta: name, Type: corev1.SecretTypeTLS}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(secret), secret); !apierrors.IsNotFound(err) {
+		return err
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(0, 1, 0), DNSNames: apiNames,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		return err
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	roots := &corev1.ConfigMap{ObjectMeta: name, Data: map[string]string{"apis.crt": string(certificate)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, kube, roots, func() error {
+		roots.Data = map[string]string{"apis.crt": string(certificate)}
+		return nil
+	}); err != nil {
+		return err
+	}
+	secret.Data = map[string][]byte{
+		corev1.TLSCertKey: certificate, corev1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}),
+	}
+	return kube.Create(ctx, secret)
 }
 
 // traffic sends requests between two pods that started before Rhodamine. The result ends

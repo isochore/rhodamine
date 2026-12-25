@@ -633,6 +633,31 @@ func TestPolicyChange(t *testing.T) {
 	}
 }
 
+func TestClosedPolicySet(t *testing.T) {
+	n := newNode(t)
+	if !n.caps.TaskScope {
+		t.Skip("the kernel does not support TaskScope")
+	}
+	open, closed := policySet("set/open", pb.Granularity_GRANULARITY_SANDBOX), policySet("set/closed", pb.Granularity_GRANULARITY_TASK)
+	closed.GetPolicySet().Rules = []*pb.Rule{{Index: 1}, {Index: 2, OpaqueAudit: &pb.Guard{Closed: true}}}
+	n.set(open, closed)
+	n.attach()
+	p := n.governed("a", "set/closed", "10.0.0.2")
+	if e := n.registered("closed", p, true); e.Flags != datapath.Closed|datapath.TaskScope {
+		t.Errorf("the flags of the entry = %#x", e.Flags)
+	}
+	n.set(podConfig("a", "set/open", secret))
+	n.step(time.Second)
+	if e := n.registered("before the answer of the proxy", p, true); e.Flags != datapath.Closed|datapath.TaskScope|datapath.TaskJoin {
+		t.Errorf("the flags of the entry with the old policy set = %#x", e.Flags)
+	}
+	n.confirm(p)
+	n.step(2 * time.Second)
+	if e := n.registered("open", p, true); e.Flags != datapath.TaskScope|datapath.TaskJoin {
+		t.Errorf("the flags of the entry with the new policy set = %#x", e.Flags)
+	}
+}
+
 func TestScopeChange(t *testing.T) {
 	n := newNode(t)
 	if !n.caps.TaskScope {

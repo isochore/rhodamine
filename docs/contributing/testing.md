@@ -61,7 +61,7 @@ sudo -E unshare -n sh -c 'ip link set lo up &&
 
 The first two commands compile as your user, and download the modules, because the new namespace has no network. `sudo -E` keeps `HOME`, and `CARGO_TARGET_DIR` from `hack/linux.sh`, so that the last command finds the results.
 
-The benchmark is one of these tests, but `hack/test-root.sh` skips it. It measures requests and throughput without a proxy, with one, and with two:
+Two of these tests are benchmarks, and `hack/test-root.sh` skips them. The first one measures requests and throughput without a proxy, with one, and with two. The second one measures requests with a JSON body through guards with a `credential` and `jsonFields`:
 
 ```sh
 cargo test --release -p wire --test proxy --no-run
@@ -120,6 +120,8 @@ The kubeconfig of the cluster is `_output/kubeconfig`. The targets don't change 
 ```sh
 KUBECONFIG=$PWD/_output/kubeconfig go test -count=1 -tags e2e -v -run TestService ./test/e2e
 ```
+
+`TestModelAPIs` applies the policies from the guide [APIs of language models](../guides/model-apis.md), so run it after each change of this guide. A server in the cluster has the name and an address of each provider, through `externalIPs` of a Service. The test sends no request to a provider.
 
 To use a different version of Kubernetes, set `NODE_IMAGE` for `hack/kind.sh up`. The CI also runs the tests on 1.29, the oldest version that the chart accepts:
 

@@ -90,7 +90,7 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | Send data to a different pod through a Unix socket in a shared volume | The other pod gets the label before it can read the data. A process hook denies messages with files between governed pods. | A pod without a policy, and a node without [reliable process hooks](../limits.md#preemption-in-the-kernel). See [Limits](../limits.md#data-that-rhodamine-does-not-see). |
 | Use an operation for which the kernel skips a program after a preemption | With the BPF LSM, no label and no guard depends on a program that the kernel can skip. | The process hooks of a node without the BPF LSM, on a kernel with the preemption mode `full` or `lazy`. The agent then does not use them for a label, and the condition `FunctionsAvailable` is false. |
 | Send data before the pod has a label | The packets of an unregistered pod are dropped, and it cannot use the Unix socket of a different pod | A pod that ran before the agent. The condition `PodsConfined` reports it. |
-| Put data into the name of a DNS query | The proxy gets all traffic to port 53, and an external name is a flow to the internet | A pod whose label the guard accepts can still send queries. |
+| Put data into the name of a DNS query | The proxy gets all traffic to port 53, and an external name is a flow to the internet. For an exact name in a guard, the proxy sends its own query. | A pod whose label the guard accepts can still send queries. The [time and the number](../limits.md#dns) of the queries for an exact name are visible. |
 | Send a false `x-rhodamine-*` header or envelope | The proxy removes the headers of the application. An envelope in a tunnel has a MAC with a key that the application does not have. | None |
 | Take the port of the proxy while it does not run | The proxy marks its sockets, and the kernel puts a stamp on each packet between a client and such a socket. It drops data without the stamp. | The connections of the pod fail. |
 | Use the address and port of a closed connection to get its identity | The proxy identifies a flow by the accepted socket, and not by the address | A DNS query over UDP. This has an effect only in `TaskScope`. |
@@ -124,9 +124,10 @@ A compromised node controls the labels of its own pods, and [Root on a node](../
 | :--- | :--- | :--- |
 | Read the configuration of a different node, or publish a key for it | The node name comes from the token or the SVID (the X.509 certificate from SPIFFE), and not from the message. A public key needs a signature of its private key. | None |
 | Pretend to be the controller | TLS with the CA of the controller, or a SPIFFE ID | A person who can write the Secret `controller-ca` |
-| Continue after the removal of the node | The controller ends the stream, and reads the `Node` object before it sends a private key | A live key stays valid for 10 minutes if you do not delete the `FlowNode` object. |
+| Continue after the removal of the node | The controller ends the stream, and reads the `Node` object before it sends a private key or a credential | A live key stays valid for 10 minutes if you do not delete the `FlowNode` object. |
 | Use all authentications of the API server | One authentication at a time for each client address | A pod in the host network can delay the agent of its node. |
-| Take the ServiceAccount token of the controller | Run the controller on nodes without pods of tenants | The token can read all Secrets. RBAC cannot limit this to metadata. |
+| Take the ServiceAccount token of the controller | Run the controller on nodes without pods of tenants | The token can read all Secrets. RBAC cannot limit `list` to metadata. |
+| Use a policy to send a Secret to a host of the attacker | The annotation of the Secret must have each host of the guard | A person who can write the policy and the annotation |
 
 ### 4. Namespace and cluster
 
@@ -172,6 +173,10 @@ An external server gets no label, except a broker for which a policy sets the pr
 | Attack | Defence | What remains |
 | :--- | :--- | :--- |
 | Send instructions to an application | The data gets the default external label, with integrity 0. The guards of the internal sinks then stop changes. | The application can still make each request that its guards permit. |
+| Let an application send data to a permitted API with the key of the attacker | A guard with a [`credential`](../concepts/policies.md#credential-of-a-destination) removes the key of the application, and sets the key of the operator | A key in a [part of the request](../limits.md#credentials) that the proxy does not examine |
+| Let an application use a function of a permitted API that connects to other servers, for example a web search | A guard with [`jsonFields`](../concepts/policies.md#fields-of-a-json-body) stops the known functions for data with a label | A function that the list does not have. Turn off the functions at the provider. |
+| Read the credential of a guard from the network of the pod | The proxy sends it only with TLS or in the tunnel to a governed pod | None |
+| Return the credential of a guard to the application | The header must have a name for a credential, so it cannot be one that servers usually return. The proxy does not examine an answer. | Use a credential only for a server that does not return the headers of a request. |
 | Send instructions in a DNS record | An answer about an external name that has other data than addresses, for example a `TXT` record, gives the pod the same label. An answer to a query for an alias or a control record does the same. | The aliases and the control records in an answer for an address. See [DNS](../limits.md#dns). |
 | Give credentials to a pod from the metadata server of a cloud | None by default, because its address is internal | [Cloud metadata server](../limits.md#cloud-metadata-server) has the correction. |
 | Give a false address for a name with a guard | A rule from a DNS answer only makes a policy stricter | One pod can [block an address](../limits.md#dns) for other pods with the same policies. |

@@ -45,7 +45,7 @@ func (l Label) Join(o Label) Label {
 
 // Satisfies reports whether a sink with guard g accepts l.
 func (l Label) Satisfies(g Guard) bool {
-	return l.Secrecy <= g.MaxSecrecy && l.Integrity >= g.MinIntegrity && l.Compartments&^g.AllowedCompartments == 0
+	return !g.Closed && l.Secrecy <= g.MaxSecrecy && l.Integrity >= g.MinIntegrity && l.Compartments&^g.AllowedCompartments == 0
 }
 
 // WithEpoch returns l with the epoch of the dictionary that names its compartments.
@@ -115,6 +115,7 @@ func Lineage(source string) uint32 {
 type Guard struct {
 	MaxSecrecy, MinIntegrity uint8
 	AllowedCompartments      uint64
+	Closed                   bool // accepts no label
 }
 
 // Unguarded accepts all labels.
@@ -126,6 +127,7 @@ func (g Guard) Meet(o Guard) Guard {
 		MaxSecrecy:          min(g.MaxSecrecy, o.MaxSecrecy),
 		MinIntegrity:        max(g.MinIntegrity, o.MinIntegrity),
 		AllowedCompartments: g.AllowedCompartments & o.AllowedCompartments,
+		Closed:              g.Closed || o.Closed,
 	}
 }
 
@@ -135,6 +137,7 @@ func (g Guard) Proto() *pb.Guard {
 		MaxSecrecy:          uint32(g.MaxSecrecy),
 		MinIntegrity:        uint32(g.MinIntegrity),
 		AllowedCompartments: g.AllowedCompartments,
+		Closed:              g.Closed,
 	}
 }
 
@@ -150,6 +153,7 @@ func GuardFromProto(p *pb.Guard) (Guard, error) {
 		MaxSecrecy:          uint8(p.MaxSecrecy),
 		MinIntegrity:        uint8(p.MinIntegrity),
 		AllowedCompartments: p.AllowedCompartments,
+		Closed:              p.Closed,
 	}, nil
 }
 

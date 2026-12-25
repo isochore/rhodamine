@@ -88,11 +88,17 @@ func resources() []*pb.Resource {
 			guard("all", nil),
 			guard("changes", func(g *pb.SinkGuard) { g.HttpMethods = []string{"POST", "DELETE"} }),
 			guard("payout", func(g *pb.SinkGuard) { g.McpTools = []string{"payout*"} }),
+			guard("field", func(g *pb.SinkGuard) { g.JsonFields = []*pb.JsonField{{Name: "mcp_servers"}} }),
 			guard("audit", func(g *pb.SinkGuard) { g.Audit = true }),
 			guard("sync", redirect("prod/sync")),
 			guard("async", redirect("prod/async")),
 			guard("no-binding", redirect("prod/deleted")),
 			guard("bad", func(g *pb.SinkGuard) { g.Bounds.MaxSecrecy = 256 }),
+			guard("credential", func(g *pb.SinkGuard) {
+				redirect("prod/sync")(g)
+				g.CredentialNames = []string{"ledger.prod"}
+			}),
+			guard("credential-audit", func(g *pb.SinkGuard) { g.Audit, g.CredentialNames = true, []string{"ledger.prod"} }),
 		}}}}}},
 		{Name: "policyset/2", Kind: &pb.Resource_PolicySet{PolicySet: &pb.PolicySet{Prefixes: prefixes(), Rules: []*pb.Rule{{SinkGuards: []*pb.SinkGuard{
 			guard("deleted", nil),
@@ -258,6 +264,8 @@ func TestCheck(t *testing.T) {
 		{"unknown_guard", clean, "GET", nil, sink("all", "none"), 403},
 		{"empty_guard", clean, "GET", nil, map[string]string{sinkExtension: ""}, 403},
 		{"guard_that_is_not_valid", clean, "GET", nil, sink("bad"), 403},
+		{"guard_with_a_credential", clean, "GET", nil, sink("sync", "credential"), 403},
+		{"credential_in_audit_mode", clean, "GET", nil, sink("credential-audit"), 200},
 		{"unknown_mode", clean, "GET", nil, map[string]string{modeExtension: "Ingress"}, 403},
 		{"declassifier", tainted, "POST", nil, sink("sync"), 428},
 		{"declassifier_and_deny", tainted, "POST", nil, sink("sync", "all", "async"), 403},
@@ -496,6 +504,28 @@ func TestCheckMCPTools(t *testing.T) {
 	} {
 		r := checkRequest(tt.method, envelope(t, tainted, tt.method, nil), sink("payout"))
 		tt.change(r.Attributes.Request.Http)
+		if got, _ := check(t, client, r); got != tt.want {
+			t.Errorf("%s: Check() = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestCheckJSONFields(t *testing.T) {
+	_, client := newServer(t, nil)
+	for _, tt := range []struct {
+		name, method, contentType, body, partial string
+		want                                     int
+	}{
+		{"field", "POST", "application/json", `{"mcp_servers":[]}`, "false", 403},
+		{"other_field", "POST", "application/json", `{"model":"a"}`, "false", 200},
+		{"truncated_body", "POST", "application/json", `{"model":"a"}`, "true", 403},
+		{"other_type", "POST", "text/plain", `{"model":"a"}`, "false", 403},
+		{"body_that_envoy_did_not_send", "POST", "application/json", "", "false", 403},
+		{"get_without_body", "GET", "", "", "false", 200},
+	} {
+		r := checkRequest(tt.method, envelope(t, tainted, tt.method, nil), sink("field"))
+		h := r.Attributes.Request.Http
+		h.Body, h.Headers["content-type"], h.Headers[partialBodyHeader] = tt.body, tt.contentType, tt.partial
 		if got, _ := check(t, client, r); got != tt.want {
 			t.Errorf("%s: Check() = %d, want %d", tt.name, got, tt.want)
 		}

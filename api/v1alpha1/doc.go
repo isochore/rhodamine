@@ -23,6 +23,11 @@ const (
 	AnnotationCompartments = "rhodamine.isochore.github.io/compartments"
 )
 
+// AnnotationCredentialFor permits the use of a Secret as the credential of sink guards. The
+// value is a list of host names, with commas between them. For a Service, the name is
+// <service>.<namespace>.svc.
+const AnnotationCredentialFor = "rhodamine.isochore.github.io/credential-for"
+
 // TaintAgentNotReady is the key of the taint that the controller can remove from a
 // node after the start of the enforcement. The cluster autoscaler ignores a taint with
 // this prefix. With a different key, a pending pod does not start a new node.

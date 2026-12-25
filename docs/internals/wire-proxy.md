@@ -188,6 +188,8 @@ Each request has its own check, also on a connection with many requests:
 request(r from the application):
     lease = lease of the header x-rhodamine-lease, if it is active
     remove all headers x-rhodamine-* and ce-rhodamineflow
+    if a guard has a credential for the host:
+        remove the credentials of the application      see "Credentials"
     read the body into memory, if its content is necessary for a guard or for an envelope
     label = label(lease)                               see "Leases"
     traffic = method, and the names of the MCP tools
@@ -198,6 +200,9 @@ request(r from the application):
     check the guards again
     if the destination is in the cluster:
         add an envelope (LIVE, label, binding of r, destination)
+    if a guard has a credential for the host:
+        if the connection has no TLS and no tunnel: 503
+        set the credential in the header
     send r; for each part of the body: send(part)
 
     a = answer of the server
@@ -207,12 +212,14 @@ request(r from the application):
     send a; for each part of the body: receive(part)
 ```
 
-* The proxy reads the body of a request into memory for a CloudEvent to the cluster, and for a declassifier. It also does this for JSON in a `POST` request to the cluster or for a guard with `mcpTools`. It reads the JSON answer to an MCP or A2A call, and a CloudEvent in an answer from the cluster, in the same way. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches.
+* The proxy reads the body of a request into memory for a CloudEvent to the cluster, and for a declassifier. It also does this for JSON in a `POST` request to the cluster or for a guard with `mcpTools`, and for each body that a guard with `jsonFields` examines. It reads the JSON answer to an MCP or A2A call, and a CloudEvent in an answer from the cluster, in the same way. The limit is 4 MiB. A larger JSON body has unknown tools, so each condition on a tool matches. The proxy compares it with `jsonFields` [while it sends the parts](wire-proxy-protocols.md#fields-of-a-json-body).
 * A parser needs about 0.1 s for a body of 3 MiB. If a body has more than 64 KiB, a different thread continues with the other tasks of the thread before the parser starts. Other requests on the same connection thus do not wait. The proxy has 16 more threads for this at most, for all pods together. If more parsers run at the same time, the other tasks of their threads wait.
 * The envelope has the address that the application selected, before the selection of the endpoint. The gateway behind this address thus finds its own address.
 * A connection to a server belongs to one connection of a client. Two clients never share one, because in a tunnel, one label applies to all data of a connection.
 * The proxy sends a request again only if a used or an early connection closed before it took the request. It does all checks again.
 * If the proxy starts TLS to the server inside the tunnel, the proxy at the other end sees no headers. The frames `HELLO` and `LABEL` carry the label in this case, and the envelope for the server has a signature. The tunnel gets the label of the request before the handshake, because the application selects the server name.
+
+[Credentials](wire-proxy-protocols.md#credentials) has the conditions for a credential.
 
 An application can send two envelopes or two values of `Host` to confuse a receiver. The proxy removes all envelopes of the application. It permits one `Host`, which must be equal to the target of the request.
 
@@ -361,14 +368,18 @@ The kernel sends all traffic to port 53 of a governed pod to the proxy, over UDP
 query(q from the subject):
     if q has more than one question, a class other than IN, or a type AXFR or IXFR: REFUSED
     if the operation is not QUERY: NOTIMP
-    if the name is not inside the cluster domain:
-        check the guards of 0.0.0.0/0 and of each matching DNS name; if not permitted: REFUSED
-    check the guards of the resolver; if not permitted: REFUSED
-    make a new query message from the question only
+    fixed = the type is A, AAAA, or HTTPS, and a guard has the exact name
+    if the name is not inside the cluster domain, and not fixed:
+        check the guards of 0.0.0.0/0; if not permitted: REFUSED
+    check the guards of each matching DNS name and of the resolver; if not permitted: REFUSED
+    if fixed: make a new query with the name in lower case, a new ID, and no other data of q
+    else: make a new query message from the question only
     send it to the resolver that the pod selected
 ```
 
 A new message is necessary because a client can put data into other parts of its message, for example into EDNS options. A name with a dot, a backslash, or a character that is not printable inside a label is refused. Two programs could read such a name differently.
+
+The pod selects no bit of a `fixed` query, and its answer gets the ID and the question of `q` again. The proxy resolves the same name each 30 seconds, so the query tells the owner of the name nothing new. The [time and the number of these queries](../limits.md#dns) stay visible. A name with a wildcard is never `fixed`, because the pod could select the labels in place of the wildcard.
 
 The reverse name of an internal address is inside the cluster domain. Each other reverse name is outside.
 

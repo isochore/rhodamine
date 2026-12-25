@@ -151,7 +151,7 @@ async fn originate_applies_to_open_connections() {
 
 /// Keeps the log of one thread.
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub struct Log(pub Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Log {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -207,7 +207,7 @@ async fn log_names_a_certificate_that_is_not_trusted() {
 }
 
 /// Gives the proxy the authority for the certificates of the TLS mode `Intercept`.
-async fn trust(host: &TestNode) {
+pub async fn trust(host: &TestNode) {
     let authority = &*node::AUTHORITY;
     host.apply([(
         "interception-ca".to_owned(),

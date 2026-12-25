@@ -43,6 +43,8 @@ enum pod_flag {
 	 * The network treats the pod as unregistered, and its processes get labels.
 	 */
 	POD_PENDING = 1 << 3,
+	/* A guard of the policy set accepts no label. The guards then also apply to the lowest label. */
+	POD_CLOSED = 1 << 4,
 };
 
 /* A lookup reads (exact port, all ports) in rules and in fqdn_rules. */
@@ -69,7 +71,8 @@ struct pod_label {
 struct guard {
 	__u8 max_secrecy;
 	__u8 min_integrity;
-	__u8 pad[6];
+	__u8 closed; /* accepts no label */
+	__u8 pad[5];
 	__u64 allowed;
 };
 

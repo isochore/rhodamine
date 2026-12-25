@@ -4,6 +4,7 @@
 
 mod benchmark;
 mod connections;
+mod credentials;
 mod lifecycle;
 mod messages;
 mod node;
@@ -54,6 +55,34 @@ where
                         .serve_connection_with_upgrades(TokioIo::new(stream), service)
                         .await,
                 )
+            });
+        }
+    });
+}
+
+/// Serves HTTP in TLS.
+fn serve_tls<F>(
+    listener: TcpListener,
+    config: rustls::ServerConfig,
+    handle: impl Fn(Request<Incoming>) -> F + Clone + Send + 'static,
+) where
+    F: Future<Output = Response<Body>> + Send + 'static,
+{
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (acceptor, handle) = (acceptor.clone(), handle.clone());
+            tokio::spawn(async move {
+                let Ok(stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let service = service_fn(move |request| {
+                    let response = handle(request);
+                    async { Ok::<_, Infallible>(response.await) }
+                });
+                let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                let served = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+                drop(served.await);
             });
         }
     });

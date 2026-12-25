@@ -65,6 +65,7 @@ The proxy reads each request and writes a new one. It thus controls the framing 
 | Headers `x-rhodamine-*`, `ce-rhodamineflow` | Removes them after it reads the lease, in each [form of the name](gateways.md#names-of-headers). |
 | `x-http-method-override`, `x-http-method`, `x-method-override` | Uses each item of these values as an additional method for `httpMethods`, because many frameworks obey them. See [Conditions of a guard](gateways.md#conditions-of-a-guard). |
 | Trailers | Removes the names `x-rhodamine-*` and sends the others |
+| Headers with a key or a password | Removes them if a guard has a [credential](#credentials) for the host |
 
 A server can change the protocol only if the proxy applied the guards for opaque data to the request. If a server sends the status 101 in a different case, the proxy answers with 502.
 
@@ -95,7 +96,7 @@ tools(headers, body):
 condition(mcpTools) matches  <=>  tools is UNKNOWN, or one of the tools is in mcpTools
 ```
 
-Two JSON parsers can select different values if a member exists two times. The application could thus show the proxy a harmless tool and call a different one. Some parsers ignore the case of a name, so `Name` and `name` are the same name in this comparison. This includes the two characters outside ASCII that become `s` and `k` in lower case. Some parsers also ignore `_`, `-`, and spaces in a name. For the proxy, `meth_od` is thus the same name as `method`. A server in C reads only the part of a text before a NUL. `UNKNOWN` makes each condition match, so an attacker gets the strictest guards.
+Two JSON parsers can select different values if a member exists two times. The application could thus show the proxy a harmless tool and call a different one. Some parsers ignore the case of a name, so `Name` and `name` are the same name in this comparison. This includes the four characters outside ASCII that some languages compare as equal to `i`, `k`, or `s`. Some parsers also ignore `_`, `-`, and spaces in a name. For the proxy, `meth_od` is thus the same name as `method`. A server in C reads only the part of a text before a NUL. `UNKNOWN` makes each condition match, so an attacker gets the strictest guards.
 
 A server can also decode the bytes in a different way. Some HTTP frameworks obey the `charset` of `Content-Type`, and `+AHQ-ools/call` is `tools/call` in UTF-7. RFC 8259 permits only UTF-8 for JSON, so the proxy needs no other decoder:
 
@@ -117,6 +118,72 @@ The proxy also puts a copy of the envelope into the JSON-RPC message. A gateway 
 The proxy of the receiver removes all envelopes from the body, and joins the label of each. The application does not see them. In a stream of server-sent events, it does this for each event before it delivers the event. An event has 16 MiB at most.
 
 All edits change only the bytes of the member. The other bytes stay the same, also the sequence of members and the form of numbers. An application can thus calculate a digest of the other content.
+
+## Fields of a JSON body
+
+A guard with `jsonFields` applies to a request that has one of the members in its body, at any depth. The comparison reads the body one time from start to end:
+
+```text
+condition(jsonFields) matches  <=>
+    the body is not empty, and one of these is true:
+        headers permit an encoding other than UTF-8
+        Content-Type is not application/json
+        the body is not one correct JSON text in UTF-8, with 128 levels at most
+        the name of a member has a NUL
+        a member of an object has a name of jsonFields, and one of its values:
+            jsonFields has no values for the name
+            or value is a number, or a text with a NUL
+            or value is a text, true, false, or null, and matches a pattern
+            or value is an array, and one of its elements matches in the same way
+```
+
+Two servers can select different members if a name exists two times, so each member counts. The comparison decodes the escapes first, and then ignores the same differences in a name as for JSON-RPC. In a value, it ignores the case, white space, and control characters, because a server can remove them. A server in C reads only the part of a text before a NUL, so a NUL always matches. `1`, `1.0`, and `10e-1` are the same number, so a number matches each pattern.
+
+The comparison holds the start of one name, one bit for each position in each pattern, and one item for each open array or object. Its memory thus does not depend on the size of the body, and the proxy can examine a body in parts. It has one result for each division of a body into parts, and the tests compare it with a different parser.
+
+The proxy reads a body with 4 MiB at most before it applies the guards. For a larger one, it applies the guards for the parts that it has, and then for each new part before it sends the part. It keeps the last part until the end of the body, because only the end shows that the document is correct. If a guard denies the request, the proxy resets the stream to the server.
+
+## Credentials
+
+A guard with a `credential` accepts only an HTTP request to one of its hosts. For all other traffic to the destination, the guard is closed: no label satisfies it, also not the lowest one.
+
+```text
+credential(request):
+    guards = guards of the destination that have a credential
+    if guards is empty: no change
+
+    host = host of the target, in lower case, without the port and the final dot
+    accepted =  the method is not CONNECT or TRACE
+            and an Upgrade is only websocket
+            and no name in the query shows an identity
+            and if the proxy starts TLS:  host is the name in the TLS handshake
+                else:                     a guard without a TLS mode has host,
+                                          at the address that the application selected
+    named = guards that have host
+    if not accepted, or named is empty: each guard is closed
+
+    values = credentials that the controller sent for named
+    if a value is absent, is not for host, or is different from the others: 503
+
+    before the declassifier:  remove the header of the credential
+                              and each header whose name shows an identity
+    as the last step:         if the proxy does not start TLS, and the server has no tunnel: 503
+                              remove them again, also in the trailers, and set the credential
+```
+
+The certificate of the server must be valid for the name in the TLS handshake. Many hosts can share one address, so the address alone does not show the host. For a Service without a TLS mode, the address is the only evidence. A different Service can have the same endpoint and also other endpoints, so the address of this other Service is not sufficient.
+
+The proxy opens a connection to a server without a tunnel in the network namespace of the pod. A process with a packet socket from before the first policy can read this connection. The proxy thus never sends a credential on it without TLS. It examines this for each connection, because a second attempt can have a different endpoint.
+
+An enforced guard is also closed for a host that only a guard in the mode `Audit` has. If all guards are in this mode, the proxy reports the request and sends it without a change. It does not add the credential to it. The status 503 is the same in both modes, because it is not a decision of a guard.
+
+The words of a name show an identity, for example `key`, `token`, `auth`, or `cookie`. A word can also have more than one part, for example `apikey`. No list can have the header names of all servers. `idempotency-key`, `sec-websocket-key`, and a token for a page of a list are not an identity. The proxy removes such a header, because many client libraries always send one. It refuses such a name in the query, because servers do not agree about the parts of a query. The proxy also removes such an item from `Sec-WebSocket-Protocol`, because some servers accept a key there.
+
+The header of a `credential` must have such a name, also in the validation of the API server. If not, a person who can write a policy could select `X-Request-Id` or `Origin`, and many servers return the value of these headers.
+
+The controller sends the value and the policy set separately. The value has the hosts that it is for, so a new value never goes to the host of an old policy set.
+
+The value has the mark of a sensitive header. HTTP/2 thus does not keep it in the table of the connection, and a debug text does not show it.
 
 ## CloudEvents over HTTP
 

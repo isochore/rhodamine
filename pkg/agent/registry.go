@@ -409,7 +409,7 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	var steer steering
 	if set != nil {
 		entry.Policy, entry.NodeNetns = set.id, p.sandbox.nodeNetns
-		entry.Flags = a.podFlags(set.resource.GetPolicySet().Granularity)
+		entry.Flags = a.podFlags(set.resource.GetPolicySet())
 		if !p.sandbox.hostNetwork {
 			steer = steering{netns: p.sandbox.netns, allClients: entry.Flags&datapath.LeaseScope != 0}
 		}
@@ -429,8 +429,8 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	}
 	a.describe(p, want, digests)
 	known := want.Binding == "" || p.known
-	if entry.Flags == datapath.TaskScope && p.entry.Flags == joinedTasks && !a.echoed(p) {
-		entry.Flags = joinedTasks
+	if entry.Flags&joinedTasks == datapath.TaskScope && p.entry.Flags&joinedTasks == joinedTasks && !a.echoed(p) {
+		entry.Flags |= joinedTasks
 	}
 	if p.registered && p.entry == entry && p.steered == steer {
 		p.waitSince, p.late, p.pending = time.Time{}, false, 0
@@ -551,9 +551,9 @@ func (a *Agent) changeScope(p *pod, flags uint32) error {
 		return nil
 	}
 	between := p.entry
-	between.Flags = 0
+	between.Flags &= datapath.Closed
 	if flags&datapath.TaskScope != 0 {
-		between.Flags = joinedTasks
+		between.Flags |= joinedTasks
 	}
 	if err := a.datapath.SetPod(p.cgroup.id, between); err != nil {
 		return err
@@ -733,15 +733,20 @@ func (a *Agent) describe(p *pod, want *pb.Pod, digests []string) {
 	p.resource, r.dirty = &pb.Resource{Name: p.name(), Kind: &pb.Resource_Pod{Pod: v}}, true
 }
 
-func (a *Agent) podFlags(g pb.Granularity) uint32 {
-	switch {
-	case g == pb.Granularity_GRANULARITY_LEASE:
-		return datapath.LeaseScope
-	case g == pb.Granularity_GRANULARITY_TASK && a.caps.TaskScope && !a.caps.SkipsHooks:
-		return datapath.TaskScope
-	default:
-		return 0
+func (a *Agent) podFlags(set *pb.PolicySet) uint32 {
+	var flags uint32
+	if slices.ContainsFunc(set.GetRules(), func(r *pb.Rule) bool {
+		return r.GetOpaqueEnforce().GetClosed() || r.GetOpaqueAudit().GetClosed()
+	}) {
+		flags = datapath.Closed
 	}
+	switch g := set.GetGranularity(); {
+	case g == pb.Granularity_GRANULARITY_LEASE:
+		flags |= datapath.LeaseScope
+	case g == pb.Granularity_GRANULARITY_TASK && a.caps.TaskScope && !a.caps.SkipsHooks:
+		flags |= datapath.TaskScope
+	}
+	return flags
 }
 
 func (a *Agent) echoed(p *pod) bool {

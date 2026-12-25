@@ -1,7 +1,9 @@
 //! Property tests of the label algebra and of hostile input.
 
 use curve25519_dalek::{EdwardsPoint, Scalar, constants::EIGHT_TORSION};
-use lattice::{Guard, Label, NonceCache, Transform, Verifier, VerifyError, declassify, proto};
+use lattice::{
+    Guard, JsonFields, Label, NonceCache, Scan, Transform, Verifier, VerifyError, declassify, proto,
+};
 use proptest::prelude::*;
 use sha2::{Digest, Sha512};
 
@@ -12,8 +14,13 @@ prop_compose! {
 }
 
 prop_compose! {
-    fn guard()(max_secrecy: u8, min_integrity: u8, allowed_compartments: u64) -> Guard {
-        Guard { max_secrecy, min_integrity, allowed_compartments }
+    fn guard()(
+        max_secrecy: u8,
+        min_integrity: u8,
+        allowed_compartments: u64,
+        closed: bool,
+    ) -> Guard {
+        Guard { max_secrecy, min_integrity, allowed_compartments, closed }
     }
 }
 
@@ -39,6 +46,7 @@ fn below(a: Label, b: Label) -> bool {
         max_secrecy: b.secrecy,
         min_integrity: b.integrity,
         allowed_compartments: b.compartments,
+        closed: false,
     })
 }
 
@@ -135,6 +143,33 @@ proptest! {
     }
 
     #[test]
+    fn json_is_as_strict_as_in_serde(
+        mut body in prop::sample::select(vec![
+            r#"{"a":[null,true,{"b\u00e9\ud83d\ude00":-1.5e+3}],"":"x\n"} "#,
+            r#"[{"é":[false,0,[],"😀€"]},{}]"#,
+        ]).prop_map(|text| text.as_bytes().to_vec()),
+        changes in prop::collection::vec(
+            (any::<prop::sample::Index>(), prop::option::of(prop::sample::select(
+                &b"\"\\{}[]:, \n\x000129-+.eEtfnul/d8\xc3\xa9\xed\xa0\xf0\x9f"[..],
+            ))),
+            0..4,
+        ),
+        split: prop::sample::Index,
+    ) {
+        for (at, byte) in changes {
+            let at = at.index(body.len());
+            body.splice(at..=at, byte);
+        }
+        let (fields, mut scan) = (JsonFields::default(), Scan::default());
+        let (first, second) = body.split_at(split.index(body.len()));
+        scan.push(&fields, first);
+        scan.push(&fields, second);
+        scan.finish();
+        let is_valid = serde_json::from_slice::<serde_json::Value>(&body).is_ok();
+        prop_assert_eq!(scan.is_match(), !is_valid);
+    }
+
+    #[test]
     fn verification_is_as_strict_as_in_dalek(
         (secret, key) in point(),
         (nonce, commitment) in point(),
@@ -171,4 +206,24 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn the_debug_text_of_a_credential_has_no_value() {
+    let credential = proto::Credential {
+        value: "Bearer s3cret".into(),
+        ..Default::default()
+    };
+    let kind = Some(proto::resource::Kind::Credential(credential));
+    let text = format!(
+        "{:?}",
+        proto::Resource {
+            kind,
+            ..Default::default()
+        }
+    );
+    assert!(
+        text.contains("Credential") && !text.contains("s3cret"),
+        "{text}"
+    );
 }

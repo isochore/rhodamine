@@ -229,6 +229,7 @@ type vectorGuard struct {
 	MaxSecrecy          uint8  `json:"max_secrecy"`
 	MinIntegrity        uint8  `json:"min_integrity"`
 	AllowedCompartments uint64 `json:"allowed_compartments"`
+	Closed              bool   `json:"closed"`
 }
 
 // The eBPF code must agree with the vectors of the Go code and the Rust code.
@@ -255,16 +256,16 @@ func TestLabelVectors(t *testing.T) {
 		n.Reset(p.slot)
 		n.Join(p.slot, l)
 	}
-	use := func(id uint32, r *pb.Rule) {
+	use := func(id uint32, r *pb.Rule, flags uint32) {
 		n.policy(t, id, guard(everyIPv4, r))
-		if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: id}); err != nil {
+		if err := n.SetPod(p.id, Pod{Slot: p.slot, Policy: id, Flags: flags}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	remote := netip.MustParseAddr("192.0.2.1")
 	ingress, egress := n.runner(t, p, coreProgIngress), n.runner(t, p, coreProgEgress)
 	for i, v := range vectors.Join {
-		use(uint32(100+i), &pb.Rule{Source: v.B.Proto()})
+		use(uint32(100+i), &pb.Rule{Source: v.B.Proto()}, 0)
 		set(v.A)
 		ingress(packet(remote, p.v4, unix.IPPROTO_UDP, udp(1, 2, "x")), 1)
 		if got := n.Label(p.slot); got != v.Want {
@@ -273,7 +274,11 @@ func TestLabelVectors(t *testing.T) {
 	}
 	for i, v := range vectors.Satisfies {
 		g := lattice.Guard(v.Guard).Proto()
-		use(uint32(200+i), &pb.Rule{Enforce: g, OpaqueEnforce: g})
+		var flags uint32
+		if g.Closed {
+			flags = Closed
+		}
+		use(uint32(200+i), &pb.Rule{Enforce: g, OpaqueEnforce: g}, flags)
 		set(v.Label)
 		if got := egress(packet(p.v4, remote, unix.IPPROTO_UDP, udp(1, 2, "x")), 1).N == pass; got != v.Want {
 			t.Errorf("%+v satisfies %+v = %t, want %t", v.Label, v.Guard, got, v.Want)

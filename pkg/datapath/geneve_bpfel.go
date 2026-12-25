@@ -129,7 +129,8 @@ type geneveRule struct {
 		_            structs.HostLayout
 		MaxSecrecy   uint8
 		MinIntegrity uint8
-		Pad          [6]uint8
+		Closed       uint8
+		Pad          [5]uint8
 		Allowed      uint64
 	}
 	Flags uint32

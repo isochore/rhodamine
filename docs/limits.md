@@ -152,12 +152,32 @@ Before Linux 6.5, no program sees `sendfile` to a Unix socket. If the connection
 | The wire proxy finds the addresses of a wildcard name only in DNS answers. | A pod that connects to a fixed address without a DNS query does not get the source or the guard. | Use a CIDR block, a Service, or an exact name for a source with secrecy. Add a guard for `0.0.0.0/0` and `::/0`. |
 | No guard applies to the TCP replies of a pod to a process of the node outside each pod, for example the kubelet. A guard in the mode `Audit` thus makes no event for such a reply. | A client of a proxy that `systemd` starts on the node can get data from a pod with a label through this proxy. On k3s, the API server is also such a process, so a client of `pods/proxy` can get this data. | Run the proxies of a node as pods. Limit access to the other proxies of the node. On k3s, limit `pods/proxy` with RBAC. |
 | This exception does not apply if the process of the node connects to the ClusterIP of a Service, or if it uses MPTCP. | A guard for the addresses of the nodes stops the reply if the label of the pod is too high. | Connect to the address of the pod with TCP. |
-| `FailOpenWithAlert` permits flows while the wire proxy does not operate. | The guards with `httpMethods`, `mcpTools`, or `RedirectToDeclassifier` have no effect at this time. This does not apply to a flow to a governed pod, which fails. | Do not use it for a guard against an attacker. |
+| `FailOpenWithAlert` permits flows while the wire proxy does not operate. | The guards with `httpMethods`, `mcpTools`, `jsonFields`, or `RedirectToDeclassifier` have no effect at this time. This does not apply to a flow to a governed pod, which fails. | Do not use it for a guard against an attacker. |
 | Some frameworks take the method from a query or form field, for example `_method`. | Guards with `httpMethods`, and Cedar and Rego policies, do not see this method. They see only the method of the request and the headers in [Conditions on the request](concepts/policies.md#conditions-on-the-request). | Turn off this function in the framework, or use a guard without `httpMethods`. |
-| A server can decode a JSON body without a `charset` in a different way than as UTF-8, although RFC 8259 permits only UTF-8. | Guards with `mcpTools` compare the names that the body has in UTF-8. | Do not change the default encoding of the server to one that is different from UTF-8 for ASCII characters, or use a guard without `mcpTools`. |
+| A server can decode a JSON body without a `charset` in a different way than as UTF-8, although RFC 8259 permits only UTF-8. | Guards with `mcpTools` or `jsonFields` compare the names that the body has in UTF-8. | Do not give the server a default encoding that is different from UTF-8 for ASCII characters. If you cannot control this, use a guard without these fields. |
+| A guard with `jsonFields` examines the members of a JSON body, but not JSON in a text, the query, or a header. | A server that takes a function from one of these places gets the request. | Use a guard without `jsonFields` for such a server. |
 | When a node has no connection to the controller for more than 5 seconds, a new pod gets the default of its namespace. | The pod has all policies of the namespace and the labels of all its annotated Secrets and volumes. It keeps this label until you delete it. | Start the pod again when the controller operates. |
 | A new pod waits for its configuration, also in a namespace without a policy. The namespaces in `agent.bootstrapNamespaces` are the exception. | The pod has no network until the controller sends the configuration. If the controller is slow, an agent that has a configuration waits 5 seconds at most. | None is necessary if the controller operates. |
 | A node can miss the first policy of a namespace. This occurs if the controller does not send a new pod in 5 seconds, or if the node had no connection for that time. | The pod starts without a label and without guards. It gets the policies when the configuration arrives, but not the labels of its earlier network traffic. | Before you write the first policy of a namespace, make sure that all nodes are connected. Then start the pods again. |
+
+### Credentials
+
+These limits apply to a guard with a [`credential`](concepts/policies.md#credential-of-a-destination):
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A guard sets one header. | An API that needs two secret headers is not supported. | Use a proxy of your own that adds the second header. |
+| The proxy finds a credential of the application from the name of a header or a query parameter. | A server can also accept a key in the path, the body, or a message of a WebSocket. It can also use a header or a query parameter with an unusual name, for example `code` of Azure Functions. An attacker can then use a different account. | Read in the documentation of the server how it accepts a key. |
+| The proxy removes or refuses each name with a word for an identity, for example `signature` or `key`. | A request that needs such a header or query parameter for a different purpose fails. | Use a different destination for these requests. |
+| A server can return the headers of a request. | The application can read the credential in the answer. | Do not use a credential for a server with a function to show requests. |
+| Without a TLS mode, only the governed pods of a Service get the credential. | A request to a different endpoint gets the status 503. | Use `tls.mode: Originate`, or a policy that selects the pods of the Service. |
+| Without a TLS mode, each governed pod can be an endpoint of the Service. | A person who can change the Service or its endpoints can get the credential. A new governed pod with the address of a deleted endpoint can also get it for a short time. | Use `tls.mode: Originate`, because the server then needs a certificate for the name. Limit write access with RBAC. |
+| The guard selects addresses, and different servers can share an address. | A pod cannot connect to the other servers at the address, also without a label. | Use smaller blocks in `cidrBlocks`. |
+| A load balancer of a Service can have a host name. | A request to this name is refused for a Service without `tls.mode`. | Use the name of the Service. |
+| A node gets a credential when its first pod with the guard starts. | If the controller does not operate, the requests of this pod get the status 503. | Start the controller. |
+| A client opens a connection with the TLS mode `Passthrough` or `Intercept`, and sends no data for 500 ms. | An event `VIOLATION` can occur, because the protocol is not known. | None is necessary. |
+
+A person with the permission to write policies in a namespace can use each Secret whose annotation permits the host. This person also selects the header. The API server thus accepts only a name with a word for a credential, because many servers return a header such as `X-Request-Id`. If the server returns the headers of a request, this person can read the value.
 
 ### Policies and Services of one namespace
 
@@ -298,6 +318,8 @@ These limits apply to requests and responses that go through the wire proxy.
 | JSON body of a `POST` request without an envelope in its header, to a pod with an inbound proxy | 4 MiB | Status 413 |
 | MCP response without an envelope in its header | 4 MiB | Status 502 |
 | Body for a guard with `mcpTools` | 4 MiB | The proxy cannot read the name of the tool. All guards of the destination with `mcpTools` apply. |
+| Body for a guard with `jsonFields` | 4 MiB | The proxy examines the body while it sends the body. The parts before a match [arrive at the server](concepts/policies.md#fields-of-a-json-body). |
+| Arrays and objects around a value, for a guard with `jsonFields` | 128 | All guards of the destination with `jsonFields` apply. |
 | Request or response of a declassifier | 4 MiB | The violation has the result `Deny` |
 | Events in one CloudEvents batch, or MCP and A2A messages in one JSON-RPC batch | 4096 | Status 413 for a request, and status 502 for a response |
 | One event of a stream of server-sent events (SSE) | 16 MiB, in the [memory limit of the pod](#wire-proxy) | The stream ends |
@@ -305,7 +327,7 @@ These limits apply to requests and responses that go through the wire proxy.
 | Parallel streams on an HTTP/2 connection | 1024 | The client waits |
 | Time for the headers of a request | 60 seconds | The connection ends |
 
-The proxy cannot read these types of traffic. The label then applies to the connection, and each guard of the destination applies, also a guard with `httpMethods` or `mcpTools`:
+The proxy cannot read these types of traffic. The label then applies to the connection, and each guard of the destination applies, also a guard with `httpMethods`, `mcpTools`, or `jsonFields`:
 
 * TLS that the application starts, unless the policy has the TLS mode `Intercept`
 * WebSocket and `CONNECT`, after the first request
@@ -358,6 +380,7 @@ The first data of a client can be the start of an HTTP request. The proxy then w
 | If the DNS server is a governed pod, or a Service with one, the proxy sends each query with TCP. This also applies if the application uses UDP. Each query uses one connection to the server. | The query fails if the server or its Service does not have port 53 with TCP. |
 | A chain of `CNAME` records can have 32 names. | The query fails. |
 | An answer about an external name can have only addresses, aliases, and control records of DNS. It then does not lower the integrity of the pod, unless the query asks for one of the last two types. The control records are `SOA`, `NS`, and the records of DNSSEC. | The owner of the external name controls the content of these records. An agent that reads the complete answer, for example the output of `dig`, can find instructions in them, and its integrity stays the same. Give an agent only the addresses. |
+| The guards for `0.0.0.0/0` do not apply to a query for the address of an exact name that a guard has. | The DNS server and the owner of the name see the time and the number of these queries. They also see which of the names the pod selected. A pod with secret data can send a small number of bits to an owner that cooperates. Use only names of owners that can get this information. |
 | The work of the proxy for a query increases with the number of ports that the policies have for the name. | A pod that sends many queries at the same time can delay the other pods of the node. A test with 2 CPUs and 512 parallel queries measured the time for a new connection of a different pod. The median was 27 milliseconds with 1 port, 0.6 seconds with 10,000 ports, and 3.9 seconds with 65,000 ports. For a wildcard name, omit `ports` or give a small number of ports. |
 | The pods of a node with the same policies share the rules from DNS answers, and each pod selects its DNS server. | A compromised pod can use its own DNS server to give an address to a name in the policies. The rules of the name then apply to this address for the other pods also, which can block their connections. This ends 60 seconds after the TTL of the answer. The proxy decreases a TTL of more than 1 hour to 1 hour, for the rule and in the answer to the application. The pod can also use all 8192 rules for queries. The queries of the other pods with the same policies then fail for new names. A rule from a DNS answer never makes a policy less strict. A guard cannot limit the DNS servers, because a pod with the lowest label satisfies each guard. Permit port 53 only to the DNS servers of the cluster with a NetworkPolicy. |
 | Zone transfers, and classes other than `IN`, are not available. | The proxy refuses the query. |

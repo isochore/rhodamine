@@ -68,6 +68,7 @@ func snapshot() *pb.ConfigDelta {
 			{Name: "prod/ledger/audit", Bounds: bounds, Audit: true},
 			{Name: "prod/ledger/changes", Bounds: bounds, HttpMethods: []string{"POST"}},
 			{Name: "prod/ledger/payout", Bounds: bounds, McpTools: []string{"payout"}},
+			{Name: "prod/ledger/field", Bounds: bounds, JsonFields: []*pb.JsonField{{Name: "mcp_servers"}}},
 			{Name: "prod/ledger/async", Bounds: bounds, Action: pb.SinkGuard_ACTION_REDIRECT_TO_DECLASSIFIER, Binding: "prod/async"},
 		}}}}}},
 	}}
@@ -362,6 +363,7 @@ func TestGateway(t *testing.T) {
 	good := func(l lattice.Label, method string) []string { return []string{sign(t, l, method, nil)} }
 	bad := func(change func(*pb.FlowEnvelope)) []string { return []string{sign(t, clean, "GET", change)} }
 	twice := good(clean, "GET")
+	isJSON := map[string]string{"content-type": "application/json"}
 	for _, tt := range []struct {
 		name, listener string
 		request        request
@@ -403,6 +405,11 @@ func TestGateway(t *testing.T) {
 		{"event_stream", "mcp", request{method: "GET", flow: good(tainted, "GET")}, 200},
 		{"event_stream_http2", "mcp", request{method: "GET", http2: true, flow: good(tainted, "GET")}, 200},
 		{"get_with_a_tool", "mcp", request{method: "GET", body: call("payout"), flow: good(tainted, "GET")}, 403},
+		{"field", "json", request{method: "POST", body: `{"mcpServers":[]}`, headers: isJSON, flow: good(tainted, "POST")}, 403},
+		{"field_in_chunks", "json", request{method: "POST", body: `{"mcpServers":[]}`, headers: isJSON, chunked: true, flow: good(tainted, "POST")}, 403},
+		{"other_field", "json", request{method: "POST", body: `{"model":"a"}`, headers: isJSON, flow: good(tainted, "POST")}, 200},
+		{"body_of_a_different_type", "json", request{method: "POST", body: `{"model":"a"}`, flow: good(tainted, "POST")}, 403},
+		{"no_body_and_no_field", "json", request{method: "GET", flow: good(tainted, "GET")}, 200},
 		{"change_with_other_tool", "both", request{method: "POST", body: call("list"), flow: good(tainted, "POST")}, 403},
 		{"declassifier_and_tool", "redirect", request{method: "POST", body: call("payout"), flow: good(tainted, "POST")}, 428},
 		{"get_with_a_tool_http2", "mcp", request{method: "GET", body: call("payout"), chunked: true, http2: true, flow: good(tainted, "GET")}, 403},

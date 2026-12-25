@@ -209,7 +209,7 @@ type ItemName string
 
 // Source gives a label to the data from a set of peers.
 //
-// +kubebuilder:validation:XValidation:rule="!has(self.match.httpMethods) && !has(self.match.mcpTools)",message="httpMethods and mcpTools are valid only in a sink guard"
+// +kubebuilder:validation:XValidation:rule="!has(self.match.httpMethods) && !has(self.match.mcpTools) && !has(self.match.jsonFields)",message="httpMethods, mcpTools, and jsonFields are valid only in a sink guard"
 type Source struct {
 	// Name is unique in the policy.
 	//
@@ -228,6 +228,12 @@ type Source struct {
 }
 
 // SinkGuard limits the labels that can flow to a set of destinations.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !(has(self.target.httpMethods) || has(self.target.mcpTools) || has(self.target.jsonFields) || has(self.target.protocol) || has(self.target.mcpServers))",message="a credential applies to all requests to the target, so httpMethods, mcpTools, jsonFields, protocol, and mcpServers must not be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || has(self.target.dnsPatterns) || has(self.target.kubernetesService)",message="a credential needs dnsPatterns or kubernetesService"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !has(self.target.dnsPatterns) || self.target.dnsPatterns.all(name, !name.startsWith('*'))",message="a credential needs exact names in dnsPatterns"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !(has(self.target.dnsPatterns) || has(self.target.cidrBlocks)) || (has(self.target.tls) && has(self.target.tls.mode) && self.target.tls.mode != 'Passthrough')",message="with a credential, dnsPatterns and cidrBlocks need tls.mode Originate or Intercept"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || !has(self.failureMode) || self.failureMode != 'FailOpenWithAlert'",message="FailOpenWithAlert is not valid with a credential"
 type SinkGuard struct {
 	// Name is unique in the policy.
 	//
@@ -255,6 +261,59 @@ type SinkGuard struct {
 	// +kubebuilder:default=FailClosed
 	// +optional
 	FailureMode FailureMode `json:"failureMode,omitempty"`
+
+	// Credential is a secret that the wire proxy sets in each request to the target. The
+	// proxy removes the credentials that the application sends. Only HTTP requests to the
+	// names in dnsPatterns, or to the DNS names of the Service, get to the target.
+	//
+	// +optional
+	Credential *Credential `json:"credential,omitempty"`
+}
+
+// Credential is a header with the value of a Secret.
+type Credential struct {
+	// Header is the name of the header, such as authorization or x-api-key. The name must
+	// have a word for a credential, because a server can return each other header.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9-]+$`
+	// +kubebuilder:validation:XValidation:rule="self.lowerAscii().matches('(auth|authentication|authorization|bearer|cookie|credentials?|jwt|passphrase|passwd|password|pwd|secret|sig|signature|token|(^|[^a-z]|access|account|api|app|auth|client|license|private|secret|shared|subscription)key)([^a-z]|$)') && !self.lowerAscii().matches('^(proxy|x-rhodamine)-|(idempotency|websocket)[^a-z]*key|(continuation|delta|next|page|skip|sync)[^a-z]*token')",message="the name of the header must show a credential, for example authorization, x-api-key, or x-auth-token"
+	// +required
+	Header string `json:"header"`
+
+	// Prefix comes before the value of the Secret, such as "Bearer ".
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[!-~][ -~]*$`
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+
+	// SecretKeyRef selects a Secret in the namespace of the policy. The annotation
+	// rhodamine.isochore.github.io/credential-for of the Secret must have each name in
+	// dnsPatterns, and <service>.<namespace>.svc for a Service.
+	//
+	// +required
+	SecretKeyRef SecretKeyReference `json:"secretKeyRef"`
+}
+
+// SecretKeyReference selects a value in a Secret.
+type SecretKeyReference struct {
+	// Name is the name of the Secret.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// Key is the name of the value in the Secret. The value must have only printable
+	// ASCII characters, without a space or a new line at its ends.
+	//
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-._a-zA-Z0-9]+$`
+	// +required
+	Key string `json:"key"`
 }
 
 // FailureMode selects the behavior while the wire proxy does not operate.
@@ -308,7 +367,7 @@ type ViolationResponse struct {
 //
 // +kubebuilder:validation:XValidation:rule="has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService) || has(self.mcpServers)",message="at least one of cidrBlocks, dnsPatterns, kubernetesService, and mcpServers is necessary"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludeCIDRs) || has(self.cidrBlocks)",message="excludeCIDRs needs cidrBlocks"
-// +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools) || has(self.mcpServers))",message="httpMethods, mcpTools, and mcpServers need HTTP, so protocol must not be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools) || has(self.jsonFields) || has(self.mcpServers))",message="httpMethods, mcpTools, jsonFields, and mcpServers need HTTP, so protocol must not be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'Originate'",message="tls.mode Originate needs HTTP, so protocol must not be set"
 type Destination struct {
 	// CIDRBlocks select addresses. A block selects only addresses of its own family.
@@ -380,6 +439,18 @@ type Destination struct {
 	// +optional
 	MCPTools []MCPToolPattern `json:"mcpTools,omitempty"`
 
+	// JSONFields are the members in the JSON body of a request that the guard applies
+	// to. The guard also applies to a body that is not one JSON document with the content
+	// type application/json, but not to a request without a body. If the list is absent,
+	// the guard applies to all traffic.
+	//
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	JSONFields []JSONField `json:"jsonFields,omitempty"`
+
 	// Protocol is the message protocol of the peer. HTTP, MCP, and A2A are detected and
 	// need no declaration.
 	//
@@ -424,6 +495,34 @@ type HTTPMethod string
 // +kubebuilder:validation:MaxLength=128
 // +kubebuilder:validation:Pattern=`^[A-Za-z0-9_./*?-]+$`
 type MCPToolPattern string
+
+// JSONField selects a member of the objects in a JSON document, at each depth.
+type JSONField struct {
+	// Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",
+	// and spaces, because some parsers do the same.
+	//
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[ -~]*[!-,.-^a-~][ -~]*$`
+	// +required
+	Name string `json:"name"`
+
+	// Values are the values of the member that the guard applies to. A number matches
+	// each pattern, an array matches if one of its elements matches, and an object does
+	// not match. If the list is absent, each value matches.
+	//
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Values []JSONValuePattern `json:"values,omitempty"`
+}
+
+// JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+// comparison ignores the case, white space, and control characters.
+//
+// +kubebuilder:validation:MaxLength=100
+// +kubebuilder:validation:Pattern=`^[!-~]+$`
+type JSONValuePattern string
 
 // Protocol is a message protocol that the wire proxy cannot detect.
 //

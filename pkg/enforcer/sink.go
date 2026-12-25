@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
@@ -73,7 +75,7 @@ func requestMethods(method string, headers map[string]string) []string {
 	return methods
 }
 
-// guardApplies reports whether the L7 conditions of a guard match a request.
+// guardApplies reports whether the L7 conditions of a guard, except jsonFields, match a request.
 // methods is the result of requestMethods. A condition matches if its values are
 // not known.
 func guardApplies(g *pb.SinkGuard, methods, tools []string, known bool) bool {
@@ -139,6 +141,94 @@ func isUTF8(headers map[string]string) bool {
 	default:
 		return false
 	}
+}
+
+// maxJSONDepth is the largest number of arrays and objects around a value.
+const maxJSONDepth = 128
+
+// hasJSONField reports whether the condition jsonFields of a guard matches a request
+// with this body. It matches a document that has one of the members at any depth, a body
+// that is not one valid JSON document, and a NUL in a name or in a value with a pattern.
+// A server can find different members in a form with the same bytes, so the content type
+// must be JSON.
+func hasJSONField(headers map[string]string, body []byte, fields []*pb.JsonField) bool {
+	if len(body) == 0 {
+		return false
+	}
+	essence, _, _ := strings.Cut(strings.Join(headerValues(headers, "content-type"), ","), ";")
+	if !isUTF8(headers) || !strings.EqualFold(strings.Trim(essence, " \t"), "application/json") {
+		return true
+	}
+	decoder := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true))
+	if found, err := findJSONField(decoder, fields, nil, 0); found || err != nil {
+		return true
+	}
+	_, err := decoder.ReadToken()
+	return !errors.Is(err, io.EOF)
+}
+
+// findJSONField reads one value. current has the fields with this value.
+func findJSONField(d *jsontext.Decoder, fields, current []*pb.JsonField, depth int) (bool, error) {
+	token, err := d.ReadToken()
+	if err != nil {
+		return false, err
+	}
+	kind := token.Kind()
+	switch kind {
+	case '{', '[':
+		if depth == maxJSONDepth {
+			return false, errors.New("the document is too deep")
+		}
+	case '0':
+		// One number can have more than one text, so each pattern matches it.
+		return len(current) > 0, nil
+	default:
+		return slices.ContainsFunc(current, func(f *pb.JsonField) bool { return matchesValue(f, token.String()) }), nil
+	}
+	for end := kind + 2; d.PeekKind() != end; {
+		if kind == '{' {
+			token, err := d.ReadToken()
+			if err != nil {
+				return false, err
+			}
+			name := foldName(token.String())
+			if hasNUL(name) {
+				return true, nil
+			}
+			current = nil
+			for _, f := range fields {
+				if foldName(f.Name) != name {
+					continue
+				}
+				if len(f.Values) == 0 {
+					return true, nil
+				}
+				current = append(current, f)
+			}
+		}
+		if found, err := findJSONField(d, fields, current, depth+1); found || err != nil {
+			return found, err
+		}
+	}
+	_, err = d.ReadToken()
+	return false, err
+}
+
+// matchesValue compares a value with the patterns of a field. Parsers of URLs remove
+// white space and control characters, so the comparison ignores them.
+func matchesValue(f *pb.JsonField, value string) bool {
+	if hasNUL(value) {
+		return true
+	}
+	text := []rune(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\ufeff' {
+			return -1
+		}
+		return foldCase(r)
+	}, value))
+	return slices.ContainsFunc(f.Values, func(glob string) bool {
+		return globMatches([]rune(strings.Map(foldCase, glob)), text)
+	})
 }
 
 // hasNUL reports whether a server with strings of C reads only a part of the text.
@@ -210,23 +300,31 @@ func members(object jsontext.Value, targets map[string]any) error {
 
 // foldName returns one form for all names that some parser reads as the same
 // name. For example, encoding/json/v2 of Go can ignore _ and -, and fastjson2 of
-// Java also spaces. The two characters outside ASCII are equal to s and k in
-// Unicode case folding.
+// Java also spaces.
 func foldName(name string) string {
 	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '_' || r == '-' || r == ' ':
+		if r == '_' || r == '-' || r == ' ' {
 			return -1
-		case r == '\u017f':
-			return 's'
-		case r == '\u212a':
-			return 'k'
-		case 'A' <= r && r <= 'Z':
-			return r - 'A' + 'a'
-		default:
-			return r
 		}
+		return foldCase(r)
 	}, name)
+}
+
+// foldCase returns the lowercase form of an ASCII letter. The letters outside ASCII are
+// equal to these letters in Unicode case folding, or in String.equalsIgnoreCase of Java.
+func foldCase(r rune) rune {
+	switch {
+	case r == '\u0130' || r == '\u0131':
+		return 'i'
+	case r == '\u017f':
+		return 's'
+	case r == '\u212a':
+		return 'k'
+	case 'A' <= r && r <= 'Z':
+		return r - 'A' + 'a'
+	default:
+		return r
+	}
 }
 
 // declassifierURI returns the endpoint of a binding, or its Kubernetes API path

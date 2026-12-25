@@ -81,6 +81,7 @@ type state struct {
 
 	authorities []authority // CA of the server certificate
 	report      report
+	incomplete  bool // the API server did not return a Secret
 }
 
 // identity is an authenticated client.
@@ -114,7 +115,7 @@ func (v view) get(name string) *pb.Resource {
 
 // kinds has the order of upserts: a resource comes after the resources that it
 // refers to.
-var kinds = []string{"settings", "dictionary", "key", "geneve", "interception-ca", "binding", "policyset", "service", "peer", "namespace", "pod"}
+var kinds = []string{"settings", "dictionary", "key", "geneve", "interception-ca", "binding", "credential", "policyset", "service", "peer", "namespace", "pod"}
 
 func compareNames(a, b string) int {
 	kind := func(name string) int {

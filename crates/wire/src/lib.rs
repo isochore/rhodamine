@@ -14,6 +14,8 @@ pub mod sync;
 #[cfg(target_os = "linux")]
 pub mod config;
 #[cfg(target_os = "linux")]
+pub mod credential;
+#[cfg(target_os = "linux")]
 pub mod declassify;
 #[cfg(target_os = "linux")]
 pub mod inbound;

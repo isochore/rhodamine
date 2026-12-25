@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Endpoint;
 
+use crate::credential::{self, Credential};
 use crate::intercept::CertStore;
 use crate::keys::now_ms;
 use crate::maps::{Maps, TCP};
@@ -25,6 +26,7 @@ use crate::policy::{Policy, Rule, Rules, Sink};
 use crate::rpc::node_local_client::NodeLocalClient;
 use crate::sync::{read, write};
 use crate::tls;
+use crate::web::Problem;
 
 const MAX_MESSAGE: usize = 64 << 20;
 const RECONNECT: Duration = Duration::from_secs(1);
@@ -120,6 +122,7 @@ pub struct Store {
     tunnel_keys: HashMap<Vec<u8>, TunnelKey>,
     bindings: HashMap<String, Arc<DeclassifierBinding>>,
     pub interception: Option<Arc<CertStore>>,
+    credentials: HashMap<String, Arc<Credential>>,
 }
 
 /// The effect of a message on the local pods.
@@ -257,6 +260,11 @@ impl Store {
                 );
                 self.interception = Some(store.map_err(|_| "the interception CA is not valid")?);
             }
+            Kind::Credential(c) => {
+                let credential = Credential::new(c)?;
+                self.credentials
+                    .insert(name.to_owned(), Arc::new(credential));
+            }
             Kind::Pod(_) | Kind::NamespaceDefault(_) | Kind::GeneveKey(_) => {}
         }
         Ok(())
@@ -294,6 +302,7 @@ impl Store {
             }
             Kind::Binding(b) => drop(self.bindings.remove(&format!("{}/{}", b.namespace, b.name))),
             Kind::InterceptionCa(_) => self.interception = None,
+            Kind::Credential(_) => drop(self.credentials.remove(name)),
             Kind::Settings(_)
             | Kind::Dictionary(_)
             | Kind::Pod(_)
@@ -411,6 +420,19 @@ impl Store {
                 .join(pod.slot, self.carry(label.all.with_epoch(epoch)), false)?;
         }
         maps.carry_labels_to(|label| self.carry(label.with_epoch(epoch)))
+    }
+
+    /// Selects the credential for a request to `host`, or `None` if no guard has a credential for it.
+    pub fn credential(
+        &self,
+        rules: &Rules,
+        host: &str,
+    ) -> Result<Option<Arc<Credential>>, Problem> {
+        credential::select(rules.named(host), host, |guard| {
+            self.credentials
+                .get(&format!("credential/{guard}"))
+                .cloned()
+        })
     }
 
     /// Finds a policy set by resource name.

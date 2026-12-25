@@ -166,6 +166,58 @@ spec:
                       - maxSecrecyTier
                       - minIntegrityTier
                       type: object
+                    credential:
+                      description: |-
+                        Credential is a secret that the wire proxy sets in each request to the target. The
+                        proxy removes the credentials that the application sends. Only HTTP requests to the
+                        names in dnsPatterns, or to the DNS names of the Service, get to the target.
+                      properties:
+                        header:
+                          description: |-
+                            Header is the name of the header, such as authorization or x-api-key. The name must
+                            have a word for a credential, because a server can return each other header.
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[A-Za-z0-9-]+$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: the name of the header must show a credential,
+                              for example authorization, x-api-key, or x-auth-token
+                            rule: self.lowerAscii().matches('(auth|authentication|authorization|bearer|cookie|credentials?|jwt|passphrase|passwd|password|pwd|secret|sig|signature|token|(^|[^a-z]|access|account|api|app|auth|client|license|private|secret|shared|subscription)key)([^a-z]|$)')
+                              && !self.lowerAscii().matches('^(proxy|x-rhodamine)-|(idempotency|websocket)[^a-z]*key|(continuation|delta|next|page|skip|sync)[^a-z]*token')
+                        prefix:
+                          description: Prefix comes before the value of the Secret,
+                            such as "Bearer ".
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[!-~][ -~]*$
+                          type: string
+                        secretKeyRef:
+                          description: |-
+                            SecretKeyRef selects a Secret in the namespace of the policy. The annotation
+                            rhodamine.isochore.github.io/credential-for of the Secret must have each name in
+                            dnsPatterns, and <service>.<namespace>.svc for a Service.
+                          properties:
+                            key:
+                              description: |-
+                                Key is the name of the value in the Secret. The value must have only printable
+                                ASCII characters, without a space or a new line at its ends.
+                              maxLength: 253
+                              pattern: ^[-._a-zA-Z0-9]+$
+                              type: string
+                            name:
+                              description: Name is the name of the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                      required:
+                      - header
+                      - secretKeyRef
+                      type: object
                     failureMode:
                       default: FailClosed
                       description: FailureMode selects the behavior while the wire
@@ -262,6 +314,48 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
+                        jsonFields:
+                          description: |-
+                            JSONFields are the members in the JSON body of a request that the guard applies
+                            to. The guard also applies to a body that is not one JSON document with the content
+                            type application/json, but not to a request without a body. If the list is absent,
+                            the guard applies to all traffic.
+                          items:
+                            description: JSONField selects a member of the objects
+                              in a JSON document, at each depth.
+                            properties:
+                              name:
+                                description: |-
+                                  Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",
+                                  and spaces, because some parsers do the same.
+                                maxLength: 128
+                                pattern: ^[ -~]*[!-,.-^a-~][ -~]*$
+                                type: string
+                              values:
+                                description: |-
+                                  Values are the values of the member that the guard applies to. A number matches
+                                  each pattern, an array matches if one of its elements matches, and an object does
+                                  not match. If the list is absent, each value matches.
+                                items:
+                                  description: |-
+                                    JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+                                    comparison ignores the case, white space, and control characters.
+                                  maxLength: 100
+                                  pattern: ^[!-~]+$
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                type: array
+                                x-kubernetes-list-type: set
+                            required:
+                            - name
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
                         kubernetesService:
                           description: |-
                             KubernetesService selects all addresses of a Service: the service ports on its
@@ -354,10 +448,10 @@ spec:
                           || has(self.mcpServers)
                       - message: excludeCIDRs needs cidrBlocks
                         rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
-                      - message: httpMethods, mcpTools, and mcpServers need HTTP,
-                          so protocol must not be set
+                      - message: httpMethods, mcpTools, jsonFields, and mcpServers
+                          need HTTP, so protocol must not be set
                         rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
-                          || has(self.mcpServers))'
+                          || has(self.jsonFields) || has(self.mcpServers))'
                       - message: tls.mode Originate needs HTTP, so protocol must not
                           be set
                         rule: '!has(self.protocol) || !has(self.tls) || !has(self.tls.mode)
@@ -367,6 +461,27 @@ spec:
                   - name
                   - target
                   type: object
+                  x-kubernetes-validations:
+                  - message: a credential applies to all requests to the target, so
+                      httpMethods, mcpTools, jsonFields, protocol, and mcpServers
+                      must not be set
+                    rule: '!has(self.credential) || !(has(self.target.httpMethods)
+                      || has(self.target.mcpTools) || has(self.target.jsonFields)
+                      || has(self.target.protocol) || has(self.target.mcpServers))'
+                  - message: a credential needs dnsPatterns or kubernetesService
+                    rule: '!has(self.credential) || has(self.target.dnsPatterns) ||
+                      has(self.target.kubernetesService)'
+                  - message: a credential needs exact names in dnsPatterns
+                    rule: '!has(self.credential) || !has(self.target.dnsPatterns)
+                      || self.target.dnsPatterns.all(name, !name.startsWith(''*''))'
+                  - message: with a credential, dnsPatterns and cidrBlocks need tls.mode
+                      Originate or Intercept
+                    rule: '!has(self.credential) || !(has(self.target.dnsPatterns)
+                      || has(self.target.cidrBlocks)) || (has(self.target.tls) &&
+                      has(self.target.tls.mode) && self.target.tls.mode != ''Passthrough'')'
+                  - message: FailOpenWithAlert is not valid with a credential
+                    rule: '!has(self.credential) || !has(self.failureMode) || self.failureMode
+                      != ''FailOpenWithAlert'''
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:
@@ -471,6 +586,48 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
+                        jsonFields:
+                          description: |-
+                            JSONFields are the members in the JSON body of a request that the guard applies
+                            to. The guard also applies to a body that is not one JSON document with the content
+                            type application/json, but not to a request without a body. If the list is absent,
+                            the guard applies to all traffic.
+                          items:
+                            description: JSONField selects a member of the objects
+                              in a JSON document, at each depth.
+                            properties:
+                              name:
+                                description: |-
+                                  Name is the name of the member, in ASCII. The comparison ignores the case, "_", "-",
+                                  and spaces, because some parsers do the same.
+                                maxLength: 128
+                                pattern: ^[ -~]*[!-,.-^a-~][ -~]*$
+                                type: string
+                              values:
+                                description: |-
+                                  Values are the values of the member that the guard applies to. A number matches
+                                  each pattern, an array matches if one of its elements matches, and an object does
+                                  not match. If the list is absent, each value matches.
+                                items:
+                                  description: |-
+                                    JSONValuePattern is a text, true, false, or null, with the wildcards * and ?. The
+                                    comparison ignores the case, white space, and control characters.
+                                  maxLength: 100
+                                  pattern: ^[!-~]+$
+                                  type: string
+                                maxItems: 32
+                                minItems: 1
+                                type: array
+                                x-kubernetes-list-type: set
+                            required:
+                            - name
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
                         kubernetesService:
                           description: |-
                             KubernetesService selects all addresses of a Service: the service ports on its
@@ -563,10 +720,10 @@ spec:
                           || has(self.mcpServers)
                       - message: excludeCIDRs needs cidrBlocks
                         rule: '!has(self.excludeCIDRs) || has(self.cidrBlocks)'
-                      - message: httpMethods, mcpTools, and mcpServers need HTTP,
-                          so protocol must not be set
+                      - message: httpMethods, mcpTools, jsonFields, and mcpServers
+                          need HTTP, so protocol must not be set
                         rule: '!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools)
-                          || has(self.mcpServers))'
+                          || has(self.jsonFields) || has(self.mcpServers))'
                       - message: tls.mode Originate needs HTTP, so protocol must not
                           be set
                         rule: '!has(self.protocol) || !has(self.tls) || !has(self.tls.mode)
@@ -583,8 +740,10 @@ spec:
                   - name
                   type: object
                   x-kubernetes-validations:
-                  - message: httpMethods and mcpTools are valid only in a sink guard
-                    rule: '!has(self.match.httpMethods) && !has(self.match.mcpTools)'
+                  - message: httpMethods, mcpTools, and jsonFields are valid only
+                      in a sink guard
+                    rule: '!has(self.match.httpMethods) && !has(self.match.mcpTools)
+                      && !has(self.match.jsonFields)'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

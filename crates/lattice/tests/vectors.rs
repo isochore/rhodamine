@@ -34,6 +34,8 @@ struct GuardDef {
     max_secrecy: u8,
     min_integrity: u8,
     allowed_compartments: u64,
+    #[serde(default)]
+    closed: bool,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +283,27 @@ fn sinks() {
         want: bool,
     }
     #[derive(Deserialize)]
+    struct Field {
+        name: String,
+        #[serde(default)]
+        values: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Fields {
+        name: String,
+        fields: Vec<Field>,
+        #[serde(default = "json")]
+        headers: Vec<(String, String)>,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        body_hex: String,
+        want: bool,
+    }
+    fn json() -> Vec<(String, String)> {
+        vec![("content-type".into(), "application/json".into())]
+    }
+    #[derive(Deserialize)]
     struct Uri {
         namespace: String,
         name: String,
@@ -288,7 +311,7 @@ fn sinks() {
         want: String,
     }
     #[derive(Deserialize)]
-    struct Reserved {
+    struct Name {
         name: String,
         want: bool,
     }
@@ -296,8 +319,10 @@ fn sinks() {
     struct Vectors {
         mcp_tools: Vec<Tools>,
         request_methods: Vec<Methods>,
-        is_reserved: Vec<Reserved>,
+        is_reserved: Vec<Name>,
+        is_identity: Vec<Name>,
         guard_applies: Vec<Applies>,
+        json_fields: Vec<Fields>,
         declassifier_uri: Vec<Uri>,
     }
     let v: Vectors = read("sink.json");
@@ -319,6 +344,9 @@ fn sinks() {
     for c in v.is_reserved {
         assert_eq!(lattice::is_reserved(&c.name), c.want, "{}", c.name);
     }
+    for c in v.is_identity {
+        assert_eq!(lattice::is_identity(&c.name), c.want, "{}", c.name);
+    }
     for c in v.guard_applies {
         let guard = proto::SinkGuard {
             http_methods: c.http_methods,
@@ -331,6 +359,25 @@ fn sinks() {
             "guard_applies {}",
             c.name
         );
+    }
+    for c in v.json_fields {
+        let headers = c.headers.iter().map(|(n, v)| (n.as_str(), v.as_bytes()));
+        let field = |f: Field| proto::JsonField {
+            name: f.name,
+            values: f.values,
+        };
+        let fields: Vec<_> = c.fields.into_iter().map(field).collect();
+        let fields = lattice::JsonFields::new(&fields);
+        let body = [c.body.into_bytes(), hex::decode(c.body_hex).unwrap()].concat();
+        let got = fields.matches(headers.clone(), Some(&body));
+        assert_eq!(got, c.want, "json_fields {}", c.name);
+        assert!(fields.matches(headers.clone(), None));
+        if lattice::is_json(headers) && !body.is_empty() {
+            let mut scan = lattice::Scan::default();
+            body.iter().for_each(|b| scan.push(&fields, &[*b]));
+            scan.finish();
+            assert_eq!(scan.is_match(), c.want, "parts of json_fields {}", c.name);
+        }
     }
     for c in v.declassifier_uri {
         let binding = proto::DeclassifierBinding {

@@ -26,6 +26,15 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// The longest TTL in seconds. The application asks again before its rule for the address ends.
 const MAX_TTL: u32 = 3600;
 
+/// The queries that a pod can send for a name and a type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Permit {
+    Refused,
+    /// A query in which the pod selects no bit.
+    Fixed,
+    Any,
+}
+
 /// Policy and network access of the pods that a [`Dns`] serves.
 pub trait Hooks: Send + Sync + 'static {
     /// State of one client.
@@ -34,8 +43,8 @@ pub trait Hooks: Send + Sync + 'static {
     /// Finds the pod of a client. A client that uses TCP has a stream. An error drops the query.
     fn session(&self, client: SocketAddr, stream: Option<&TcpStream>) -> io::Result<Self::Session>;
 
-    /// Reports if the pod can send a query for this name.
-    fn check(&self, session: &Self::Session, name: &str) -> bool;
+    /// Selects the queries that the pod can send for this name, which is in lower case.
+    fn check(&self, session: &Self::Session, name: &str, kind: RecordType) -> Permit;
 
     /// Records the addresses that the names resolve to, before the pod gets the answer. If
     /// `has_data` is true, the answer has data of the owner of the names, and the label of the names
@@ -159,9 +168,7 @@ impl<H: Hooks> Dns<H> {
     async fn refresh(&self, session: &H::Session, name: &str, kind: RecordType) -> io::Result<()> {
         let mut name = Name::from_ascii(name).map_err(|_| invalid("a policy name is not valid"))?;
         name.set_fqdn(true);
-        let mut request = Message::query();
-        request.metadata.recursion_desired = true;
-        request.add_query(Query::query(name, kind));
+        let request = recursive(Query::query(name, kind));
         let reply = self.lookup(session, &request, false).await?;
         let truncated = reply[2] & 2 != 0;
         if truncated {
@@ -186,25 +193,32 @@ impl<H: Hooks> Dns<H> {
         if query.metadata.message_type != MessageType::Query {
             return None;
         }
-        let request = match self.request(session, &query) {
+        let (request, permit) = match self.request(session, &query) {
             Ok(request) => request,
-            Err(code) => return failure(&query, code),
+            Err(code) => return encode(&failure(&query, code)).ok(),
         };
         let failed = failure(&query, ResponseCode::ServFail);
         // A query can have many records, and the lookup can take some seconds.
         drop(query);
-        match self.lookup(session, &request, tcp).await {
-            Ok(reply) => Some(reply),
-            Err(error) => {
+        let reply = match self.lookup(session, &request, tcp).await {
+            Ok(reply) if permit == Permit::Fixed => restore(&reply, &failed),
+            reply => reply,
+        };
+        reply
+            .or_else(|error| {
                 tracing::debug!(%error, "DNS query failed");
-                failed
-            }
-        }
+                encode(&failed)
+            })
+            .ok()
     }
 
     // A new message has no EDNS options, extra records, or trailing bytes that could carry data
     // past the check of the name.
-    fn request(&self, session: &H::Session, query: &Message) -> Result<Message, ResponseCode> {
+    fn request(
+        &self,
+        session: &H::Session,
+        query: &Message,
+    ) -> Result<(Message, Permit), ResponseCode> {
         if query.metadata.op_code != OpCode::Query {
             return Err(ResponseCode::NotImp);
         }
@@ -216,8 +230,14 @@ impl<H: Hooks> Dns<H> {
             return Err(ResponseCode::Refused);
         }
         let name = text(question.name()).ok_or(ResponseCode::Refused)?;
-        if !self.hooks.check(session, &name) {
-            return Err(ResponseCode::Refused);
+        let permit = self.hooks.check(session, &name, question.query_type());
+        match permit {
+            Permit::Refused => return Err(ResponseCode::Refused),
+            Permit::Fixed => {
+                let (name, kind) = (question.name().to_lowercase(), question.query_type());
+                return Ok((recursive(Query::query(name, kind)), permit));
+            }
+            Permit::Any => {}
         }
         let mut request = Message::new(query.metadata.id, MessageType::Query, OpCode::Query);
         request.metadata.recursion_desired = query.metadata.recursion_desired;
@@ -230,7 +250,7 @@ impl<H: Hooks> Dns<H> {
             clean.set_dnssec_ok(edns.flags().dnssec_ok);
             request.set_edns(clean);
         }
-        Ok(request)
+        Ok((request, permit))
     }
 
     async fn lookup(
@@ -317,7 +337,25 @@ fn reply_to(request: &Message, reply: &[u8]) -> Option<Message> {
     valid.then_some(message)
 }
 
-fn failure(query: &Message, code: ResponseCode) -> Option<Vec<u8>> {
+/// A query with a new ID.
+fn recursive(question: Query) -> Message {
+    let mut request = Message::query();
+    request.metadata.recursion_desired = true;
+    request.add_query(question);
+    request
+}
+
+/// Gives a reply the ID and the question of the query that `failed` answers.
+fn restore(reply: &[u8], failed: &Message) -> io::Result<Vec<u8>> {
+    let mut reply = Message::from_vec(reply).map_err(|_| invalid("the reply is not valid"))?;
+    reply.metadata.id = failed.metadata.id;
+    reply.metadata.recursion_desired = failed.metadata.recursion_desired;
+    reply.queries.clone_from(&failed.queries);
+    reply.edns.clone_from(&failed.edns);
+    encode(&reply)
+}
+
+fn failure(query: &Message, code: ResponseCode) -> Message {
     let mut reply = Message::error_msg(query.metadata.id, query.metadata.op_code, code);
     reply.metadata.recursion_desired = query.metadata.recursion_desired;
     reply.metadata.recursion_available = true;
@@ -325,7 +363,7 @@ fn failure(query: &Message, code: ResponseCode) -> Option<Vec<u8>> {
     if query.edns.is_some() {
         reply.set_edns(Edns::new());
     }
-    reply.to_vec().ok()
+    reply
 }
 
 struct Answer {
@@ -498,8 +536,12 @@ mod tests {
             Ok(())
         }
 
-        fn check(&self, (): &(), name: &str) -> bool {
-            name.ends_with(".test")
+        fn check(&self, (): &(), name: &str, _: RecordType) -> Permit {
+            match name {
+                "fixed.test" => Permit::Fixed,
+                name if name.ends_with(".test") => Permit::Any,
+                _ => Permit::Refused,
+            }
         }
 
         fn learned(
@@ -926,6 +968,53 @@ mod tests {
             let lesson = dns.hooks.learned.lock().unwrap().pop().unwrap();
             assert_eq!(lesson, (vec!["note.test".to_owned()], vec![], true));
         }
+    }
+
+    #[tokio::test]
+    async fn pod_selects_no_bit_of_a_fixed_query() {
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dns = Dns::new(Policy {
+            resolver: upstream.local_addr().unwrap(),
+            governed: false,
+            learned: Mutex::default(),
+        });
+        let mut packet = query("fIxEd.TeSt.", RecordType::A);
+        packet.metadata.recursion_desired = false;
+        packet.metadata.checking_disabled = true;
+        packet.metadata.authentic_data = true;
+        let mut edns = Edns::new();
+        edns.set_max_payload(1234);
+        edns.set_dnssec_ok(true);
+        packet.set_edns(edns);
+        let bytes = packet.to_vec().unwrap();
+        let server = async {
+            let mut ids = Vec::new();
+            for _ in 0..3 {
+                let mut buffer = [0; 4096];
+                let (length, from) = upstream.recv_from(&mut buffer).await.unwrap();
+                let got = Message::from_vec(&buffer[..length]).unwrap();
+                ids.push(got.metadata.id);
+                let mut expected = recursive(Query::query(name("fixed.test."), RecordType::A));
+                expected.metadata.id = got.metadata.id;
+                assert_eq!(buffer[..length], expected.to_vec().unwrap());
+                let reply = reply(&got, vec![a("fixed.test.", 1)], vec![]);
+                let reply = reply.to_vec().unwrap();
+                upstream.send_to(&reply, from).await.unwrap();
+            }
+            ids
+        };
+        let client = async {
+            for _ in 0..3 {
+                let reply = dns.answer(&(), &bytes, false).await.unwrap();
+                let reply = Message::from_vec(&reply).unwrap();
+                assert_eq!(reply.metadata.id, packet.metadata.id);
+                assert_eq!(reply.queries[0].name().to_ascii(), "fIxEd.TeSt.");
+                assert!(!reply.metadata.recursion_desired && reply.edns.is_some());
+                assert_eq!(reply.answers.len(), 1);
+            }
+        };
+        let (ids, ()) = tokio::join!(server, client);
+        assert!(ids.iter().any(|id| *id != packet.metadata.id), "{ids:?}");
     }
 
     #[tokio::test]

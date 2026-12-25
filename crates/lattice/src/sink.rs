@@ -28,6 +28,70 @@ pub fn is_reserved(name: &str) -> bool {
     has_prefix(name, "x-rhodamine-")
 }
 
+/// Reports whether a server could use the header or the query parameter with this name
+/// as an identity. The words of the name decide, because no list has the names of all
+/// servers. A word can also have more than one part, as in `apikey`.
+#[must_use]
+pub fn is_identity(name: &str) -> bool {
+    const ENDS: [&str; 15] = [
+        "auth",
+        "authentication",
+        "authorization",
+        "bearer",
+        "cookie",
+        "credential",
+        "credentials",
+        "jwt",
+        "passphrase",
+        "passwd",
+        "password",
+        "pwd",
+        "secret",
+        "sig",
+        "signature",
+    ];
+    const KEYS: [&str; 11] = [
+        "access",
+        "account",
+        "api",
+        "app",
+        "auth",
+        "client",
+        "license",
+        "private",
+        "secret",
+        "shared",
+        "subscription",
+    ];
+    // These tokens select a part of a list.
+    const LISTS: [&str; 6] = ["continuation", "delta", "next", "page", "skip", "sync"];
+    let has_end = |word: &str, ends: &[&str]| ends.iter().any(|end| word.ends_with(end));
+    let mut split = String::new();
+    for c in name.chars() {
+        if c.is_uppercase() && !split.ends_with(char::is_uppercase) {
+            split.push('-');
+        }
+        split.push(c);
+    }
+    // Some servers ignore the case, so a capital letter can also be in a word.
+    [name, &split].into_iter().any(|name| {
+        let name: String = name.chars().map(fold_case).collect();
+        let mut before = "";
+        name.split(|c: char| !c.is_ascii_lowercase())
+            .filter(|word| !word.is_empty())
+            .any(|word| {
+                let owner = std::mem::replace(&mut before, word);
+                match (word.strip_suffix("key"), word.strip_suffix("token")) {
+                    (Some(""), _) => !matches!(owner, "idempotency" | "websocket"),
+                    (Some(rest), _) => has_end(rest, &KEYS),
+                    (_, Some("")) => !has_end(owner, &LISTS),
+                    (_, Some(rest)) => !has_end(rest, &LISTS),
+                    _ => has_end(word, &ENDS),
+                }
+            })
+    })
+}
+
 /// Returns each method that a server can use for a request: the method of the
 /// request, and the values of the headers with which some frameworks replace it.
 /// The result is empty if a value has a character that no guard can have in a
@@ -58,10 +122,10 @@ pub fn request_methods<'a>(
     methods
 }
 
-/// Reports whether the L7 conditions of a guard match a request. `methods` is the
-/// result of [`request_methods`]. `tools` has the names of the MCP tools that the
-/// request calls, or `None` if the evaluator cannot know them. A condition matches
-/// if its values are not known.
+/// Reports whether the L7 conditions of a guard, except `jsonFields`, match a request.
+/// `methods` is the result of [`request_methods`]. `tools` has the names of the MCP
+/// tools that the request calls, or `None` if the evaluator cannot know them. A
+/// condition matches if its values are not known.
 #[must_use]
 pub fn guard_applies(guard: &SinkGuard, methods: &[String], tools: Option<&[String]>) -> bool {
     let method_matches = guard.http_methods.is_empty()
@@ -126,6 +190,22 @@ pub fn is_utf8<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bo
             true
         }
     })
+}
+
+/// Reports whether each server reads the body of a message as JSON in UTF-8. A server
+/// can find different members in a form with the same bytes. `headers` are those of
+/// [`is_utf8`].
+#[must_use]
+pub fn is_json<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
+    let mut has_type = false;
+    let headers = headers.into_iter().inspect(|(name, value)| {
+        let essence = value.split(|b| *b == b';').next().unwrap_or(value);
+        has_type |= same_header(name, "content-type")
+            && essence
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"application/json");
+    });
+    is_utf8(headers) && has_type
 }
 
 fn has_utf8_charset(content_type: &[u8]) -> bool {
@@ -228,15 +308,26 @@ pub fn members<'a, const N: usize>(
     Ok(found)
 }
 
-// For example, encoding/json/v2 of Go can ignore `_` and `-`, and fastjson2 of Java also spaces.
-// The two characters outside ASCII are equal to `s` and `k` in Unicode case folding.
-fn fold(name: &str) -> impl Iterator<Item = char> {
-    let letters = name.chars().filter(|c| !matches!(c, '_' | '-' | ' '));
-    letters.map(|c| match c {
+/// Returns one form for all names that some parser reads as the same name.
+pub(crate) fn fold(name: &str) -> impl Iterator<Item = char> {
+    name.chars().filter_map(fold_letter)
+}
+
+/// Returns `None` for a separator. For example, encoding/json/v2 of Go can ignore `_` and
+/// `-`, and fastjson2 of Java also spaces.
+pub(crate) fn fold_letter(c: char) -> Option<char> {
+    (!matches!(c, '_' | '-' | ' ')).then(|| fold_case(c))
+}
+
+/// The letters outside ASCII are equal to these letters in Unicode case folding, or in
+/// `String.equalsIgnoreCase` of Java.
+pub(crate) fn fold_case(c: char) -> char {
+    match c {
+        '\u{130}' | '\u{131}' => 'i',
         '\u{17f}' => 's',
         '\u{212a}' => 'k',
         c => c.to_ascii_lowercase(),
-    })
+    }
 }
 
 /// Returns the value of `x-rhodamine-declassifier-uri`: the endpoint of the

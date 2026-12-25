@@ -172,6 +172,7 @@ rhodaminectl flows --namespace claims-prod --pod claims-triage-agent-0
 | Operation and event | Cause | Correction |
 | :--- | :--- | :--- |
 | `connect` or `sendto`, `VIOLATION` with a guard | The guard does not accept the label. | Compare `LABEL` with the bounds of the guard. See [Correct a violation](#correct-a-violation). |
+| The same event, but the label is in the bounds | The guard has a `credential`, and it accepts only HTTP requests. The application uses TLS or UDP. | Use `http://` and the TLS port in the application. See [APIs of language models](../guides/model-apis.md#step-3-change-the-application). |
 | `sendto`, `VIOLATION` with empty `RULES` and with a destination | UDP or a different protocol cannot carry the label to a governed pod or to a Service. | Use TCP, or enable Geneve. |
 | `socket`, `VIOLATION` with empty `RULES` and without a destination | The kernel cannot check the data of this socket type, for example `AF_PACKET` or SMC. Governed pods cannot use it. | Run tools such as `tcpdump` on the node and not in the pod. Use TCP in place of SMC. |
 | `sendmsg`, `VIOLATION` with empty `RULES` and without a destination | The process sends an open file (`SCM_RIGHTS`) to a different governed pod through a Unix socket. | Send the data and not the file. |
@@ -206,6 +207,7 @@ rhodaminectl flows --namespace claims-prod --pod claims-triage-agent-0
 | `a guard does not accept the label of the data`, with an event at the client | A guard in the policy of the client. `guards` has its name. | See [Correct a violation](#correct-a-violation). If the request must go to a declassifier, see [A declassifier is not used](#a-declassifier-is-not-used). |
 | The same text, with an event at the server | A guard in the policy of the server does not accept the response. | Change the target or the bounds of this guard. |
 | `a guard stopped the body of the request` | The label increased while the client sent the body. | Read the sensitive data after the request, or in a different pod. |
+| `a guard with a credential does not accept this host, this method, or a key in the query` | The request goes to an address of the guard, but its host is not a host of the guard. The other causes are the method `CONNECT` or `TRACE`, an `Upgrade`, and a parameter such as `api_key`. | Use the exact name in `dnsPatterns` or the name of the Service, and remove the key from the URL. See [Credential of a destination](../concepts/policies.md#credential-of-a-destination). |
 | `the label of the request is not valid` | The server side rejected the envelope. The event `ENVELOPE_REJECTED` is at the server. | See [Reasons of a rejected envelope](#reasons-of-a-rejected-envelope). |
 
 If the request uses HTTPS from the application, there is no status 403. The proxy cannot read the request, and it closes the connection or the kernel refuses it.
@@ -304,6 +306,10 @@ These statuses have the content type `application/problem+json` if the wire prox
 | 400, `the body of the request is not complete` | The client ended the connection before the end of the body. | Examine the client. |
 | 400, `the body of the request is not valid` | The body is not a valid CloudEvent or JSON-RPC message, or the proxy cannot give the event a label. | Correct the client. See [CloudEvents over HTTP](../guides/events-and-storage.md#cloudevents-over-http). |
 | 413, `the event is too large for its label` or `the message is too large for its label` | The body is larger than 4 MiB, and the proxy cannot add or find its label. | Send smaller messages. See [HTTP](../limits.md#http) in the limits. |
+| 503, `the credential of a guard is not available` | The Secret of the guard does not exist, or its annotation does not permit the host. If the condition `ResolvedRefs` is true, the node does not have the value yet. | Examine the condition [`ResolvedRefs`](#a-credential-is-not-available). |
+| 503, `the credential needs TLS or a governed server` | The guard has a Service and no TLS mode, and the endpoint is not a governed pod. | Set `tls.mode: Originate`. For a server without TLS, write a policy that selects its pods. |
+| 503, `two guards have different credentials` | Two guards of the pod have this host, and their headers or values are different. | Use one credential for each host. |
+| 503, `the guards changed during the request` | A new policy arrived while the proxy received the body. | Send the request again. |
 | 503, `the pod is at its memory limit` | The connections of the pod use all of `--pod-memory-mib`. | Decrease the number of parallel requests, or increase the limit. |
 | 503, `the proxy cannot check the request` | The proxy has an internal failure. Its log has `request not checked` with the error. | Correct the error. If it continues, start the proxy again. |
 
@@ -349,6 +355,22 @@ The metric `rhodamine_controller_rejected_policies` is the number of these polic
 If `rhodaminectl status` shows `no Accepted condition`, the controller did not process the policy. Examine its log.
 
 A guard can also have no effect in a policy that is accepted. In that case, examine the condition `ResolvedRefs` and the findings of `rhodaminectl policy lint`.
+
+### A credential is not available
+
+The condition `ResolvedRefs` has the cause, but not the value:
+
+```sh
+kubectl describe flowlatticepolicy anthropic --namespace claims-prod
+```
+
+| Reason | Cause | Correction |
+| :--- | :--- | :--- |
+| `UnresolvedCredential` | The Secret or its key does not exist, or the value has a character that is not valid in a header. | Correct the Secret. A file with a new line at its end is a frequent cause. |
+| `UnresolvedCredential`, and the message has the annotation | The annotation `rhodamine.isochore.github.io/credential-for` does not have each host of the guard. | Add the host in the message to the annotation. |
+| `UnresolvedCredential`, and the message has the name of a header | The name does not have a word for a credential. | Use the header in the documentation of the server, for example `authorization` or `x-api-key`. |
+| `UnresolvedCredential`, and the message has an endpoint | The guard has a Service and no TLS mode, and an endpoint is not a governed pod. | Set `tls.mode: Originate`. For a server without TLS, write a policy that selects its pods. |
+| `CredentialConflict` | Two guards of one pod have different credentials for one host. | Use one credential for each host. |
 
 ### Dictionary and bindings
 
