@@ -39,6 +39,8 @@ COPY crates crates
 COPY sdk/rust sdk/rust
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target,id=target-$TARGETARCH <<EOF
 set -eu
+# Cargo compares the times of the files. The cache can be newer than the files of a different worktree.
+find api crates sdk -type f -exec touch {} +
 cargo auditable build --locked --release --target "$(cat /triple)" --package wire
 install -D "target/$(cat /triple)/release/wire" /out/wire
 EOF
