@@ -446,6 +446,7 @@ The number in `writers` is correct only if the programs see each open. In these 
 * The device number does not identify the volume, or the node has no process hooks that always run. [The section above](#labels-of-secrets-and-volumes) has the conditions.
 * A volume of the pod got its first guard while the pod ran. Files from before are not in `files`. The agent sets the mark before it writes the bounds.
 * A container of the pod ran before the agent wrote the bounds of its volumes.
+* The agent of an older version removed the programs, and the new agent [starts after that](#maps-that-no-program-used). `writers` then has no entry for a pod that runs.
 
 The programs set the mark in two more cases. A file comes from a different pod, and `files` has the entry of that pod. Or `files` has no space and the guard only audits, so the open must not fail.
 
@@ -564,7 +565,19 @@ If the agent stops during the change, the next one finds the temporary names. It
 
 A new version can add fields only at the end of a value, and it must not change the size of a key. For each other change, the agent needs a conversion in `pkg/datapath`, or it does not start. No version needs one yet.
 
+After a rollback, the old agent must find the layout that it knows. New data thus goes into a new map, and not into a new field. `TestReleasedLayouts` compares the maps with those of the last release.
+
 On a kernel with full or lazy preemption, the copy can [lose one label](../limits.md#upgrade-of-rhodamine).
+
+### Maps that no program used
+
+An older agent removes the links that it does not know, but it keeps the pins of their maps. After a rollback, no program keeps the entries of these maps correct. For example, an address in `keys` or `files` can then belong to a different object.
+
+At its start, the agent thus finds the maps that the programs of all links and the pinned programs use. It replaces each other map with an empty one, before it attaches a program. If the agent stops after this step, the next one does not find the old entries.
+
+An older agent can also stop after it replaced `file_open` and before it removed the other links. These programs still use the maps, but no program counts the files that the pods open. If the attached `file_open` does not use `volume_limits`, the agent thus also starts with empty maps `files`, `writers`, `limits`, and `volume_limits`.
+
+The map `listeners` is an exception. Only the programs in the network namespaces of the pods use it, and a node can have no pod. Its entries are always correct, because the kernel removes a socket that closes.
 
 ## Capabilities
 

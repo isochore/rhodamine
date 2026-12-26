@@ -132,6 +132,9 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err != nil {
 		return err
 	}
+	if err := t.findMaps(earlier); err != nil {
+		return err
+	}
 	spec, err := coreSpec(cfg, d.caps, earlier)
 	if err != nil {
 		return err

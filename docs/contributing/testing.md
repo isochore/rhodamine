@@ -173,7 +173,7 @@ An attacker in a pod tries to avoid the hooks. For each of these methods, a test
 | A different image in the pod of a declassifier | `TestNewContainerOfDeclassifier`, `TestImageHistory`, `TestAttestationEnds`, `declassifier_lowers_the_label` |
 | Forged and replayed envelopes | `envelope_is_valid_one_time_and_for_one_request`, `http_removes_reserved_headers_and_carries_labels` |
 | Data in the names of DNS queries | `dns_answers_give_rules_and_labels` |
-| Traffic while the agent restarts | `TestRestart`, `TestMigration` |
+| Traffic while the agent restarts, and an upgrade after a rollback | `TestRestart`, `TestMigration`, `TestLoadAfterRollback` |
 
 If you find a new method, don't open a public issue. Follow [SECURITY.md](../../SECURITY.md).
 

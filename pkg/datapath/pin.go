@@ -15,6 +15,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,6 +46,7 @@ type transaction struct {
 	done   []func() error
 	copies []mapCopy
 	links  map[string]bool // names that apply wrote
+	used   map[string]bool // names of the maps that the earlier programs use
 }
 
 func newTransaction(dir string) (*transaction, error) {
@@ -61,7 +63,7 @@ func newTransaction(dir string) (*transaction, error) {
 	if err := recoverPins(dir, first); err != nil {
 		return nil, fmt.Errorf("recovering from an interrupted change: %w", err)
 	}
-	return &transaction{dir: dir, first: first, links: map[string]bool{}}, nil
+	return &transaction{dir: dir, first: first, links: map[string]bool{}, used: map[string]bool{}}, nil
 }
 
 // recoverPins ends the commit of an agent that stopped. The labels are the last
@@ -89,7 +91,8 @@ func recoverPins(dir string, first bool) error {
 }
 
 // load creates the programs and maps of spec. It uses the maps in shared and the
-// pinned maps again. If the size of a map changed, it copies the entries.
+// pinned maps again. If the size of a map changed, it copies the entries. A map that no
+// earlier program used starts empty, because no program kept its entries correct.
 func (t *transaction) load(spec *ebpf.CollectionSpec, shared map[string]*ebpf.Map) (*ebpf.Collection, error) {
 	reuse, stale := map[string]*ebpf.Map{}, map[string]*ebpf.Map{}
 	for name, m := range spec.Maps {
@@ -109,7 +112,7 @@ func (t *transaction) load(spec *ebpf.CollectionSpec, shared map[string]*ebpf.Ma
 		}
 		t.finally(pinned.Close)
 		m.MaxEntries = max(m.MaxEntries, pinned.MaxEntries())
-		if m.Compatible(pinned) == nil {
+		if t.keeps(name) && m.Compatible(pinned) == nil {
 			reuse[name] = pinned
 		} else {
 			stale[name] = pinned
@@ -161,6 +164,13 @@ func (t *transaction) pinMap(name string, m, old *ebpf.Map) error {
 	pin := path
 	if old != nil {
 		pin += nextSuffix
+		if !t.keeps(name) {
+			// The next Load must not find the old entries, also if this one fails.
+			if err := m.Pin(pin); err != nil {
+				return err
+			}
+			return os.Rename(pin, path)
+		}
 		c, err := newMapCopy(name, old, m)
 		if err != nil {
 			return err
@@ -178,6 +188,65 @@ func (t *transaction) pinMap(name string, m, old *ebpf.Map) error {
 	}
 	t.undo = append(t.undo, func() error { return os.Remove(pin) })
 	return nil
+}
+
+// findMaps finds the maps that the programs of the links and the pinned programs use. An older
+// agent removes the links that it does not know, but it keeps their maps. The name is
+// sufficient: after an interrupted change, a program can use a map whose pin has a newer map.
+func (t *transaction) findMaps(links map[string]*link.Info) error {
+	find := func(p *ebpf.Program, err error) (names []string, _ error) {
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = p.Close() }()
+		program, err := p.Info()
+		if err != nil {
+			return nil, err
+		}
+		ids, _ := program.MapIDs()
+		for _, id := range ids {
+			m, err := ebpf.NewMapFromID(id)
+			if err != nil {
+				return nil, err
+			}
+			info, err := m.Info()
+			if err := errors.Join(err, m.Close()); err != nil {
+				return nil, err
+			}
+			t.used[info.Name] = true
+			names = append(names, info.Name)
+		}
+		return names, nil
+	}
+	counts := true // file_open counts the files of volumes
+	for name, info := range links {
+		names, err := find(ebpf.NewProgramFromID(info.Program))
+		if err != nil {
+			return fmt.Errorf("reading the maps of the link %s: %w", name, err)
+		}
+		counts = counts && (name != coreProgFileOpen || slices.Contains(names, coreMapVolumeLimits))
+	}
+	pins, err := filepath.Glob(filepath.Join(t.dir, programDir, "*"))
+	if err != nil {
+		return err
+	}
+	for _, pin := range pins {
+		if _, err := find(ebpf.LoadPinnedProgram(pin, nil)); err != nil {
+			return fmt.Errorf("reading the maps of %s: %w", pin, err)
+		}
+	}
+	if !counts { // An older agent stopped before it replaced the other programs.
+		for _, name := range []string{coreMapFiles, coreMapWriters, coreMapLimits, coreMapVolumeLimits} {
+			delete(t.used, name)
+		}
+	}
+	return nil
+}
+
+// keeps reports whether the entries of an earlier map are correct. A program of a pod uses
+// the listeners, and a node can have none. The kernel removes a socket that closes.
+func (t *transaction) keeps(name string) bool {
+	return t.used[name[:min(len(name), unix.BPF_OBJ_NAME_LEN-1)]] || name == coreMapListeners
 }
 
 // pinProgram pins a program that has no link.
