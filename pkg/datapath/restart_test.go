@@ -433,19 +433,27 @@ func TestMigrationToLongerLabels(t *testing.T) {
 	}
 }
 
-// released has the layout of each map of the version 0.4.0-beta.1.
+// released has the layout of each map of the version 0.5.0.
 var released = map[string]ebpf.MapSpec{
+	coreMapBorders:        {Type: ebpf.Hash, KeySize: 32, ValueSize: 24, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapClients:        {Type: ebpf.LRUHash, KeySize: 8, ValueSize: 8},
 	coreMapDatagrams:      {Type: ebpf.TaskStorage, KeySize: 4, ValueSize: 8, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapEvents:         {Type: ebpf.RingBuf},
+	coreMapFiles:          {Type: ebpf.Hash, KeySize: 8, ValueSize: 8, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapFlowLabels:     {Type: ebpf.Hash, KeySize: 16, ValueSize: 24, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapFlows:          {Type: ebpf.Hash, KeySize: 32, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapFqdnRules:      {Type: ebpf.LPMTrie, KeySize: 28, ValueSize: 96, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapGuestListeners: {Type: ebpf.SockHash, KeySize: 20, ValueSize: 4},
 	coreMapHeartbeat:      {Type: ebpf.Array, KeySize: 4, ValueSize: 8, Flags: unix.BPF_F_MMAPABLE},
+	coreMapHeld:           {Type: ebpf.Hash, KeySize: 16, ValueSize: 24, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapHolds:          {Type: ebpf.RingBuf},
+	coreMapKeys:           {Type: ebpf.Hash, KeySize: 8, ValueSize: 24, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapLabels:         {Type: ebpf.Array, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_MMAPABLE},
+	coreMapLimits:         {Type: ebpf.Array, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_MMAPABLE},
 	coreMapListeners:      {Type: ebpf.SockHash, KeySize: 16, ValueSize: 4},
 	coreMapLostEvents:     {Type: ebpf.Array, KeySize: 4, ValueSize: 8},
 	coreMapMoves:          {Type: ebpf.Array, KeySize: 4, ValueSize: 4},
+	coreMapOpenBorders:    {Type: ebpf.Hash, KeySize: 8, ValueSize: 4, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapPeers:          {Type: ebpf.Hash, KeySize: 16, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapPods:           {Type: ebpf.Hash, KeySize: 8, ValueSize: 16},
 	coreMapProxied:        {Type: ebpf.SkStorage, KeySize: 4, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC | unix.BPF_F_CLONE},
@@ -456,7 +464,9 @@ var released = map[string]ebpf.MapSpec{
 	coreMapTasks:          {Type: ebpf.Hash, KeySize: 8, ValueSize: 40, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapThrottle:       {Type: ebpf.LRUHash, KeySize: 32, ValueSize: 8},
 	coreMapUnixSocks:      {Type: ebpf.Hash, KeySize: 8, ValueSize: 16, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapVolumeLimits:   {Type: ebpf.Hash, KeySize: 16, ValueSize: 40, Flags: unix.BPF_F_NO_PREALLOC},
 	coreMapVolumes:        {Type: ebpf.Hash, KeySize: 16, ValueSize: 16, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapWriters:        {Type: ebpf.Hash, KeySize: 8, ValueSize: 24, Flags: unix.BPF_F_NO_PREALLOC},
 	geneveMapGeneveKeys:   {Type: ebpf.Hash, KeySize: 4, ValueSize: 32},
 	geneveMapOptionBuffer: {Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 284},
 }
