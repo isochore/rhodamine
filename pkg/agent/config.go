@@ -78,10 +78,21 @@ func newConfig(resources map[string]*pb.Resource) *config {
 	return c
 }
 
+// anyClaim is the claim of a pod whose volumes are not known. All guards for claims apply.
+const anyClaim = "*"
+
+// own returns the configuration that the controller sent for a pod, or nil. A static pod
+// has a different UID in the API, but the same name.
+func (c *config) own(s *sandbox) *pb.Pod {
+	if p := c.pods[s.uid]; p != nil || !s.static {
+		return p
+	}
+	return c.namesakes[s.namespace+"/"+s.name]
+}
+
 // resolve returns the configuration of a pod on this node, or nil if the pod
 // must wait. A nil c means that the agent has no configuration yet. expected tells
-// that the controller can still send the pod. A static pod has a different UID in the
-// API, but the same name.
+// that the controller can still send the pod.
 func (c *config) resolve(s *sandbox, bootstrap []string, expected bool) *pb.Pod {
 	own := &pb.Pod{Uid: s.uid, Namespace: s.namespace, Name: s.name}
 	if c == nil {
@@ -90,10 +101,7 @@ func (c *config) resolve(s *sandbox, bootstrap []string, expected bool) *pb.Pod 
 		}
 		return nil
 	}
-	if p := c.pods[s.uid]; p != nil {
-		return p
-	}
-	if p := c.namesakes[s.namespace+"/"+s.name]; p != nil && s.static {
+	if p := c.own(s); p != nil {
 		return p
 	}
 	d := c.defaults[s.namespace]
@@ -109,7 +117,7 @@ func (c *config) resolve(s *sandbox, bootstrap []string, expected bool) *pb.Pod 
 	if d.PolicySet == "" {
 		return nil
 	}
-	own.PolicySet, own.Initial = d.PolicySet, d.Initial
+	own.PolicySet, own.Initial, own.Claims = d.PolicySet, d.Initial, map[string]string{anyClaim: ""}
 	return own
 }
 

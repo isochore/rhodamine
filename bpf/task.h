@@ -13,6 +13,7 @@
 /* The initiator of a connection from the proxy with data that lost its label. */
 #define INITIATOR_LOST (~0ULL)
 
+#define CLONE_FILES 0x400
 #define CLONE_THREAD 0x10000
 #define MAY_READ 4
 #define SIGKILL 9
@@ -65,9 +66,14 @@ static __always_inline void end_fork(const struct task_struct *child)
 static __always_inline int join_task(const struct subject *s, struct task *t, const struct label *src,
 				     const struct remote *from, __u32 pid)
 {
-	if (join(&t->label, src) < 0)
+	limit_kinds *limits = slot_limits(s->pod.slot);
+
+	if (!limits || (!is_below(src, &t->label) && is_refused(s->cgroup_id, limits, src, from, pid)) ||
+	    join(&t->label, src) < 0)
 		return -1;
 	full_barrier();
+	if (is_refused(s->cgroup_id, limits, src, from, pid))
+		return -1;
 	return READ_ONCE(t->exposed) ? join_pod(s, src, from, 0, pid) : 0;
 }
 
@@ -107,10 +113,13 @@ static __always_inline bool expose_current(const struct subject *s)
 static __always_inline int assign_received(const struct subject *s, struct task_sock *t, const struct label *src,
 					   const struct remote *from)
 {
+	limit_kinds *limits = slot_limits(s->pod.slot);
 	struct task *task;
 	__u64 reader;
 
-	if (join(&t->received, src) < 0)
+	/* Without this, the process could not read the other data of the socket. */
+	if (!limits || (!is_below(src, &t->received) && is_refused(s->cgroup_id, limits, src, from, 0)) ||
+	    join(&t->received, src) < 0)
 		return -1;
 	full_barrier();
 	if (READ_ONCE(t->flags) & TASK_SOCK_SHARED)

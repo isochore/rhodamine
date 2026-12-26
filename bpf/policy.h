@@ -335,11 +335,49 @@ static __always_inline void report_unregistered(const struct subject *s, const s
 	emit(&r);
 }
 
-/* Joins input that has no lease. Returns -1 if the join is not complete. */
-static __always_inline int join_pod(const struct subject *s, const struct label *src, const struct remote *from,
-				    __u32 rule, __u32 pid)
+/* Returns true if a guard of a volume can refuse data for the pod. */
+static __always_inline bool refuses_data(const struct subject *s)
 {
-	struct pod_label *l = slot_label(s->pod.slot);
+	struct writer *w = bpf_map_lookup_elem(&writers, &s->cgroup_id);
+
+	return w && w->enforced;
+}
+
+/*
+ * Returns true if data with the label l must not be in a pod that can write to a guarded
+ * volume. A program writes the first of these two values, calls full_barrier, and then
+ * reads the second one: the label of the subject, and the limits. If the label becomes
+ * higher while a process opens a file, one of the two programs thus refuses. The function is
+ * global, so the verifier checks it one time and does not follow each result.
+ */
+__noinline int is_refused(__u64 cgroup_id, const limit_kinds *limits, const struct label *l,
+			  const struct remote *remote, __u32 pid)
+{
+	if (!limits || !l || !remote)
+		return true;
+	for (int kind = LIMIT_ENFORCE; kind < LIMIT_KINDS; kind++) {
+		if (exceeds(l, &(*limits)[kind])) {
+			struct report r = {
+				.cgroup_id = cgroup_id,
+				.label = l,
+				.remote = remote,
+				.rule = (*limits)[kind].rule,
+				.pid = pid,
+				.kind = EVENT_VIOLATION,
+				.blocked = kind == LIMIT_ENFORCE,
+			};
+
+			emit(&r);
+			return kind == LIMIT_ENFORCE;
+		}
+	}
+	return false;
+}
+
+/* Joins input that has no lease, also over the limits. Returns -1 if the join is not complete. */
+static __always_inline int raise_pod(const struct subject *s, struct pod_label *l, const struct label *src,
+				     const struct remote *from, __u32 rule, __u32 pid)
+{
 	struct label now = bottom;
 	struct report r = {
 		.cgroup_id = s->cgroup_id,
@@ -351,7 +389,7 @@ static __always_inline int join_pod(const struct subject *s, const struct label 
 	};
 	int changed;
 
-	if (!l || join(&l->direct, src) < 0)
+	if (join(&l->direct, src) < 0)
 		return -1;
 	changed = join(&l->all, src);
 	if (changed > 0) {
@@ -359,4 +397,21 @@ static __always_inline int join_pod(const struct subject *s, const struct label 
 		emit(&r);
 	}
 	return changed < 0 ? -1 : 0;
+}
+
+/*
+ * Joins input that has no lease. Returns -1 if the pod must not get the data. A limit applies
+ * also if the label stays the same: a refused join can have changed the label before.
+ */
+static __always_inline int join_pod(const struct subject *s, const struct label *src, const struct remote *from,
+				    __u32 rule, __u32 pid)
+{
+	struct pod_label *l = slot_label(s->pod.slot);
+	limit_kinds *limits = slot_limits(s->pod.slot);
+
+	if (!l || !limits || (!is_below(src, &l->all) && is_refused(s->cgroup_id, limits, src, from, pid)) ||
+	    raise_pod(s, l, src, from, rule, pid))
+		return -1;
+	full_barrier();
+	return is_refused(s->cgroup_id, limits, src, from, pid) ? -1 : 0;
 }

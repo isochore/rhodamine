@@ -117,6 +117,23 @@ type coreLabel struct {
 	Compartments uint64
 }
 
+type coreLimit struct {
+	_         structs.HostLayout
+	Secrecy   uint8
+	Integrity uint8
+	Pad       [2]uint8
+	Rule      uint32
+	Denied    uint64
+}
+
+type coreLimitKind uint32
+
+const (
+	coreLimitKindLIMIT_ENFORCE coreLimitKind = 0
+	coreLimitKindLIMIT_AUDIT   coreLimitKind = 1
+	coreLimitKindLIMIT_KINDS   coreLimitKind = 2
+)
+
 type coreLockedState struct {
 	_     structs.HostLayout
 	State struct {
@@ -262,6 +279,44 @@ type coreVolumeKey struct {
 	Pad      uint32
 }
 
+type coreVolumeLimits struct {
+	_      structs.HostLayout
+	Limits [2]coreLimit
+	Lock   struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Pad uint32
+}
+
+type coreWriter struct {
+	_      structs.HostLayout
+	Files  uint32
+	Always uint32
+	Lock   struct {
+		_   structs.HostLayout
+		Val uint32
+	}
+	Enforced uint32
+	Slot     uint32
+	LimitsId uint32
+}
+
+type coreWriterChange struct {
+	_        structs.HostLayout
+	CgroupId uint64
+	Always   uint32
+	LimitsId uint32
+	Limits   [2]struct {
+		_         structs.HostLayout
+		Secrecy   uint8
+		Integrity uint8
+		Pad       [2]uint8
+		Rule      uint32
+		Denied    uint64
+	}
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
@@ -269,12 +324,14 @@ const (
 	coreMapClients             = "clients"
 	coreMapDatagrams           = "datagrams"
 	coreMapEvents              = "events"
+	coreMapFiles               = "files"
 	coreMapFlowLabels          = "flow_labels"
 	coreMapFlows               = "flows"
 	coreMapFqdnRules           = "fqdn_rules"
 	coreMapHeartbeat           = "heartbeat"
 	coreMapKeys                = "keys"
 	coreMapLabels              = "labels"
+	coreMapLimits              = "limits"
 	coreMapListeners           = "listeners"
 	coreMapLostEvents          = "lost_events"
 	coreMapMoves               = "moves"
@@ -288,21 +345,43 @@ const (
 	coreMapTasks               = "tasks"
 	coreMapThrottle            = "throttle"
 	coreMapUnixSocks           = "unix_socks"
+	coreMapVolumeLimits        = "volume_limits"
 	coreMapVolumes             = "volumes"
+	coreMapWriters             = "writers"
 	coreProgChangePeer         = "change_peer"
 	coreProgChangePod          = "change_pod"
+	coreProgChangeWriter       = "change_writer"
 	coreProgConnect4           = "connect4"
 	coreProgConnect6           = "connect6"
 	coreProgCopyPages          = "copy_pages"
 	coreProgEgress             = "egress"
+	coreProgFileFree           = "file_free"
+	coreProgFileIoctl          = "file_ioctl"
+	coreProgFileIoctlCompat    = "file_ioctl_compat"
 	coreProgFileOpen           = "file_open"
 	coreProgFilePermission     = "file_permission"
+	coreProgFileReceive        = "file_receive"
 	coreProgGetpeername4       = "getpeername4"
 	coreProgGetpeername6       = "getpeername6"
 	coreProgIngress            = "ingress"
+	coreProgInodeCreate        = "inode_create"
+	coreProgInodeFileSetattr   = "inode_file_setattr"
+	coreProgInodeLink          = "inode_link"
+	coreProgInodeMkdir         = "inode_mkdir"
+	coreProgInodeMknod         = "inode_mknod"
+	coreProgInodeRemoveAcl     = "inode_remove_acl"
+	coreProgInodeRemovexattr   = "inode_removexattr"
+	coreProgInodeRename        = "inode_rename"
+	coreProgInodeRmdir         = "inode_rmdir"
+	coreProgInodeSetAcl        = "inode_set_acl"
+	coreProgInodeSetattr       = "inode_setattr"
+	coreProgInodeSetxattr      = "inode_setxattr"
+	coreProgInodeSymlink       = "inode_symlink"
+	coreProgInodeUnlink        = "inode_unlink"
 	coreProgKeyAlloc           = "key_alloc"
 	coreProgKeyFree            = "key_free"
 	coreProgKeyPermission      = "key_permission"
+	coreProgMmapFile           = "mmap_file"
 	coreProgMoveCompartments   = "move_compartments"
 	coreProgNodeClient         = "node_client"
 	coreProgProcessExit        = "process_exit"
@@ -334,18 +413,22 @@ const (
 	coreVarChangedPeer         = "changed_peer"
 	coreVarChangedPod          = "changed_pod"
 	coreVarChangedPodId        = "changed_pod_id"
+	coreVarChangedWriter       = "changed_writer"
 	coreVarGeneveReads         = "geneve_reads"
 	coreVarGeneveSends         = "geneve_sends"
 	coreVarHostNetns           = "host_netns"
 	coreVarKubepodsId          = "kubepods_id"
 	coreVarKubepodsLevel       = "kubepods_level"
+	coreVarMmapHasReqprot      = "mmap_has_reqprot"
 	coreVarMovedBits           = "moved_bits"
+	coreVarSetattrHasIdmap     = "setattr_has_idmap"
 	coreVarSkipsTracing        = "skips_tracing"
 	coreVarUnusedEvent         = "unused_event"
 	coreVarUnusedEventKind     = "unused_event_kind"
 	coreVarUnusedFlowDirection = "unused_flow_direction"
 	coreVarUnusedFlowKeys      = "unused_flow_keys"
 	coreVarUnusedGuardKind     = "unused_guard_kind"
+	coreVarUnusedLimitKind     = "unused_limit_kind"
 	coreVarUnusedPeerFlag      = "unused_peer_flag"
 	coreVarUnusedPodFlag       = "unused_pod_flag"
 	coreVarUnusedRemote        = "unused_remote"
@@ -397,18 +480,38 @@ type coreSpecs struct {
 type coreProgramSpecs struct {
 	ChangePeer        *ebpf.ProgramSpec `ebpf:"change_peer"`
 	ChangePod         *ebpf.ProgramSpec `ebpf:"change_pod"`
+	ChangeWriter      *ebpf.ProgramSpec `ebpf:"change_writer"`
 	Connect4          *ebpf.ProgramSpec `ebpf:"connect4"`
 	Connect6          *ebpf.ProgramSpec `ebpf:"connect6"`
 	CopyPages         *ebpf.ProgramSpec `ebpf:"copy_pages"`
 	Egress            *ebpf.ProgramSpec `ebpf:"egress"`
+	FileFree          *ebpf.ProgramSpec `ebpf:"file_free"`
+	FileIoctl         *ebpf.ProgramSpec `ebpf:"file_ioctl"`
+	FileIoctlCompat   *ebpf.ProgramSpec `ebpf:"file_ioctl_compat"`
 	FileOpen          *ebpf.ProgramSpec `ebpf:"file_open"`
 	FilePermission    *ebpf.ProgramSpec `ebpf:"file_permission"`
+	FileReceive       *ebpf.ProgramSpec `ebpf:"file_receive"`
 	Getpeername4      *ebpf.ProgramSpec `ebpf:"getpeername4"`
 	Getpeername6      *ebpf.ProgramSpec `ebpf:"getpeername6"`
 	Ingress           *ebpf.ProgramSpec `ebpf:"ingress"`
+	InodeCreate       *ebpf.ProgramSpec `ebpf:"inode_create"`
+	InodeFileSetattr  *ebpf.ProgramSpec `ebpf:"inode_file_setattr"`
+	InodeLink         *ebpf.ProgramSpec `ebpf:"inode_link"`
+	InodeMkdir        *ebpf.ProgramSpec `ebpf:"inode_mkdir"`
+	InodeMknod        *ebpf.ProgramSpec `ebpf:"inode_mknod"`
+	InodeRemoveAcl    *ebpf.ProgramSpec `ebpf:"inode_remove_acl"`
+	InodeRemovexattr  *ebpf.ProgramSpec `ebpf:"inode_removexattr"`
+	InodeRename       *ebpf.ProgramSpec `ebpf:"inode_rename"`
+	InodeRmdir        *ebpf.ProgramSpec `ebpf:"inode_rmdir"`
+	InodeSetAcl       *ebpf.ProgramSpec `ebpf:"inode_set_acl"`
+	InodeSetattr      *ebpf.ProgramSpec `ebpf:"inode_setattr"`
+	InodeSetxattr     *ebpf.ProgramSpec `ebpf:"inode_setxattr"`
+	InodeSymlink      *ebpf.ProgramSpec `ebpf:"inode_symlink"`
+	InodeUnlink       *ebpf.ProgramSpec `ebpf:"inode_unlink"`
 	KeyAlloc          *ebpf.ProgramSpec `ebpf:"key_alloc"`
 	KeyFree           *ebpf.ProgramSpec `ebpf:"key_free"`
 	KeyPermission     *ebpf.ProgramSpec `ebpf:"key_permission"`
+	MmapFile          *ebpf.ProgramSpec `ebpf:"mmap_file"`
 	MoveCompartments  *ebpf.ProgramSpec `ebpf:"move_compartments"`
 	NodeClient        *ebpf.ProgramSpec `ebpf:"node_client"`
 	ProcessExit       *ebpf.ProgramSpec `ebpf:"process_exit"`
@@ -441,29 +544,33 @@ type coreProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type coreMapSpecs struct {
-	Clients    *ebpf.MapSpec `ebpf:"clients"`
-	Datagrams  *ebpf.MapSpec `ebpf:"datagrams"`
-	Events     *ebpf.MapSpec `ebpf:"events"`
-	FlowLabels *ebpf.MapSpec `ebpf:"flow_labels"`
-	Flows      *ebpf.MapSpec `ebpf:"flows"`
-	FqdnRules  *ebpf.MapSpec `ebpf:"fqdn_rules"`
-	Heartbeat  *ebpf.MapSpec `ebpf:"heartbeat"`
-	Keys       *ebpf.MapSpec `ebpf:"keys"`
-	Labels     *ebpf.MapSpec `ebpf:"labels"`
-	Listeners  *ebpf.MapSpec `ebpf:"listeners"`
-	LostEvents *ebpf.MapSpec `ebpf:"lost_events"`
-	Moves      *ebpf.MapSpec `ebpf:"moves"`
-	Peers      *ebpf.MapSpec `ebpf:"peers"`
-	Pods       *ebpf.MapSpec `ebpf:"pods"`
-	Proxied    *ebpf.MapSpec `ebpf:"proxied"`
-	Rules      *ebpf.MapSpec `ebpf:"rules"`
-	Sends      *ebpf.MapSpec `ebpf:"sends"`
-	Socks      *ebpf.MapSpec `ebpf:"socks"`
-	TaskSocks  *ebpf.MapSpec `ebpf:"task_socks"`
-	Tasks      *ebpf.MapSpec `ebpf:"tasks"`
-	Throttle   *ebpf.MapSpec `ebpf:"throttle"`
-	UnixSocks  *ebpf.MapSpec `ebpf:"unix_socks"`
-	Volumes    *ebpf.MapSpec `ebpf:"volumes"`
+	Clients      *ebpf.MapSpec `ebpf:"clients"`
+	Datagrams    *ebpf.MapSpec `ebpf:"datagrams"`
+	Events       *ebpf.MapSpec `ebpf:"events"`
+	Files        *ebpf.MapSpec `ebpf:"files"`
+	FlowLabels   *ebpf.MapSpec `ebpf:"flow_labels"`
+	Flows        *ebpf.MapSpec `ebpf:"flows"`
+	FqdnRules    *ebpf.MapSpec `ebpf:"fqdn_rules"`
+	Heartbeat    *ebpf.MapSpec `ebpf:"heartbeat"`
+	Keys         *ebpf.MapSpec `ebpf:"keys"`
+	Labels       *ebpf.MapSpec `ebpf:"labels"`
+	Limits       *ebpf.MapSpec `ebpf:"limits"`
+	Listeners    *ebpf.MapSpec `ebpf:"listeners"`
+	LostEvents   *ebpf.MapSpec `ebpf:"lost_events"`
+	Moves        *ebpf.MapSpec `ebpf:"moves"`
+	Peers        *ebpf.MapSpec `ebpf:"peers"`
+	Pods         *ebpf.MapSpec `ebpf:"pods"`
+	Proxied      *ebpf.MapSpec `ebpf:"proxied"`
+	Rules        *ebpf.MapSpec `ebpf:"rules"`
+	Sends        *ebpf.MapSpec `ebpf:"sends"`
+	Socks        *ebpf.MapSpec `ebpf:"socks"`
+	TaskSocks    *ebpf.MapSpec `ebpf:"task_socks"`
+	Tasks        *ebpf.MapSpec `ebpf:"tasks"`
+	Throttle     *ebpf.MapSpec `ebpf:"throttle"`
+	UnixSocks    *ebpf.MapSpec `ebpf:"unix_socks"`
+	VolumeLimits *ebpf.MapSpec `ebpf:"volume_limits"`
+	Volumes      *ebpf.MapSpec `ebpf:"volumes"`
+	Writers      *ebpf.MapSpec `ebpf:"writers"`
 }
 
 // coreVariableSpecs contains global variables before they are loaded into the kernel.
@@ -475,18 +582,22 @@ type coreVariableSpecs struct {
 	ChangedPeer         *ebpf.VariableSpec `ebpf:"changed_peer"`
 	ChangedPod          *ebpf.VariableSpec `ebpf:"changed_pod"`
 	ChangedPodId        *ebpf.VariableSpec `ebpf:"changed_pod_id"`
+	ChangedWriter       *ebpf.VariableSpec `ebpf:"changed_writer"`
 	GeneveReads         *ebpf.VariableSpec `ebpf:"geneve_reads"`
 	GeneveSends         *ebpf.VariableSpec `ebpf:"geneve_sends"`
 	HostNetns           *ebpf.VariableSpec `ebpf:"host_netns"`
 	KubepodsId          *ebpf.VariableSpec `ebpf:"kubepods_id"`
 	KubepodsLevel       *ebpf.VariableSpec `ebpf:"kubepods_level"`
+	MmapHasReqprot      *ebpf.VariableSpec `ebpf:"mmap_has_reqprot"`
 	MovedBits           *ebpf.VariableSpec `ebpf:"moved_bits"`
+	SetattrHasIdmap     *ebpf.VariableSpec `ebpf:"setattr_has_idmap"`
 	SkipsTracing        *ebpf.VariableSpec `ebpf:"skips_tracing"`
 	UnusedEvent         *ebpf.VariableSpec `ebpf:"unused_event"`
 	UnusedEventKind     *ebpf.VariableSpec `ebpf:"unused_event_kind"`
 	UnusedFlowDirection *ebpf.VariableSpec `ebpf:"unused_flow_direction"`
 	UnusedFlowKeys      *ebpf.VariableSpec `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.VariableSpec `ebpf:"unused_guard_kind"`
+	UnusedLimitKind     *ebpf.VariableSpec `ebpf:"unused_limit_kind"`
 	UnusedPeerFlag      *ebpf.VariableSpec `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.VariableSpec `ebpf:"unused_pod_flag"`
 	UnusedRemote        *ebpf.VariableSpec `ebpf:"unused_remote"`
@@ -514,29 +625,33 @@ func (o *coreObjects) Close() error {
 //
 // It can be passed to loadCoreObjects or ebpf.CollectionSpec.LoadAndAssign.
 type coreMaps struct {
-	Clients    *ebpf.Map `ebpf:"clients"`
-	Datagrams  *ebpf.Map `ebpf:"datagrams"`
-	Events     *ebpf.Map `ebpf:"events"`
-	FlowLabels *ebpf.Map `ebpf:"flow_labels"`
-	Flows      *ebpf.Map `ebpf:"flows"`
-	FqdnRules  *ebpf.Map `ebpf:"fqdn_rules"`
-	Heartbeat  *ebpf.Map `ebpf:"heartbeat"`
-	Keys       *ebpf.Map `ebpf:"keys"`
-	Labels     *ebpf.Map `ebpf:"labels"`
-	Listeners  *ebpf.Map `ebpf:"listeners"`
-	LostEvents *ebpf.Map `ebpf:"lost_events"`
-	Moves      *ebpf.Map `ebpf:"moves"`
-	Peers      *ebpf.Map `ebpf:"peers"`
-	Pods       *ebpf.Map `ebpf:"pods"`
-	Proxied    *ebpf.Map `ebpf:"proxied"`
-	Rules      *ebpf.Map `ebpf:"rules"`
-	Sends      *ebpf.Map `ebpf:"sends"`
-	Socks      *ebpf.Map `ebpf:"socks"`
-	TaskSocks  *ebpf.Map `ebpf:"task_socks"`
-	Tasks      *ebpf.Map `ebpf:"tasks"`
-	Throttle   *ebpf.Map `ebpf:"throttle"`
-	UnixSocks  *ebpf.Map `ebpf:"unix_socks"`
-	Volumes    *ebpf.Map `ebpf:"volumes"`
+	Clients      *ebpf.Map `ebpf:"clients"`
+	Datagrams    *ebpf.Map `ebpf:"datagrams"`
+	Events       *ebpf.Map `ebpf:"events"`
+	Files        *ebpf.Map `ebpf:"files"`
+	FlowLabels   *ebpf.Map `ebpf:"flow_labels"`
+	Flows        *ebpf.Map `ebpf:"flows"`
+	FqdnRules    *ebpf.Map `ebpf:"fqdn_rules"`
+	Heartbeat    *ebpf.Map `ebpf:"heartbeat"`
+	Keys         *ebpf.Map `ebpf:"keys"`
+	Labels       *ebpf.Map `ebpf:"labels"`
+	Limits       *ebpf.Map `ebpf:"limits"`
+	Listeners    *ebpf.Map `ebpf:"listeners"`
+	LostEvents   *ebpf.Map `ebpf:"lost_events"`
+	Moves        *ebpf.Map `ebpf:"moves"`
+	Peers        *ebpf.Map `ebpf:"peers"`
+	Pods         *ebpf.Map `ebpf:"pods"`
+	Proxied      *ebpf.Map `ebpf:"proxied"`
+	Rules        *ebpf.Map `ebpf:"rules"`
+	Sends        *ebpf.Map `ebpf:"sends"`
+	Socks        *ebpf.Map `ebpf:"socks"`
+	TaskSocks    *ebpf.Map `ebpf:"task_socks"`
+	Tasks        *ebpf.Map `ebpf:"tasks"`
+	Throttle     *ebpf.Map `ebpf:"throttle"`
+	UnixSocks    *ebpf.Map `ebpf:"unix_socks"`
+	VolumeLimits *ebpf.Map `ebpf:"volume_limits"`
+	Volumes      *ebpf.Map `ebpf:"volumes"`
+	Writers      *ebpf.Map `ebpf:"writers"`
 }
 
 func (m *coreMaps) Close() error {
@@ -544,12 +659,14 @@ func (m *coreMaps) Close() error {
 		m.Clients,
 		m.Datagrams,
 		m.Events,
+		m.Files,
 		m.FlowLabels,
 		m.Flows,
 		m.FqdnRules,
 		m.Heartbeat,
 		m.Keys,
 		m.Labels,
+		m.Limits,
 		m.Listeners,
 		m.LostEvents,
 		m.Moves,
@@ -563,7 +680,9 @@ func (m *coreMaps) Close() error {
 		m.Tasks,
 		m.Throttle,
 		m.UnixSocks,
+		m.VolumeLimits,
 		m.Volumes,
+		m.Writers,
 	)
 }
 
@@ -576,18 +695,22 @@ type coreVariables struct {
 	ChangedPeer         *ebpf.Variable `ebpf:"changed_peer"`
 	ChangedPod          *ebpf.Variable `ebpf:"changed_pod"`
 	ChangedPodId        *ebpf.Variable `ebpf:"changed_pod_id"`
+	ChangedWriter       *ebpf.Variable `ebpf:"changed_writer"`
 	GeneveReads         *ebpf.Variable `ebpf:"geneve_reads"`
 	GeneveSends         *ebpf.Variable `ebpf:"geneve_sends"`
 	HostNetns           *ebpf.Variable `ebpf:"host_netns"`
 	KubepodsId          *ebpf.Variable `ebpf:"kubepods_id"`
 	KubepodsLevel       *ebpf.Variable `ebpf:"kubepods_level"`
+	MmapHasReqprot      *ebpf.Variable `ebpf:"mmap_has_reqprot"`
 	MovedBits           *ebpf.Variable `ebpf:"moved_bits"`
+	SetattrHasIdmap     *ebpf.Variable `ebpf:"setattr_has_idmap"`
 	SkipsTracing        *ebpf.Variable `ebpf:"skips_tracing"`
 	UnusedEvent         *ebpf.Variable `ebpf:"unused_event"`
 	UnusedEventKind     *ebpf.Variable `ebpf:"unused_event_kind"`
 	UnusedFlowDirection *ebpf.Variable `ebpf:"unused_flow_direction"`
 	UnusedFlowKeys      *ebpf.Variable `ebpf:"unused_flow_keys"`
 	UnusedGuardKind     *ebpf.Variable `ebpf:"unused_guard_kind"`
+	UnusedLimitKind     *ebpf.Variable `ebpf:"unused_limit_kind"`
 	UnusedPeerFlag      *ebpf.Variable `ebpf:"unused_peer_flag"`
 	UnusedPodFlag       *ebpf.Variable `ebpf:"unused_pod_flag"`
 	UnusedRemote        *ebpf.Variable `ebpf:"unused_remote"`
@@ -601,18 +724,38 @@ type coreVariables struct {
 type corePrograms struct {
 	ChangePeer        *ebpf.Program `ebpf:"change_peer"`
 	ChangePod         *ebpf.Program `ebpf:"change_pod"`
+	ChangeWriter      *ebpf.Program `ebpf:"change_writer"`
 	Connect4          *ebpf.Program `ebpf:"connect4"`
 	Connect6          *ebpf.Program `ebpf:"connect6"`
 	CopyPages         *ebpf.Program `ebpf:"copy_pages"`
 	Egress            *ebpf.Program `ebpf:"egress"`
+	FileFree          *ebpf.Program `ebpf:"file_free"`
+	FileIoctl         *ebpf.Program `ebpf:"file_ioctl"`
+	FileIoctlCompat   *ebpf.Program `ebpf:"file_ioctl_compat"`
 	FileOpen          *ebpf.Program `ebpf:"file_open"`
 	FilePermission    *ebpf.Program `ebpf:"file_permission"`
+	FileReceive       *ebpf.Program `ebpf:"file_receive"`
 	Getpeername4      *ebpf.Program `ebpf:"getpeername4"`
 	Getpeername6      *ebpf.Program `ebpf:"getpeername6"`
 	Ingress           *ebpf.Program `ebpf:"ingress"`
+	InodeCreate       *ebpf.Program `ebpf:"inode_create"`
+	InodeFileSetattr  *ebpf.Program `ebpf:"inode_file_setattr"`
+	InodeLink         *ebpf.Program `ebpf:"inode_link"`
+	InodeMkdir        *ebpf.Program `ebpf:"inode_mkdir"`
+	InodeMknod        *ebpf.Program `ebpf:"inode_mknod"`
+	InodeRemoveAcl    *ebpf.Program `ebpf:"inode_remove_acl"`
+	InodeRemovexattr  *ebpf.Program `ebpf:"inode_removexattr"`
+	InodeRename       *ebpf.Program `ebpf:"inode_rename"`
+	InodeRmdir        *ebpf.Program `ebpf:"inode_rmdir"`
+	InodeSetAcl       *ebpf.Program `ebpf:"inode_set_acl"`
+	InodeSetattr      *ebpf.Program `ebpf:"inode_setattr"`
+	InodeSetxattr     *ebpf.Program `ebpf:"inode_setxattr"`
+	InodeSymlink      *ebpf.Program `ebpf:"inode_symlink"`
+	InodeUnlink       *ebpf.Program `ebpf:"inode_unlink"`
 	KeyAlloc          *ebpf.Program `ebpf:"key_alloc"`
 	KeyFree           *ebpf.Program `ebpf:"key_free"`
 	KeyPermission     *ebpf.Program `ebpf:"key_permission"`
+	MmapFile          *ebpf.Program `ebpf:"mmap_file"`
 	MoveCompartments  *ebpf.Program `ebpf:"move_compartments"`
 	NodeClient        *ebpf.Program `ebpf:"node_client"`
 	ProcessExit       *ebpf.Program `ebpf:"process_exit"`
@@ -645,18 +788,38 @@ func (p *corePrograms) Close() error {
 	return _CoreClose(
 		p.ChangePeer,
 		p.ChangePod,
+		p.ChangeWriter,
 		p.Connect4,
 		p.Connect6,
 		p.CopyPages,
 		p.Egress,
+		p.FileFree,
+		p.FileIoctl,
+		p.FileIoctlCompat,
 		p.FileOpen,
 		p.FilePermission,
+		p.FileReceive,
 		p.Getpeername4,
 		p.Getpeername6,
 		p.Ingress,
+		p.InodeCreate,
+		p.InodeFileSetattr,
+		p.InodeLink,
+		p.InodeMkdir,
+		p.InodeMknod,
+		p.InodeRemoveAcl,
+		p.InodeRemovexattr,
+		p.InodeRename,
+		p.InodeRmdir,
+		p.InodeSetAcl,
+		p.InodeSetattr,
+		p.InodeSetxattr,
+		p.InodeSymlink,
+		p.InodeUnlink,
 		p.KeyAlloc,
 		p.KeyFree,
 		p.KeyPermission,
+		p.MmapFile,
 		p.MoveCompartments,
 		p.NodeClient,
 		p.ProcessExit,

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 func TestLint(t *testing.T) {
@@ -50,6 +51,11 @@ func TestLint(t *testing.T) {
 	}
 	unguardedAPI := credential(withTLS(names("api.example.com")), "a")
 	unguardedAPI.Bounds = unguarded.Bounds
+	claims := func(secrecy, integrity int32, patterns ...v1alpha1.ClaimPattern) *v1alpha1.FlowLatticePolicy {
+		g := guard("g", destination{PersistentVolumeClaims: patterns})
+		g.Bounds = v1alpha1.LatticeBounds{MaxSecrecyTier: secrecy, MinIntegrityTier: integrity}
+		return newPolicy("p", nil, g)
+	}
 	untrusted := v1alpha1.LatticeLabel{}
 	secret := v1alpha1.LatticeLabel{SecrecyTier: 128}
 	trusted := v1alpha1.LatticeLabel{IntegrityTier: 128}
@@ -92,6 +98,12 @@ func TestLint(t *testing.T) {
 		{"same_credential", newPolicy("p", nil, credential(withTLS(names("api.example.com")), "a"), credential(withTLS(names("api.example.com")), "a")), nil},
 		{"credential_of_other_port", newPolicy("p", nil, credential(withTLS(destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{443}}), "a"),
 			credential(withTLS(destination{DNSPatterns: []v1alpha1.DNSPattern{"api.example.com"}, Ports: []int32{8443}}), "b")), nil},
+		{"claim", claims(64, 128, "data-*"), nil},
+		{"claim_absent", claims(200, 0, "reports"), nil},
+		{"claim_below_bounds", claims(65, 128, "data-*"), []Code{ClaimBelowBounds}},
+		{"claim_with_higher_integrity", claims(64, 127, "data-0"), []Code{ClaimBelowBounds}},
+		{"claim_above_bounds", claims(63, 128, "*"), []Code{ClaimBelowBounds, ClaimAboveBounds}},
+		{"claim_without_label", claims(1, 255, "scratch"), []Code{ClaimBelowBounds}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,6 +111,10 @@ func TestLint(t *testing.T) {
 				Policies:   []*v1alpha1.FlowLatticePolicy{tt.policy},
 				Dictionary: testDictionary,
 				Settings:   settings(),
+				Claims: map[types.NamespacedName]lattice.Label{
+					{Namespace: "ns", Name: "data-0"}: {Secrecy: 64, Integrity: 128}, {Namespace: "ns", Name: "scratch"}: lattice.Bottom,
+					{Namespace: "other", Name: "reports"}: {Secrecy: 200},
+				},
 				Services: map[types.NamespacedName]Service{{Namespace: "ns", Name: "ledger"}: {
 					Groups: [][]netip.Prefix{{netip.MustParsePrefix("10.2.0.1/32")}}, Ports: []ServicePort{{80, 80, protoTCP, 0}, {443, 443, protoTCP, 0}},
 				}, {Namespace: "ns", Name: "external"}: {Names: []string{"api.example.com"}}},

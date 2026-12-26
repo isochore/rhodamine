@@ -12,6 +12,7 @@ import (
 
 	"github.com/isochore/rhodamine/api/v1alpha1"
 	"github.com/isochore/rhodamine/pkg/lattice"
+	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 func TestAnnotatedLabel(t *testing.T) {
@@ -36,9 +37,9 @@ func TestAnnotatedLabel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, found, err := annotatedLabel(&metav1.ObjectMeta{Annotations: tt.annotations}, dictionary, "secret/ns/a")
+			got, found, err := policy.AnnotatedLabel(&metav1.ObjectMeta{Annotations: tt.annotations}, dictionary, "secret/ns/a")
 			if got != tt.want || found != tt.found || (err != nil) != tt.wantErr {
-				t.Errorf("annotatedLabel(%v) = %+v, %v, %v, want %+v, %v, error %v", tt.annotations, got, found, err, tt.want, tt.found, tt.wantErr)
+				t.Errorf("AnnotatedLabel(%v) = %+v, %v, %v, want %+v, %v, error %v", tt.annotations, got, found, err, tt.want, tt.found, tt.wantErr)
 			}
 		})
 	}
@@ -112,6 +113,23 @@ func TestPodLabels(t *testing.T) {
 				t.Errorf("volumes (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestWritableClaims(t *testing.T) {
+	claimVolume := func(volume, claim string, readOnly bool) corev1.Volume {
+		return corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: readOnly}}}
+	}
+	name := func(n string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: n} }
+	claims := map[types.NamespacedName]claim{name("bound"): {volume: "pv-1"}, name("unbound"): {}, name("pod-scratch"): {volume: "pv-2"}, name("taken"): {volume: "token"}, name("read"): {volume: "pv-3"}}
+	got := writableClaims(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod"}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{
+		claimVolume("a", "bound", false), claimVolume("b", "unbound", false), claimVolume("c", "absent", false), claimVolume("d", "taken", false), claimVolume("e", "read", true),
+		{Name: "scratch", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{}}},
+		{Name: "token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "token"}}},
+	}}}, claims)
+	want := map[string]string{"bound": "pv-1", "unbound": "", "absent": "", "taken": "", "pod-scratch": "pv-2"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("writable claims (-want +got):\n%s", diff)
 	}
 }
 

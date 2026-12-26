@@ -160,6 +160,7 @@ func TestCreateValidation(t *testing.T) {
 		target      = `kubernetesService: {name: settlement-ledger-api, namespace: finance-prod}`
 		methods     = `httpMethods: [POST, PUT, PATCH, DELETE]`
 		sourceMatch = `kubernetesService: {name: claims-postgres, namespace: data-prod}`
+		blocks      = `cidrBlocks: ["0.0.0.0/0", "::/0"]` + "\n      " + `excludeCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]`
 		names       = "dnsPatterns: [api.example.com]"
 		originate   = "tls: {mode: Originate}"
 		selector    = "workloadSelector:\n    matchLabels: {app.kubernetes.io/component: claims-triage-agent}"
@@ -225,6 +226,15 @@ func TestCreateValidation(t *testing.T) {
 		{"policy_field_not_ascii", policy, edit{methods, methods + "\n      jsonFields: [{name: Überweisung}]"}, "jsonFields"},
 		{"policy_field_value_with_space", policy, edit{methods, methods + "\n      jsonFields: [{name: a, values: [\"a b\"]}]"}, "values"},
 		{"policy_field_twice", policy, edit{methods, methods + "\n      jsonFields: [{name: a}, {name: a}]"}, "Duplicate value"},
+		{"policy_claims", policy, edit{blocks, `persistentVolumeClaims: [reports, "data-db-*", "*"]`}, ""},
+		{"policy_claims_in_source", policy, edit{sourceMatch, "persistentVolumeClaims: [reports]"}, "valid only in a sink guard"},
+		{"policy_claims_with_blocks", policy, edit{blocks, blocks + "\n      persistentVolumeClaims: [reports]"}, "must have no other field"},
+		{"policy_claims_with_ports", policy, edit{blocks, "persistentVolumeClaims: [reports]\n      ports: [80]"}, "must have no other field"},
+		{"policy_claims_with_tls", policy, edit{blocks, "persistentVolumeClaims: [reports]\n      tls: {mode: Passthrough}"}, "must have no other field"},
+		{"policy_claims_with_wildcard_at_start", policy, edit{blocks, `persistentVolumeClaims: ["*-db"]`}, "persistentVolumeClaims"},
+		{"policy_claims_upper_case", policy, edit{blocks, "persistentVolumeClaims: [Reports]"}, "persistentVolumeClaims"},
+		{"policy_claims_with_declassifier", policy, edit{target + "\n      " + methods, "persistentVolumeClaims: [reports]"}, "need the action Deny"},
+		{"policy_claims_with_open_failure", policy, edit{blocks, "persistentVolumeClaims: [reports]\n    failureMode: FailOpenWithAlert"}, "need the action Deny"},
 		{"policy_protocol_in_source", policy, edit{sourceMatch, sourceMatch + "\n      protocol: Kafka\n      ports: [9092]"}, ""},
 		{"policy_protocol_with_originate", policy, edit{sourceMatch, sourceMatch + "\n      protocol: Kafka\n      tls: {mode: Originate}"}, "tls.mode Originate needs HTTP"},
 		{"policy_protocol_with_passthrough", policy, edit{sourceMatch, sourceMatch + "\n      protocol: NATS\n      tls: {mode: Passthrough}"}, ""},
@@ -253,6 +263,7 @@ func TestCreateValidation(t *testing.T) {
 		{"credential_with_passthrough", credential, edit{"Originate", "Passthrough"}, "need tls.mode Originate or Intercept"},
 		{"credential_with_blocks", credential, edit{names, names + "\n      cidrBlocks: [160.79.104.0/23]"}, ""},
 		{"credential_of_blocks", credential, edit{names, "cidrBlocks: [160.79.104.0/23]"}, "needs dnsPatterns or kubernetesService"},
+		{"credential_of_claims", credential, edit{names + "\n      " + originate, "persistentVolumeClaims: [reports]"}, "needs dnsPatterns or kubernetesService"},
 		{"credential_of_wildcard", credential, edit{names, `dnsPatterns: ["*.example.com"]`}, "needs exact names"},
 		{"credential_with_methods", credential, edit{names, names + "\n      httpMethods: [GET]"}, "applies to all requests"},
 		{"credential_with_fields", credential, edit{names, names + "\n      jsonFields: [{name: a}]"}, "applies to all requests"},

@@ -57,6 +57,9 @@ type Input struct {
 	// Services has the Services that References returns. Lint does not report absent
 	// Services if the map is nil.
 	Services map[types.NamespacedName]Service
+	// Claims has the labels of the PersistentVolumeClaims in the namespaces of the
+	// policies, and lattice.Bottom for a claim without a label. Only Lint uses it.
+	Claims   map[types.NamespacedName]lattice.Label
 	Settings Settings
 }
 
@@ -207,7 +210,7 @@ func SizeOf(in Input) Size {
 				}
 				out = out.Add(Size{n, ref.NamespacedName, n})
 			}
-			out.Entries += len(d.MCPServers) * 2 * max(1, len(d.Ports))
+			out.Entries += len(d.MCPServers)*2*max(1, len(d.Ports)) + len(d.PersistentVolumeClaims)
 		}
 		for i := range p.Spec.Sources {
 			add(&p.Spec.Sources[i].Match)
@@ -228,6 +231,7 @@ type compiler struct {
 	scratch  big.Int
 	prefixes map[space]marks
 	names    map[space]map[string][]int
+	claims   map[string][]int // by the reversed pattern, for foldNames
 	rules    map[[sha256.Size]byte]uint32
 	set      *pb.PolicySet
 }
@@ -245,6 +249,7 @@ func Compile(in Input) (*pb.PolicySet, error) {
 		in:       in,
 		prefixes: map[space]marks{},
 		names:    map[space]map[string][]int{},
+		claims:   map[string][]int{},
 		rules:    map[[sha256.Size]byte]uint32{},
 		set:      &pb.PolicySet{},
 	}
@@ -262,6 +267,11 @@ func Compile(in Input) (*pb.PolicySet, error) {
 		return nil, err
 	}
 	return c.set, nil
+}
+
+// GuardsClaims reports whether p has a guard for a PersistentVolumeClaim.
+func GuardsClaims(p *v1alpha1.FlowLatticePolicy) bool {
+	return slices.ContainsFunc(p.Spec.SinkGuards, func(g v1alpha1.SinkGuard) bool { return len(g.Target.PersistentVolumeClaims) > 0 })
 }
 
 // Granularity returns the strictest mode of the policies that select a pod.
@@ -395,6 +405,10 @@ func (c *compiler) addItem(p *v1alpha1.FlowLatticePolicy, d *v1alpha1.Destinatio
 		for _, pattern := range d.DNSPatterns {
 			c.addName(s, string(pattern), other)
 		}
+	}
+	for _, pattern := range d.PersistentVolumeClaims {
+		key := reversed(string(pattern))
+		c.claims[key] = append(c.claims[key], index)
 	}
 	for _, ref := range references(p, d, c.in.Settings.ClusterDomain) {
 		c.addService(ref, index, other)
@@ -634,6 +648,16 @@ func (c *compiler) effective(set *big.Int) {
 }
 
 func (c *compiler) emit() error {
+	// The claims come first, so other destinations do not change the numbers of their rules. After such
+	// a change, the agent would apply the bounds of all volumes of a pod again.
+	err := foldNames(c.claims, func(pattern string, items *big.Int) error {
+		claim := &pb.ClaimRule{Pattern: reversed(pattern), Rule: c.rule(items)}
+		c.set.Claims = append(c.set.Claims, claim)
+		return c.grow(claim)
+	})
+	if err != nil {
+		return err
+	}
 	bySpace := func(a, b space) int {
 		return cmp.Or(cmp.Compare(a.port, b.port), cmp.Compare(a.protocol, b.protocol))
 	}

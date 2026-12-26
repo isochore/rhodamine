@@ -66,6 +66,7 @@ A component also ignores a new field if the field is part of a guard. If a polic
 | :--- | :--- |
 | `credential` | It permits all traffic to the destination whose label satisfies the guard, also TLS from the application and other protocols. The server gets the key that the application sends, which can be the key of an attacker. |
 | `jsonFields` | It applies the guard without this condition. A guard without other conditions then applies to all traffic to the destination, and to the DNS queries for its names. If the label of a pod does not satisfy the guard, the pod cannot use the destination. |
+| `persistentVolumeClaims` | It ignores the guard, and applies the other guards of the policy. A pod with a label over the bounds can write to the volume, as without the guard. |
 
 Thus keep the key in the application until the upgrade is complete. Then apply the policy with the `credential`, and remove the key from the application.
 
@@ -118,6 +119,8 @@ If the agent cannot load the new programs, it puts the earlier programs and maps
 
 If a new version changes the layout of a map, the agent makes a new map and copies the entries. The old and the new programs run together until the new map has all labels. A new version can add fields only to the end of a value. If the agent cannot convert a map, it stops with the error `the layout changed from ... to ..., and no conversion exists`, and the earlier programs continue.
 
+The version 0.5.0 has the same layout as 0.4.0-beta.1 for each map that both have. Its new data is in new maps. This upgrade thus copies no map.
+
 A change of a map also ends the open connections of the node that go through the wire proxy. With the chart, each upgrade ends these connections, because the wire proxy stops too.
 
 On a kernel with full or lazy preemption, one operation can lose its label during this copy. [Limits](../limits.md#upgrade-of-rhodamine) describes the condition. This command on a node shows the preemption of the kernel. If it shows no line, the kernel has neither mode:
@@ -154,7 +157,9 @@ Obey these rules:
 
 * Do not apply the CustomResourceDefinitions of the old version. The API server would remove the new fields from the policies that have them.
 * Remove the new fields from your policies before the rollback. The old components [ignore them](#different-versions-at-the-same-time). If you remove a `credential`, the application needs its own key again.
-* If the version that you leave added a field to a map, the old agent cannot read the new map. It stops with the error `no conversion exists`, and the rollback stops at this node. The pods that run keep their labels and their guards. Flows that need the proxy fail, and new pods on the node have no network. The maps `flows`, `flow_labels`, `proxied`, and `socks` do not have this limit, because the agent never copies them.
+* After a rollback from 0.5.0 to 0.4.0-beta.1, the labels and the other guards stay. The old agent removes the programs for the guards of volumes and for the [keys of the kernel](../limits.md#keys-of-the-kernel). After that, a pod with a label over the bounds can write to a volume with a guard. A governed pod can use the keys of a different pod.
+* If you upgrade again after that, the programs do not know the files and the keys from before. The bounds of a volume then apply to all data of each pod that runs already and can write to it. A governed pod cannot use a key from before. To end these effects, delete the pod.
+* If the version that you leave added a field to a map, the old agent cannot read the new map. It stops with the error `no conversion exists`, and the rollback stops at this node. The pods that run keep their labels and their guards. Flows that need the proxy fail, and new pods on the node have no network. The maps `flows`, `flow_labels`, `proxied`, and `socks` do not have this limit, because the agent never copies them. The version 0.5.0 added no field.
 
 For the last case, install the version that you left again, or a corrected version of it. The new pods then get their network, their labels, and their guards. If you must have the old version, [restart the machine](../installation.md#restart-a-machine) of each node. The pinned maps are in the memory of the kernel, so they are then gone.
 

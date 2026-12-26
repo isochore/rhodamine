@@ -157,6 +157,7 @@ func (n *geneveNode) attachOther(t *testing.T, slot uint32, l lattice.Label, anc
 	}
 	shared := maps.Clone(n.core.Maps)
 	delete(shared, coreMapLabels)
+	spec.Maps[coreMapLabels].MaxEntries = n.core.Maps[coreMapLabels].MaxEntries()
 	shared[geneveMapGeneveKeys] = n.geneve.Maps[geneveMapGeneveKeys]
 	pins := &transaction{dir: tempDir(t, bpfFS)}
 	other, err := pins.load(spec, shared)

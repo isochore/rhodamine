@@ -1670,17 +1670,23 @@ func (n *node) volume(p *testPod, mount volumeMount) (open func()) {
 	}
 	return func() {
 		n.t.Helper()
-		cgroup, err := os.Open(filepath.Join(p.cgroup, "container"))
-		if err != nil {
-			n.t.Fatal(err)
-		}
-		defer func() { _ = cgroup.Close() }()
-		c := exec.CommandContext(n.t.Context(), "cat", file)
-		c.SysProcAttr = &unix.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cgroup.Fd())}
-		if out, err := c.CombinedOutput(); err != nil {
+		if out, err := p.command(n.t, "cat", file).CombinedOutput(); err != nil {
 			n.t.Fatalf("reading %s in the pod: %v: %s", file, err, out)
 		}
 	}
+}
+
+// command runs in the cgroup of a container of the pod.
+func (p *testPod) command(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	cgroup, err := os.Open(filepath.Join(p.cgroup, "container"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cgroup.Close() })
+	c := exec.CommandContext(t.Context(), name, args...)
+	c.SysProcAttr = &unix.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cgroup.Fd())}
+	return c
 }
 
 // held returns the entry of a pod, and true if the entry is pending.

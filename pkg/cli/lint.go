@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/lattice"
 	"github.com/isochore/rhodamine/pkg/policy"
 )
 
@@ -43,8 +44,9 @@ func lintCommand(o *options) *cobra.Command {
 
 Without --filename, the command reads the policies from the cluster. With
 --filename, it reads FlowLatticePolicy and CompartmentDictionary objects from
-files and does not need a cluster. Add --from-cluster to use the dictionary and
-the Services of the cluster, and to let the API server validate the files.
+files and does not need a cluster. Add --from-cluster to use the dictionary, the
+Services, and the PersistentVolumeClaims of the cluster, and to let the API
+server validate the files.
 
 The exit status is 1 if there is a finding.`,
 		Example: `  rhodaminectl policy lint -f policy.yaml -f dictionary.yaml
@@ -96,7 +98,7 @@ The exit status is 1 if there is a finding.`,
 	}
 	f := c.Flags()
 	f.StringSliceVarP(&files, "filename", "f", nil, "file with policies and a dictionary; - is the standard input")
-	f.BoolVar(&fromCluster, "from-cluster", false, "with --filename, use the dictionary and the Services of the cluster")
+	f.BoolVar(&fromCluster, "from-cluster", false, "with --filename, use the dictionary, the Services, and the PersistentVolumeClaims of the cluster")
 	f.StringVarP(&namespace, "namespace", "n", "", "read only the policies of this namespace from the cluster")
 	f.StringVar(&clusterDomain, "cluster-domain", "cluster.local", "DNS domain of the cluster")
 	f.StringSliceVar(&internal, "internal-cidrs", policy.DefaultInternalCIDRs, "address blocks that do not get the default external label; use the value of the controller")
@@ -167,9 +169,10 @@ func readPolicies(stdin io.Reader, name string, in *policy.Input) error {
 	}
 }
 
-// completeInput reads the dictionary and the Services from the cluster. It also
-// reads the policies if in has none. If in has policies, the API server
-// validates them, and the result has its errors.
+// completeInput reads the dictionary, the Services, and the labels of the
+// PersistentVolumeClaims from the cluster. It also reads the policies if in has
+// none. If in has policies, the API server validates them, and the result has its
+// errors.
 func completeInput(ctx context.Context, kube client.Client, in *policy.Input, namespace string) ([]finding, error) {
 	var findings []finding
 	if len(in.Policies) == 0 {
@@ -203,7 +206,29 @@ func completeInput(ctx context.Context, kube client.Client, in *policy.Input, na
 			in.Dictionary = d
 		}
 	}
-	return findings, resolveServices(ctx, kube, in)
+	return findings, errors.Join(resolveServices(ctx, kube, in), readClaims(ctx, kube, in))
+}
+
+// readClaims reads the labels of the PersistentVolumeClaims for the policies that need them.
+func readClaims(ctx context.Context, kube client.Client, in *policy.Input) error {
+	in.Claims = map[types.NamespacedName]lattice.Label{}
+	done := map[string]bool{}
+	for _, p := range in.Policies {
+		if done[p.Namespace] || !policy.GuardsClaims(p) {
+			continue
+		}
+		done[p.Namespace] = true
+		var claims corev1.PersistentVolumeClaimList
+		if err := kube.List(ctx, &claims, client.InNamespace(p.Namespace)); err != nil {
+			return fmt.Errorf("listing the PersistentVolumeClaims of the namespace %s: %w", p.Namespace, err)
+		}
+		for i := range claims.Items {
+			c := &claims.Items[i]
+			// The controller reports an annotation that is not valid.
+			in.Claims[client.ObjectKeyFromObject(c)], _, _ = policy.AnnotatedLabel(c, in.Dictionary, c.Name)
+		}
+	}
+	return nil
 }
 
 func resolveServices(ctx context.Context, kube client.Client, in *policy.Input) error {

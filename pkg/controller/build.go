@@ -51,6 +51,7 @@ type stateBuilder struct {
 type compiled struct {
 	inputs   []string
 	services map[types.NamespacedName]policy.Service
+	claims   map[types.NamespacedName]lattice.Label
 
 	resource  *pb.Resource
 	size      int // of the resource, in bytes
@@ -194,7 +195,7 @@ func (b *stateBuilder) build(ctx context.Context, now time.Time) (*state, error)
 		return nil, err
 	}
 	faults := map[string]string{}
-	claims, err := b.listClaims(ctx, dictionary, faults)
+	claims, err := b.listClaims(ctx, o.policies, dictionary, faults)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +322,7 @@ func secretLabels(secrets []metav1.PartialObjectMetadata, d *v1alpha1.Compartmen
 	for i := range secrets {
 		o := &secrets[i]
 		source := "secret/" + o.Namespace + "/" + o.Name
-		label, found, err := annotatedLabel(o, d, source)
+		label, found, err := policy.AnnotatedLabel(o, d, source)
 		if err != nil {
 			faults[source] = err.Error()
 		}
@@ -332,19 +333,25 @@ func secretLabels(secrets []metav1.PartialObjectMetadata, d *v1alpha1.Compartmen
 	return out
 }
 
-func (b *stateBuilder) listClaims(ctx context.Context, d *v1alpha1.CompartmentDictionary, faults map[string]string) (map[types.NamespacedName]claim, error) {
+// listClaims returns the claims that have a label, and all claims of a namespace with a guard
+// for claims.
+func (b *stateBuilder) listClaims(ctx context.Context, policies []*v1alpha1.FlowLatticePolicy, d *v1alpha1.CompartmentDictionary, faults map[string]string) (map[types.NamespacedName]claim, error) {
 	items, err := list(ctx, b.cached, &corev1.PersistentVolumeClaimList{}, func(l *corev1.PersistentVolumeClaimList) []corev1.PersistentVolumeClaim { return l.Items })
 	if err != nil {
 		return nil, err
 	}
+	guarded := map[string]bool{}
+	for _, p := range policies {
+		guarded[p.Namespace] = guarded[p.Namespace] || policy.GuardsClaims(p)
+	}
 	out := make(map[types.NamespacedName]claim, len(items))
 	for _, o := range items {
 		source := "persistentvolumeclaim/" + o.Namespace + "/" + o.Name
-		label, found, err := annotatedLabel(o, d, source)
+		label, found, err := policy.AnnotatedLabel(o, d, source)
 		if err != nil {
 			faults[source] = err.Error()
 		}
-		if found {
+		if found || guarded[o.Namespace] {
 			out[client.ObjectKeyFromObject(o)] = claim{o.Spec.VolumeName, label}
 		}
 	}
@@ -752,11 +759,20 @@ func (s *pass) newSet(policies []*policyReport, prev *compiled) *compiled {
 			}
 		}
 	}
-	if prev != nil && slices.Equal(prev.inputs, inputs) && maps.EqualFunc(prev.services, in.Services, policy.Service.Equal) {
+	if len(policies) == 1 && policy.GuardsClaims(policies[0].object) {
+		in.Claims = map[types.NamespacedName]lattice.Label{}
+		for name, c := range s.claims {
+			if name.Namespace == policies[0].object.Namespace {
+				in.Claims[name] = c.label
+			}
+		}
+	}
+	if prev != nil && slices.Equal(prev.inputs, inputs) && maps.EqualFunc(prev.services, in.Services, policy.Service.Equal) &&
+		maps.Equal(prev.claims, in.Claims) {
 		return prev
 	}
 	c := compileSet(in)
-	c.inputs, c.services = inputs, in.Services
+	c.inputs, c.services, c.claims = inputs, in.Services, in.Claims
 	return c
 }
 
@@ -948,6 +964,9 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 	}
 	if in.set != nil {
 		pod.PolicySet = in.set.resource.GetName()
+		if len(in.set.resource.GetPolicySet().GetClaims()) > 0 {
+			pod.Claims = writableClaims(p, s.claims)
+		}
 	}
 	out := &podResources{input: in, addrs: podAddrs(p), privileged: privileged(p, s.b.opts.NodeKernelRuntimeClasses)}
 	for _, addr := range out.addrs {

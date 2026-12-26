@@ -169,7 +169,7 @@ The kernel programs use BPF LSM if it is active. If not, the same bytecode uses 
 | A setting that permits these connections | The label of the data can be lost, and no component can report it. |
 | Only cgroup hooks | They do not see the first read of a file or an `AF_PACKET` socket. This is the result on a node without both functions. |
 
-### Why can two pods have no Unix stream on some kernels?
+### Why can two pods have no Unix stream in some conditions?
 
 The receiver must have the label of the data before it reads the data. A reader can wait in the kernel, and only tracing programs run between its wait and the copy. On a kernel that [can skip them](datapath-flows.md#programs-that-the-kernel-can-skip), `connect` thus fails between two governed pods.
 
@@ -179,6 +179,22 @@ The receiver must have the label of the data before it reads the data. A reader 
 | The same, and a join to the other pod for each increase during a call | A file, a packet, and the wire proxy increase the label at different places. Each of them must know all pods with an open call. This is a list of connected pods in the kernel, which is large and can be full. |
 | A program at the end of `sendmsg` | It is a tracing program, and it runs after the reader can have the data. |
 | A hook for each message | For `SOCK_SEQPACKET`, `sendmmsg` calls `socket_sendmsg` one time for all messages with equal addresses. Before Linux 6.5, `sendfile` calls no hook. |
+
+A pod that can write to a [volume with a guard](datapath-flows.md#guards-of-volumes) must be able to refuse data. A tracing program can only stop the process. `connect` thus also fails for such a pod. Datagrams have an LSM hook that can refuse the message.
+
+### Where does the kernel apply the guard of a volume?
+
+It examines the label at the open for write. While the file is open, the bounds of the volume are a limit for the data that the pod gets. A shared mapping of the file, and a named pipe, keep this limit until the end of the pod. A pod that does not write has no limit.
+
+| Alternative | What goes wrong |
+| :--- | :--- |
+| Examine the label at each `write` | A mapping, `io_uring`, and direct I/O write without this hook or after it. A thread can also read a secret while a `write` copies its memory. A `write` of 4 KiB to a `tmpfs` file needed 433 ns in place of 357 ns (+21 %). In a governed pod without a guard, it needed 34 ns more. |
+| The same, and no shared mapping for write | SQLite fails with `disk I/O error`. Kafka and Prometheus also use such mappings for their indexes. |
+| End the limit of a shared mapping with its file | The kernel can write to a page of the mapping after the end of the file, for example for a buffer of `io_uring`. No hook sees the release of a page. |
+| Refuse the locks of a reader over the bounds | The pages in memory and `inotify` stay as [traces of a read](../limits.md#guards-for-volumes). Applications that use locks for read, such as SQLite, fail. |
+| A limit for the complete life of each pod that mounts the claim | A pod that only reads the volume, or that writes one time at its start, can never get data over the bounds. This limit applies only if the kernel does not see each open. |
+| Raise the label of the volume | Each pod that read the volume before has a label that is too low. A label in the kernel is also not on the storage, so the next node does not know it. |
+| Compare only a join that increases the label of the pod | A refused join can leave the label over the bounds. A second packet with the same label then arrives, and the file is still open. |
 
 ### How does the agent know what a kernel can do?
 

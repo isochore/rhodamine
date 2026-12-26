@@ -21,7 +21,8 @@ use crate::maps::Maps;
 use crate::names::Resolver;
 use crate::netns::{self, Netns};
 use crate::node::{Description, Node};
-use crate::policy::Policy;
+use crate::policy::{Policy, Traffic, Violation};
+use crate::relay::denied;
 use crate::sync::{lock, read};
 use crate::tunnel::Links;
 use crate::{inbound, outbound};
@@ -596,6 +597,35 @@ impl Subject {
         Ok(label.with_epoch(store.dictionary.epoch))
     }
 
+    /// Fails if the pod can write to a volume with a guard that does not accept `label`. `with_audit`
+    /// also reports the guards in the audit mode.
+    fn check_volumes(
+        &self,
+        node: &Node,
+        maps: &Maps,
+        label: Label,
+        about: &Description,
+        with_audit: bool,
+    ) -> io::Result<()> {
+        let [enforce, audit] = maps.limits(self.pod.slot)?;
+        let blocked = enforce.refuses(label);
+        if !blocked && !(with_audit && audit.refuses(label)) {
+            return Ok(());
+        }
+        // The limit is for all volumes of the pod, but it has the rule of only one.
+        let rule = if blocked { enforce.rule } else { audit.rule };
+        let rules = self.pod.policy()?.rules([rule])?;
+        let sinks = rules
+            .checks(&Traffic::Opaque)
+            .violation(label)
+            .map_or_else(Vec::new, |v| v.sinks);
+        node.violation(&self.pod, label, about, &Violation { blocked, sinks });
+        if blocked {
+            return Err(denied("the pod can write to a volume with a guard"));
+        }
+        Ok(())
+    }
+
     /// Joins the label of data before the subject receives it. `sources` names the origin.
     pub fn join(
         &self,
@@ -609,6 +639,8 @@ impl Subject {
         let (new, changed) = {
             let store = read(&node.store);
             let label = store.carry(label);
+            // Without this, a refused join could change the label.
+            self.check_volumes(node, &maps, label, about, true)?;
             let lease = self
                 .lease
                 .as_ref()
@@ -629,6 +661,6 @@ impl Subject {
             };
             node.event(&self.pod, Kind::LabelChange, new, about, event);
         }
-        Ok(())
+        self.check_volumes(node, &maps, label, about, false)
     }
 }

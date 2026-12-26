@@ -119,6 +119,8 @@ At the first release, `ghcr.io` makes the packages private. Change `controller`,
    gh attestation verify oci://ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1 --repo isochore/rhodamine
    ```
 
+5. Add the new maps to the table `released` in `pkg/datapath/restart_test.go`. `TestReleasedLayouts` then fails if a change prevents a rollback to this release.
+
 The workflow `Vulnerabilities` examines the images of the last release each day. It fails if a part of an image has a known vulnerability with a correction. Then update the part and make a new release.
 
 If a release has a fault, you can't correct it, and Go and the image caches of the nodes also keep the first content. Make a new release with a higher patch version. In the notes of the faulty release, write which version replaces it.

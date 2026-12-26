@@ -153,6 +153,7 @@ message PolicySet {
   uint32 kernel_id = 8;
   // The epoch of the dictionary that gives the compartment bits of the rules.
   uint32 dictionary_epoch = 9;
+  repeated ClaimRule claims = 10; // the last pattern that matches a name applies
 }
 
 message Guard {
@@ -224,6 +225,12 @@ message Prefix {
   uint32 rule = 5;
 }
 
+// ClaimRule has the guards for the writes to the volumes of PersistentVolumeClaims.
+message ClaimRule {
+  string pattern = 1; // exact name, or a prefix and "*"
+  uint32 rule = 2;
+}
+
 // For each name, port, and protocol, only the rule of the most specific pattern
 // applies. It contains the effect of each wider pattern.
 message FqdnRule {
@@ -258,6 +265,9 @@ message Pod {
   repeated string image_digests = 16;
   uint64 generation = 17; // changes with each change of this resource
   ContainerHistory history = 18; // for the next start of the agent
+  // The PersistentVolumeClaims that the pod can write to. The value is the name of the
+  // volume, or empty if the controller does not know it.
+  map<string, string> claims = 19;
 }
 
 // ContainerHistory is about each container that ran in a pod. A container can leave files in

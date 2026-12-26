@@ -1,79 +1,64 @@
 package controller
 
 import (
-	"fmt"
-	"math"
 	"net/netip"
 	"slices"
-	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
-	"github.com/isochore/rhodamine/api/v1alpha1"
 	"github.com/isochore/rhodamine/pkg/lattice"
-	"github.com/isochore/rhodamine/pkg/policy"
 )
 
 // objectLabels has the labels of the annotated Secrets and PersistentVolumeClaims.
 type objectLabels map[types.NamespacedName]lattice.Label
 
-// annotatedLabel reads the label annotations of an object. A value that is not
-// valid gives the strictest value, and an error.
-func annotatedLabel(o metav1.Object, dictionary *v1alpha1.CompartmentDictionary, source string) (label lattice.Label, found bool, err error) {
-	annotations := o.GetAnnotations()
-	label = lattice.Bottom
-	var faults []string
-	if v, ok := annotations[v1alpha1.AnnotationSecrecy]; ok {
-		found = true
-		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 8)
-		if err != nil {
-			n = math.MaxUint8
-			faults = append(faults, v1alpha1.AnnotationSecrecy)
-		}
-		label.Secrecy = uint8(n)
-	}
-	if v, ok := annotations[v1alpha1.AnnotationIntegrity]; ok {
-		found = true
-		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 8)
-		if err != nil {
-			n = 0
-			faults = append(faults, v1alpha1.AnnotationIntegrity)
-		}
-		label.Integrity = uint8(n)
-	}
-	if v, ok := annotations[v1alpha1.AnnotationCompartments]; ok {
-		found = true
-		var names []v1alpha1.CompartmentName
-		for name := range strings.SplitSeq(v, ",") {
-			if name = strings.TrimSpace(name); name != "" {
-				names = append(names, v1alpha1.CompartmentName(name))
-			}
-		}
-		mask, known := policy.Compartments(dictionary, names)
-		if !known {
-			mask = math.MaxUint64
-			faults = append(faults, v1alpha1.AnnotationCompartments)
-		}
-		label.Compartments = mask
-	}
-	if !found {
-		return lattice.Bottom, false, nil
-	}
-	label.Lineage = lattice.Lineage(source)
-	if len(faults) > 0 {
-		err = fmt.Errorf("%s has a value that is not valid in %s; the strictest value applies", source, strings.Join(faults, ", "))
-	}
-	return label, true, err
-}
-
 // claim is the part of a PersistentVolumeClaim that a pod needs.
 type claim struct {
 	volume string // name of the PersistentVolume; empty = not bound
 	label  lattice.Label
+}
+
+// claimOf returns the name of the PersistentVolumeClaim of a volume, or an empty string.
+func claimOf(p *corev1.Pod, v *corev1.Volume) string {
+	switch {
+	case v.PersistentVolumeClaim != nil:
+		return v.PersistentVolumeClaim.ClaimName
+	case v.Ephemeral != nil:
+		return p.Name + "-" + v.Name
+	}
+	return ""
+}
+
+// directories has the names in the kubelet of the volumes that are not a claim.
+func directories(p *corev1.Pod) map[string]bool {
+	taken := make(map[string]bool, len(p.Spec.Volumes))
+	for i := range p.Spec.Volumes {
+		v := &p.Spec.Volumes[i]
+		taken[v.Name] = claimOf(p, v) == ""
+	}
+	return taken
+}
+
+// writableClaims returns the volumes of the claims that p can write to, by the name of the
+// claim. The agent cannot find a volume without a name.
+func writableClaims(p *corev1.Pod, claims map[types.NamespacedName]claim) map[string]string {
+	out, taken := map[string]string{}, directories(p)
+	for i := range p.Spec.Volumes {
+		v := &p.Spec.Volumes[i]
+		name := claimOf(p, v)
+		if name == "" || v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ReadOnly {
+			continue
+		}
+		volume := claims[types.NamespacedName{Namespace: p.Namespace, Name: name}].volume
+		if taken[volume] {
+			volume = ""
+		}
+		out[name] = volume
+	}
+	return out
 }
 
 // podLabels returns the label that a pod has at its start, and the labels of its
@@ -92,10 +77,7 @@ func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedN
 		return l, ok
 	}
 
-	taken := make(map[string]bool, len(p.Spec.Volumes))
-	for _, v := range p.Spec.Volumes {
-		taken[v.Name] = v.PersistentVolumeClaim == nil && v.Ephemeral == nil
-	}
+	taken := directories(p)
 
 	environment := func(env []corev1.EnvVar, from []corev1.EnvFromSource) {
 		for _, e := range env {
@@ -135,13 +117,9 @@ func podLabels(p *corev1.Pod, secrets objectLabels, claims map[types.NamespacedN
 				}
 			}
 		case v.PersistentVolumeClaim != nil, v.Ephemeral != nil:
-			name := p.Name + "-" + v.Name
-			if v.PersistentVolumeClaim != nil {
-				name = v.PersistentVolumeClaim.ClaimName
-			}
-			c, ok := claims[types.NamespacedName{Namespace: p.Namespace, Name: name}]
+			c, ok := claims[types.NamespacedName{Namespace: p.Namespace, Name: claimOf(p, &v)}]
 			switch {
-			case !ok:
+			case !ok || c.label == lattice.Bottom:
 			// The agent would use the directory of the other volume if the claim has none, for
 			// example because it is a block device.
 			case c.volume == "" || taken[c.volume]:

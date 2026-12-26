@@ -78,6 +78,8 @@ type pod struct {
 	slot       uint32 // 0 = none
 	joined     lattice.Label
 	volumes    map[string]lattice.Label
+	bounds     map[string]datapath.Bounds // by claim; nil = the kernel can have others
+	hidden     datapath.Bounds            // of the claims whose files the kernel does not see
 	registered bool
 	entry      datapath.Pod
 	steered    steering
@@ -88,6 +90,7 @@ type pod struct {
 	echo      uint64
 	waitSince time.Time
 	late      bool
+	sent      bool // the controller sent the configuration of this pod
 	attestErr string
 }
 
@@ -104,7 +107,7 @@ func (p *pod) leave() {
 	if p.slot != 0 {
 		p.stale = append(p.stale, p.cgroup.id)
 	}
-	p.registered, p.entry, p.volumes, p.sandbox, p.pending = false, datapath.Pod{}, nil, sandbox{}, 0
+	p.registered, p.entry, p.volumes, p.bounds, p.sandbox, p.pending = false, datapath.Pod{}, nil, nil, sandbox{}, 0
 	p.known = false
 }
 
@@ -196,6 +199,10 @@ func (a *Agent) reconcile(ctx context.Context, now time.Time) time.Duration {
 			}
 			next = min(next, max(pendingInterval, now.Sub(since)/10))
 		}
+	}
+	// A pod can also get the label of a pod that ended.
+	for _, p := range r.pods {
+		a.reportUnlimited(ctx, p)
 	}
 	if r.config == nil {
 		return next
@@ -390,6 +397,7 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 		// Without the ID of the sandbox, the runtime did not tell this agent yet if the pod is static.
 		expected := p.sandbox.id == "" || now.Sub(p.seen) < unknownPodDelay && (a.connected || now.Sub(a.lost) < unknownPodDelay)
 		want = r.config.resolve(&p.sandbox, a.opts.BootstrapNamespaces, expected)
+		p.sent = p.sent || r.config != nil && r.config.own(&p.sandbox) != nil
 	}
 	digests := a.attest(p, want)
 	if want == nil {
@@ -415,7 +423,7 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 		}
 	}
 	if !p.registered && set != nil {
-		if err := a.hold(ctx, p, entry); err != nil {
+		if err := a.hold(ctx, p, want, entry); err != nil {
 			a.fail("register", err, "namespace", want.Namespace, "pod", want.Name)
 			return false
 		}
@@ -440,7 +448,11 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	if set != nil && !a.confirmed(ctx, p, now, log) {
 		return false
 	}
-	if err := a.apply(p, entry, steer); err != nil {
+	err := a.apply(p, entry, steer)
+	if err == nil {
+		err = a.syncGuards(p, want, false)
+	}
+	if err != nil {
 		a.fail("register", err, "namespace", want.Namespace, "pod", want.Name)
 		return false
 	}
@@ -513,10 +525,10 @@ func (a *Agent) starting(p *pod) *pb.Pod {
 }
 
 // hold lets the kernel see the files that a new pod opens before the pod has a
-// network. A container that exists at this time could have read a volume before, so
+// network. A container that exists at this time could have opened a file before, so
 // the pod gets the labels directly. The state of the container is not sufficient,
 // because the runtime changes it some time after the process starts.
-func (a *Agent) hold(ctx context.Context, p *pod, entry datapath.Pod) error {
+func (a *Agent) hold(ctx context.Context, p *pod, want *pb.Pod, entry datapath.Pod) error {
 	entry.Flags |= datapath.Pending
 	if p.entry == entry {
 		return nil
@@ -524,7 +536,7 @@ func (a *Agent) hold(ctx context.Context, p *pod, entry datapath.Pod) error {
 	if err := a.datapath.SetPod(p.cgroup.id, entry); err != nil {
 		return err
 	}
-	if p.entry == (datapath.Pod{}) && len(p.volumes) > 0 {
+	if p.entry == (datapath.Pod{}) && len(p.volumes)+len(p.bounds) > 0 {
 		containers, err := a.runtime.containers(ctx, p.uid)
 		if err != nil {
 			a.fail("containers", err, "uid", p.uid)
@@ -532,6 +544,9 @@ func (a *Agent) hold(ctx context.Context, p *pod, entry datapath.Pod) error {
 		if len(containers) > 0 || err != nil {
 			for _, label := range p.volumes {
 				a.datapath.Join(p.slot, label)
+			}
+			if err := a.syncGuards(p, want, true); err != nil {
+				return err
 			}
 		}
 	}
@@ -621,7 +636,7 @@ func (a *Agent) prepare(p *pod, want *pb.Pod) error {
 		p.joined = joined
 	}
 	if want.PolicySet == "" {
-		return nil
+		return a.syncGuards(p, want, false)
 	}
 	set := r.policies[want.PolicySet]
 	if old := p.entry.Policy; p.registered && old != 0 && old != set.id && p.pending != set.id {
@@ -629,7 +644,13 @@ func (a *Agent) prepare(p *pod, want *pb.Pod) error {
 			return err
 		}
 	}
-	return a.syncVolumes(p, want)
+	if err := a.syncVolumes(p, want); err != nil {
+		return err
+	}
+	if p.registered && p.entry.Policy != set.id {
+		return nil // The kernel still reports events with the rules of the old set.
+	}
+	return a.syncGuards(p, want, false)
 }
 
 func (a *Agent) allocate(p *pod) error {

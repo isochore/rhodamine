@@ -6,11 +6,13 @@ import (
 	"errors"
 	"math"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
@@ -287,6 +289,16 @@ func TestSteering(t *testing.T) {
 	if err := n.DetachNetns(p.netns); err != nil {
 		t.Fatal(err)
 	}
+	netns, err := os.Open(p.netns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = netns.Close() }()
+	// The kernel frees a link some milliseconds after the removal of its pin.
+	eventually(t, "the end of the program", func() bool {
+		r, err := link.QueryPrograms(link.QueryOptions{Target: int(netns.Fd()), Attach: ebpf.AttachSkLookup})
+		return err == nil && len(r.Programs) == 0
+	})
 	reaches(peer, application)
 }
 

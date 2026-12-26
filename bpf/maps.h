@@ -123,6 +123,15 @@ struct {
 	__type(value, struct pod_label);
 } labels SEC(".maps");
 
+/* The limits of the volumes that a pod can write to now. The key is its slot in labels. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(map_flags, BPF_F_MMAPABLE);
+	__uint(max_entries, 1024);
+	__type(key, __u32);
+	__type(value, struct limit[LIMIT_KINDS]);
+} limits SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -205,6 +214,38 @@ struct {
 	__type(key, struct volume_key);
 	__type(value, struct label);
 } volumes SEC(".maps");
+
+/* A volume without a guard has no entry. */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1 << 14);
+	__type(key, struct volume_key);
+	__type(value, struct volume_limits);
+} volume_limits SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1 << 16);
+	__type(key, __u64); /* cgroup ID */
+	__type(value, struct writer);
+} writers SEC(".maps");
+
+/*
+ * The files of guarded volumes that a pod can write to, by the address of struct file. The value
+ * is the key in writers. A file can stay open after the end of its pod, and no other pod gets the
+ * ID of its cgroup. The kernel holds a file until the last call that writes to it ended, also for
+ * an asynchronous write. A write to a page of a shared mapping, or to a page that a named pipe
+ * keeps, can end later.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1 << 17);
+	__type(key, __u64);
+	__type(value, __u64);
+} files SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);

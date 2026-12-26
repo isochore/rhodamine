@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -148,7 +150,8 @@ func (d *Datapath) Pods() (map[uint64]Pod, error) {
 }
 
 // DeletePod removes the state of a pod that has no processes. The label stays in
-// its slot. The entry goes last, so a call after an error is complete.
+// its slot. The entry goes last, so a call after an error is complete. The cgroup
+// must not get a new registration, because the entries of its open files can stay.
 func (d *Datapath) DeletePod(cgroupID uint64) error {
 	pods, err := d.Pods()
 	if err != nil {
@@ -163,7 +166,11 @@ func (d *Datapath) DeletePod(cgroupID uint64) error {
 func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 	m := d.core.Maps
 	d.settled = false
-	if err := deleteMatches(m[coreMapVolumes], func(k *coreVolumeKey, _ *coreLabel) bool { return k.CgroupId == cgroupID }); err != nil {
+	if err := errors.Join(
+		deleteMatches(m[coreMapVolumes], func(k *coreVolumeKey, _ *coreLabel) bool { return k.CgroupId == cgroupID }),
+		deleteMatches(m[coreMapVolumeLimits], func(k *coreVolumeKey, _ *coreVolumeLimits) bool { return k.CgroupId == cgroupID }),
+		d.deleteWriters(func(id *uint64, _ *coreWriter) bool { return *id == cgroupID }),
+	); err != nil {
 		return err
 	}
 	if err := deleteMatches(m[coreMapFlows], func(_ *coreFlowKey, f *coreFlow) bool { return f.CgroupId == cgroupID }); err != nil {
@@ -195,6 +202,7 @@ func (d *Datapath) deletePodState(cgroupID uint64, pods map[uint64]Pod) error {
 		if err := deleteMatches(m[coreMapPeers], func(_ *coreAddr, p *corePeer) bool { return p.Slot == entry.Slot }); err != nil {
 			return err
 		}
+		d.resetLimits(entry.Slot)
 	}
 	return deleteKeys(m[coreMapPods], []uint64{cgroupID})
 }
@@ -209,7 +217,7 @@ var ErrOtherLabel = errors.New("the volume has a different label")
 // ErrOtherLabel, the caller must join the label into the pod.
 func (d *Datapath) SetVolume(cgroupID, dev uint64, l lattice.Label) error {
 	m := d.core.Maps[coreMapVolumes]
-	key := coreVolumeKey{CgroupId: cgroupID, Dev: unix.Major(dev)<<20 | unix.Minor(dev)}
+	key := volumeKey(cgroupID, dev)
 	var old coreLabel
 	err := m.Lookup(key, &old)
 	if errors.Is(err, ebpf.ErrKeyNotExist) {
@@ -221,6 +229,188 @@ func (d *Datapath) SetVolume(cgroupID, dev uint64, l lattice.Label) error {
 		return fmt.Errorf("writing a volume of pod %d: %w", cgroupID, err)
 	}
 	return nil
+}
+
+func volumeKey(cgroupID, dev uint64) coreVolumeKey {
+	return coreVolumeKey{CgroupId: cgroupID, Dev: unix.Major(dev)<<20 | unix.Minor(dev)}
+}
+
+// Bounds are the bounds of the guards of a volume. The zero value has no guard.
+type Bounds struct {
+	Enforce, Audit lattice.Guard
+	Rule           uint32 // index in the policy set, for the events; 0 = no guard
+}
+
+// Meet returns the bounds of a and b together.
+func (b Bounds) Meet(o Bounds) Bounds {
+	switch {
+	case o.Rule == 0:
+		return b
+	case b.Rule == 0:
+		return o
+	}
+	return Bounds{b.Enforce.Meet(o.Enforce), b.Audit.Meet(o.Audit), o.Rule}
+}
+
+func (b Bounds) limits() (out [coreLimitKindLIMIT_KINDS]coreLimit) {
+	if b.Rule == 0 {
+		return out
+	}
+	for kind, g := range map[coreLimitKind]lattice.Guard{coreLimitKindLIMIT_ENFORCE: b.Enforce, coreLimitKindLIMIT_AUDIT: b.Audit} {
+		if g != lattice.Unguarded {
+			out[kind] = coreLimit{
+				Secrecy: 255 - g.MaxSecrecy, Integrity: g.MinIntegrity, Denied: ^g.AllowedCompartments, Rule: b.Rule,
+			}
+		}
+	}
+	return out
+}
+
+// hiddenVolumes is the device of Limits.Hidden in volume_limits. No file system has it.
+const hiddenVolumes = 0
+
+// Limits are the bounds of all volumes of a pod.
+type Limits struct {
+	Volumes map[uint64]Bounds // by the device that SetVolume describes
+	Hidden  Bounds            // of the volumes whose writes the programs do not see
+}
+
+// SetLimits sets the bounds for the data that a pod can write to its volumes. They replace all
+// earlier bounds, and they limit the data that the pod gets while it has a writable file. They
+// limit it until the end of the pod if the programs do not see each file: for Hidden, and for a
+// volume that got its first bounds while the pod was running. SetLimits returns after each
+// program uses the new bounds. The label can be over them, so the caller must examine Exceeded.
+func (d *Datapath) SetLimits(cgroupID uint64, slot uint32, l Limits) error {
+	if err := d.setLimits(cgroupID, slot, l); err != nil {
+		return fmt.Errorf("writing the limits of pod %d: %w", cgroupID, err)
+	}
+	d.checkLimits(slot)
+	return nil
+}
+
+func (d *Datapath) setLimits(cgroupID uint64, slot uint32, l Limits) error {
+	if err := d.checkSlot(slot); err != nil {
+		return err
+	}
+	m := d.core.Maps
+	var w coreWriter
+	found, err := contains(m[coreMapWriters], cgroupID, &w)
+	if err != nil {
+		return err
+	}
+	known := found && w.Slot == slot // the registration of the pod can have stopped after SetLimits
+	earlier := map[coreVolumeKey]coreVolumeLimits{}
+	if _, err := matches(m[coreMapVolumeLimits], func(k *coreVolumeKey, v *coreVolumeLimits) bool {
+		if k.CgroupId == cgroupID {
+			earlier[*k] = *v
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	all, volumes := Bounds{}, make(map[coreVolumeKey]coreVolumeLimits, len(l.Volumes)+1)
+	add := func(dev uint64, b Bounds) {
+		all = all.Meet(b)
+		if v := (coreVolumeLimits{Limits: b.limits()}); v != (coreVolumeLimits{}) {
+			volumes[volumeKey(cgroupID, dev)] = v
+		}
+	}
+	add(hiddenVolumes, l.Hidden)
+	for dev, b := range l.Volumes {
+		add(dev, b)
+	}
+	if !found && len(earlier)+len(volumes) == 0 {
+		d.resetLimits(slot) // Without process hooks, a new agent finds no writer.
+		return nil
+	}
+	if !d.volumes && d.caps.Hooks != HooksNone {
+		if err := transact(d.pinPath, d.attachVolumePrograms); err != nil {
+			return err
+		}
+	}
+	// The limits have the bounds of the volumes that the pod opened, and a restart must not add more.
+	if known && w.LimitsId == d.limitsID && maps.Equal(earlier, volumes) {
+		return nil
+	}
+	runs, err := contains(m[coreMapPods], cgroupID, new(corePod))
+	if err != nil {
+		return err
+	}
+	if !known {
+		// The end of a file of an earlier pod must not change the limits in the slot.
+		if err := d.deleteWriters(func(_ *uint64, w *coreWriter) bool { return w.Slot == slot }); err != nil {
+			return err
+		}
+		if err := d.put(m[coreMapWriters], cgroupID, coreWriter{Slot: slot, Always: toUint32(runs)}); err != nil {
+			return err
+		}
+	}
+	change := coreWriterChange{CgroupId: cgroupID, Always: toUint32(l.Hidden.Rule != 0)}
+	for kind, limit := range all.limits() {
+		change.Limits[kind] = limit
+	}
+	for key := range volumes {
+		if _, ok := earlier[key]; !ok && runs {
+			change.Always = 1 // The programs did not count the files from before the first bounds.
+		}
+	}
+	apply := func() error {
+		return errors.Join(d.core.Variables[coreVarChangedWriter].Set(change), d.run(coreProgChangeWriter))
+	}
+	// If a later step fails, the writer has no limits_id, so the next call writes all bounds again.
+	if err := apply(); err != nil {
+		return err
+	}
+	for key, v := range volumes {
+		if _, ok := earlier[key]; ok {
+			// Without the lock, the kernel replaces the entry, and a program could find none.
+			err = m[coreMapVolumeLimits].Update(key, v, ebpf.UpdateExist|ebpf.UpdateLock)
+		} else {
+			err = d.put(m[coreMapVolumeLimits], key, v)
+		}
+		if err != nil {
+			return err
+		}
+		delete(earlier, key)
+	}
+	d.settled = false
+	if err := deleteKeys(m[coreMapVolumeLimits], slices.Collect(maps.Keys(earlier))); err != nil {
+		return err
+	}
+	if err := waitForPrograms(); err != nil { // a program can still open a file with the old bounds
+		return err
+	}
+	change.LimitsId = d.limitsID
+	return errors.Join(apply(), waitForPrograms())
+}
+
+// DeleteLimits ends the limits of a pod that has no policy. The programs do not count its files
+// from now on.
+func (d *Datapath) DeleteLimits(cgroupID uint64, slot uint32) error {
+	err := d.deleteWriters(func(id *uint64, _ *coreWriter) bool { return *id == cgroupID })
+	if err != nil {
+		return fmt.Errorf("deleting the limits of pod %d: %w", cgroupID, err)
+	}
+	d.resetLimits(slot)
+	return nil
+}
+
+// deleteWriters returns when no program can change the limits of these writers.
+func (d *Datapath) deleteWriters(match func(*uint64, *coreWriter) bool) error {
+	m := d.core.Maps[coreMapWriters]
+	ids, err := matches(m, match)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	return errors.Join(deleteKeys(m, ids), waitForPrograms())
+}
+
+func contains(m *ebpf.Map, key, value any) (bool, error) {
+	err := m.Lookup(key, value)
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // SetPeer adds or changes the address of a governed pod on a different node.

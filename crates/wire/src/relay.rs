@@ -886,6 +886,11 @@ pub fn denied(reason: &'static str) -> io::Error {
     io::Error::new(ErrorKind::PermissionDenied, reason)
 }
 
+/// Reports whether [`denied`] made the error, and not the kernel.
+pub fn is_denied(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::PermissionDenied && error.raw_os_error().is_none()
+}
+
 /// Joins labels before a subject receives data.
 #[derive(Clone)]
 pub struct Intake {

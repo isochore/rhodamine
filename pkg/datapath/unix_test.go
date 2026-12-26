@@ -4,6 +4,7 @@ package datapath
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -500,4 +501,72 @@ func TestUnixSocketCleanup(t *testing.T) {
 		t.Errorf("connect() without space = %v, want EPERM", err)
 	}
 	n.event(t, func(e Event) bool { return e.Kind == EventMapFull && e.CgroupID == client.id })
+}
+
+// A pod that can write to a guarded volume must be able to refuse data. The programs of a
+// connection cannot do this.
+func TestUnixSocketWithVolumeGuard(t *testing.T) {
+	n := unixNode(t)
+	other := n.governed(t, "other", 0)
+	for _, flags := range volumeScopes(n) {
+		dir := makeVolume(t)
+		p := n.governed(t, fmt.Sprintf("client%d", flags), flags, volumeLimits(t, dir, noSecret))
+		for name, typ := range map[string]int{"stream": unix.SOCK_STREAM, "seqpacket": unix.SOCK_SEQPACKET} {
+			for _, ends := range [][2]*process{{p.process, other.process}, {other.process, p.process}} {
+				_, path := serveUnix(t, ends[1], typ)
+				connect := Call{Op: "connect", FD: ends[0].socket(t, unix.AF_UNIX, typ, 0).fd, Family: unix.AF_UNIX, Path: path}
+				if err := ends[0].do(connect).err(); !errors.Is(err, unix.EPERM) {
+					t.Errorf("flags %d: %s: connect() from %s to %s = %v, want EPERM", flags, name, ends[0].name, ends[1].name, err)
+				}
+			}
+		}
+		n.event(t, func(e Event) bool { return e.Kind == EventUnixStream && e.Blocked && e.CgroupID == p.id })
+
+		n.Reset(other.slot)
+		local, remote, _ := openUnix(t, other.process, p.process, unix.SOCK_DGRAM)
+		n.Join(other.slot, secret)
+		file := p.openForWrite(t, filepath.Join(dir, "file"))
+		if err := local.send("secret"); !errors.Is(err, unix.EPERM) {
+			t.Errorf("flags %d: a datagram to a pod with an open file = %v, want EPERM", flags, err)
+		}
+		p.must(t, Call{Op: "close", FD: file})
+		if err := local.send("secret"); err != nil {
+			t.Fatal(err)
+		}
+		remote.mustReceive(t, "secret")
+		p.mustNotOpenForWrite(t, filepath.Join(dir, "file"), fmt.Sprintf("flags %d", flags))
+	}
+}
+
+// A guard that only audits refuses no connection. The guard that then refuses data is newer than
+// the connection. The data that is already in the socket arrives, so the pod must get its label.
+func TestUnixSocketBeforeVolumeGuard(t *testing.T) {
+	n := connectionNode(t)
+	client, server := n.governed(t, "client", 0), n.governed(t, "server", 0, Limits{Hidden: onlyAudit})
+	openUnix(t, client.process, server.process, unix.SOCK_SEQPACKET)
+	openUnix(t, server.process, client.process, unix.SOCK_STREAM)
+	local, remote, _ := openUnix(t, client.process, server.spawn(t), unix.SOCK_STREAM)
+	if err := local.send("data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SetLimits(server.id, server.slot, Limits{Hidden: noSecret}); err != nil {
+		t.Fatal(err)
+	}
+	for _, end := range []*sock{local, remote} {
+		if err := end.send("data"); !errors.Is(err, unix.EPERM) {
+			t.Errorf("send() in %s after the guard = %v, want EPERM", end.p.name, err)
+		}
+	}
+	for _, p := range []*pod{client, server} {
+		n.event(t, func(e Event) bool { return e.Kind == EventUnixStream && e.Blocked && e.CgroupID == p.id })
+	}
+	n.Join(client.slot, secret)
+	go remote.p.do(Call{Op: "recvmsg", FD: remote.fd})
+	eventually(t, "the end of the reader", func() bool { return errors.Is(unix.Kill(remote.p.pid, 0), unix.ESRCH) })
+	if got := n.Label(server.slot); got != secret {
+		t.Errorf("the label of the server = %+v, want %+v", got, secret)
+	}
+	n.event(t, func(e Event) bool {
+		return e.Kind == EventViolation && !e.Blocked && e.CgroupID == server.id && e.Rule == noSecret.Rule && e.Label == secret
+	})
 }

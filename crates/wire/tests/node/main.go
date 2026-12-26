@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -27,6 +28,7 @@ import (
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 	"github.com/isochore/rhodamine/pkg/datapath"
+	"github.com/isochore/rhodamine/pkg/lattice"
 )
 
 type request struct {
@@ -38,6 +40,7 @@ type request struct {
 	IP                  netip.Addr
 	All                 bool // clients
 	MaxPods             int
+	MaxSecrecy          uint8 // of the data in the volumes
 
 	call
 }
@@ -241,6 +244,14 @@ func (n *node) do(q request) (r reply, err error) {
 		}
 		err = n.datapath.SetPod(p.cgroup, datapath.Pod{Slot: q.Slot, Policy: q.Policy, Flags: q.Flags})
 		return r, errors.Join(err, n.datapath.SetLocalPeer(q.IP, q.Slot))
+	case "limit":
+		var limits datapath.Limits
+		if q.MaxSecrecy != math.MaxUint8 {
+			guard := lattice.Unguarded
+			guard.MaxSecrecy = q.MaxSecrecy
+			limits.Hidden = datapath.Bounds{Enforce: guard, Audit: lattice.Unguarded, Rule: 2}
+		}
+		return r, n.datapath.SetLimits(n.processes[q.Name].cgroup, q.Slot, limits)
 	case "attach":
 		return r, n.datapath.AttachNetns(space(n.processes[q.Name].pid), q.All)
 	case "policy":

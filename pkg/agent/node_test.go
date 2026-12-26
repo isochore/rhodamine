@@ -169,7 +169,7 @@ func TestResolve(t *testing.T) {
 			"new_pod_after_delay", c,
 			sandbox{uid: "b", namespace: "claims", name: "b"},
 			false,
-			&pb.Pod{Uid: "b", Namespace: "claims", Name: "b", PolicySet: "policy/all", Initial: &pb.Label{Secrecy: 192}},
+			&pb.Pod{Uid: "b", Namespace: "claims", Name: "b", PolicySet: "policy/all", Initial: &pb.Label{Secrecy: 192}, Claims: map[string]string{"*": ""}},
 		},
 		{"namespace_can_have_a_new_policy", c, sandbox{uid: "b", namespace: "web", name: "b"}, true, nil},
 		{"static_pod_can_have_a_new_policy", c, sandbox{uid: "b", namespace: "web", name: "b", static: true}, true, nil},

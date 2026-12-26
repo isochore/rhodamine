@@ -329,11 +329,14 @@ func withSecret(name string) func(*corev1.Pod) {
 }
 
 // withVolume mounts a volume at /data.
-func withVolume(source corev1.VolumeSource) func(*corev1.Pod) {
+func withVolume(source corev1.VolumeSource) func(*corev1.Pod) { return withVolumeAt("data", source) }
+
+// withVolumeAt mounts a volume at the directory name of the root.
+func withVolumeAt(name string, source corev1.VolumeSource) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
-		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "data", VolumeSource: source})
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: name, VolumeSource: source})
 		c := &p.Spec.Containers[0]
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "data", MountPath: "/data"})
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: name, MountPath: "/" + name})
 	}
 }
 

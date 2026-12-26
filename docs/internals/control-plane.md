@@ -35,7 +35,7 @@ Two replicas must not compile different sets from the same objects. The compiler
 | `CompartmentDictionary` | Bits of the compartments |
 | `DeclassifierBinding`, and the grants in the dictionary | Transforms that a node permits |
 | `Pod` | Selection by policies, initial label, addresses, host ports |
-| `Secret` (only metadata), `PersistentVolumeClaim` | Labels from annotations, and the hosts that can get a credential |
+| `Secret` (only metadata), `PersistentVolumeClaim` | Labels from annotations, the volume of each claim, and the hosts that can get a credential |
 | `Secret` (one key), if the annotation permits it | The `credential` of a guard |
 | `Service`, `EndpointSlice` | Addresses in `kubernetesService`, governed Services |
 | `Node` | Node names, node addresses for node ports, removal of nodes |
@@ -68,7 +68,7 @@ The compiler makes one policy set from all policies that select a pod.
 | Property | Combination |
 | :--- | :--- |
 | Sources for the same address | Join of the labels |
-| Guards for the same address | Meet of the bounds, separate for `Enforce` and `Audit` |
+| Guards for the same address or the same claim | Meet of the bounds, separate for `Enforce` and `Audit` |
 | Scope | The strictest: `SandboxScope`, then `ContextLeaseScope`, then `TaskScope` |
 | Isolated heap in `ContextLeaseScope` | Only if all policies that set this scope permit it |
 | Default external label | Join of all values. Without a value, it is public and untrusted. |
@@ -83,6 +83,10 @@ The steps are:
 3. [Fold](datapath.md#folded-prefixes) the prefixes of each port, and fold the wildcards of the names in the same way.
 4. Make one rule for each different set of items, with the join, the meets, and the flags.
 5. Name the set with the first 16 bytes of the SHA-256 of its content.
+
+A guard for a PersistentVolumeClaim has no address. The set has a list of patterns for the names of claims, each with the number of its rule. The compiler folds these patterns in the same way as the names of DNS: the rule of the longest pattern that matches also has the guards of the shorter ones.
+
+If a set has such patterns, the configuration of each pod also has the claims that the pod can write to. Each claim has its name and the name of its volume. The agent compares the names with the patterns. A new claim that a pattern matches thus does not change the set.
 
 The result has no reference to a policy object, except the names of the guards for events. A gateway gets one set for each policy and not a combination, because a route names its guards one by one.
 
@@ -232,7 +236,7 @@ register(pod):
     config = configuration for the UID of the pod
     write the policy set of config to the kernel, if it is not there
     slot = a free slot; labels[slot] = initial label of config
-    write the labels of the volumes
+    write the labels and the guards of the volumes
     pods[cgroup] = {slot, no policy set, PENDING}       # processes get labels, no network
     send (pod, policy set, slot, generation) to the wire proxy
     wait until the wire proxy confirms this generation

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/netip"
+	"path/filepath"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -100,12 +101,14 @@ func TestFullTaskSocksOnAccept(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n, p, _, _ := taskNode(t)
 			listener := p.deferred(t)
-			upstream := n.dial(t, n.wire(t, p), p, listener.addr(t), secret)
+			w := n.wire(t, p)
+			// This comes before the handshake, which waits for its data only 7 seconds.
+			socks, key := n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 }
+			fill(t, socks, key)
+			upstream := n.dial(t, w, p, listener.addr(t), secret)
 			if tt.lost {
 				n.deleteInHandshake(t, coreMapFlowLabels, coreFlowLabelKey{Cookie: upstream.cookie(t), Direction: uint32(toProcess)})
 			}
-			socks, key := n.core.Maps[coreMapTaskSocks], func(i uint32) uint64 { return uint64(i) + 1<<40 }
-			fill(t, socks, key)
 			if err := upstream.send("secret"); err != nil {
 				t.Fatal(err)
 			}
@@ -200,4 +203,27 @@ func TestFullEvents(t *testing.T) {
 	if got, err := n.LostEvents(); err != nil || got != lost {
 		t.Errorf("LostEvents() after a restart = %d, %v, want %d", got, err, lost)
 	}
+}
+
+// Without an entry, no program sees the end of the file.
+func TestFullFiles(t *testing.T) {
+	n, _ := hookNode(t)
+	dir := makeVolume(t)
+	path := filepath.Join(dir, "file")
+	p := n.governed(t, "client", 0, volumeLimits(t, dir, noSecret))
+	files, key := n.core.Maps[coreMapFiles], func(i uint32) uint64 { return uint64(i) }
+	fill(t, files, key)
+	p.mustNotOpenForWrite(t, path, "without space for the file")
+	n.event(t, func(e Event) bool { return e.Kind == EventMapFull && e.Blocked && e.CgroupID == p.id })
+	p.must(t, Call{Op: "open", Path: path})
+	audited := n.governed(t, "audited", 0, volumeLimits(t, dir, onlyAudit))
+	audited.openForWrite(t, path)
+	if err := files.Delete(key(0)); err != nil {
+		t.Fatal(err)
+	}
+	audited.must(t, Call{Op: "close", FD: audited.openForWrite(t, path)})
+	if n.Join(audited.slot, secret); !n.Exceeded(audited.slot) {
+		t.Error("Exceeded() = false in a pod with a guard that only audits and an open file without an entry")
+	}
+	p.openForWrite(t, path)
 }

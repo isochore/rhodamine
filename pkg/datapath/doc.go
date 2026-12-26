@@ -23,5 +23,5 @@
 // test/vmtest/run.sh runs them on other kernels.
 package datapath
 
-//go:generate go tool bpf2go -tags linux -target bpfel -type event -type event_kind -type guard_kind -type rule_flag -type pod_flag -type peer_flag -type flow_direction core ../../bpf/core.bpf.c -- -O2 -Wall -Wextra -Wno-unused-parameter -Werror -mcpu=v3 -I/usr/include/aarch64-linux-gnu -I/usr/include/x86_64-linux-gnu
+//go:generate go tool bpf2go -tags linux -target bpfel -type label -type limit -type event -type event_kind -type guard_kind -type rule_flag -type pod_flag -type peer_flag -type flow_direction -type limit_kind core ../../bpf/core.bpf.c -- -O2 -Wall -Wextra -Wno-unused-parameter -Werror -mcpu=v3 -I/usr/include/aarch64-linux-gnu -I/usr/include/x86_64-linux-gnu
 //go:generate go tool bpf2go -tags linux -target bpfel -type geneve_key geneve ../../bpf/geneve.bpf.c -- -O2 -Wall -Wextra -Wno-unused-parameter -Werror -mcpu=v3 -I/usr/include/aarch64-linux-gnu -I/usr/include/x86_64-linux-gnu

@@ -16,6 +16,8 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
@@ -431,6 +433,199 @@ func TestMigrationToLongerLabels(t *testing.T) {
 	}
 }
 
+// released has the layout of each map of the version 0.4.0-beta.1.
+var released = map[string]ebpf.MapSpec{
+	coreMapClients:        {Type: ebpf.LRUHash, KeySize: 8, ValueSize: 8},
+	coreMapDatagrams:      {Type: ebpf.TaskStorage, KeySize: 4, ValueSize: 8, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapEvents:         {Type: ebpf.RingBuf},
+	coreMapFlowLabels:     {Type: ebpf.Hash, KeySize: 16, ValueSize: 24, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapFlows:          {Type: ebpf.Hash, KeySize: 32, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapFqdnRules:      {Type: ebpf.LPMTrie, KeySize: 28, ValueSize: 96, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapHeartbeat:      {Type: ebpf.Array, KeySize: 4, ValueSize: 8, Flags: unix.BPF_F_MMAPABLE},
+	coreMapLabels:         {Type: ebpf.Array, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_MMAPABLE},
+	coreMapListeners:      {Type: ebpf.SockHash, KeySize: 16, ValueSize: 4},
+	coreMapLostEvents:     {Type: ebpf.Array, KeySize: 4, ValueSize: 8},
+	coreMapMoves:          {Type: ebpf.Array, KeySize: 4, ValueSize: 4},
+	coreMapPeers:          {Type: ebpf.Hash, KeySize: 16, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapPods:           {Type: ebpf.Hash, KeySize: 8, ValueSize: 16},
+	coreMapProxied:        {Type: ebpf.SkStorage, KeySize: 4, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC | unix.BPF_F_CLONE},
+	coreMapRules:          {Type: ebpf.LPMTrie, KeySize: 28, ValueSize: 88, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapSends:          {Type: ebpf.TaskStorage, KeySize: 4, ValueSize: 16, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapSocks:          {Type: ebpf.SkStorage, KeySize: 4, ValueSize: 288, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapTaskSocks:      {Type: ebpf.Hash, KeySize: 8, ValueSize: 80, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapTasks:          {Type: ebpf.Hash, KeySize: 8, ValueSize: 40, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapThrottle:       {Type: ebpf.LRUHash, KeySize: 32, ValueSize: 8},
+	coreMapUnixSocks:      {Type: ebpf.Hash, KeySize: 8, ValueSize: 16, Flags: unix.BPF_F_NO_PREALLOC},
+	coreMapVolumes:        {Type: ebpf.Hash, KeySize: 16, ValueSize: 16, Flags: unix.BPF_F_NO_PREALLOC},
+	geneveMapGeneveKeys:   {Type: ebpf.Hash, KeySize: 4, ValueSize: 32},
+	geneveMapOptionBuffer: {Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 284},
+}
+
+// With a different layout, the released agent cannot load its programs after a rollback.
+func TestReleasedLayouts(t *testing.T) {
+	core, err := loadCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	geneve, err := loadGeneve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range released {
+		m := core.Maps[name]
+		if m == nil {
+			m = geneve.Maps[name]
+		}
+		if m == nil {
+			continue // the released agent makes this map again
+		}
+		if m.Type != want.Type || m.KeySize != want.KeySize || m.ValueSize != want.ValueSize || m.Flags != want.Flags {
+			t.Errorf("the map %s is a %s with the key size %d, the value size %d, and the flags %#x, want %s, %d, %d, %#x. "+
+				"Put the new data into a new map, or write in docs/operations/upgrade.md that no rollback is possible.",
+				name, m.Type, m.KeySize, m.ValueSize, m.Flags, want.Type, want.KeySize, want.ValueSize, want.Flags)
+		}
+	}
+}
+
+// After a rollback, the released agent removes the links that it does not know, but it keeps
+// their maps. The entries of these maps are then incorrect.
+func TestLoadAfterRollback(t *testing.T) {
+	n, _ := hookNode(t)
+	dir := makeVolume(t)
+	limits := volumeLimits(t, dir, noSecret)
+	p := n.governed(t, "client", 0, limits)
+	n.Reset(41)
+	n.Join(41, secret)
+	const address = uint64(1)
+	if err := errors.Join(n.core.Maps[coreMapKeys].Put(address, coreKeyOwner{}), n.core.Maps[coreMapFiles].Put(address, p.id)); err != nil {
+		t.Fatal(err)
+	}
+	listeners := mapID(t, n.core.Maps[coreMapListeners])
+	labels, unmap, err := mapPinnedLabels(filepath.Join(n.cfg.PinPath, coreMapLabels))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unmap()
+	links, err := (&transaction{dir: n.cfg.PinPath}).pinnedLinks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, info := range links {
+		one := &transaction{dir: t.TempDir(), used: map[string]bool{}}
+		if err := one.findMaps(map[string]*link.Info{name: info}); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []string{coreMapKeys, coreMapFiles, coreMapWriters, coreMapLimits, coreMapVolumeLimits} {
+			if one.used[m] {
+				if err := os.Remove(filepath.Join(n.cfg.PinPath, linkDir, name)); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+		}
+	}
+	p.openForWrite(t, filepath.Join(dir, "file"))
+
+	d, _ := n.loadWithoutCommit(t) // The agent stops here, and its new links stay.
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if labels[retiredSlot].all.tiers.Load() == 0 {
+		t.Error("the wire proxy keeps the old map of the limits")
+	}
+	n.load(t)
+	for name, value := range map[string]any{coreMapKeys: new(coreKeyOwner), coreMapFiles: new(uint64)} {
+		if err := n.core.Maps[name].Lookup(address, value); !errors.Is(err, ebpf.ErrKeyNotExist) {
+			t.Errorf("the entry of %s from before the rollback: %v, want none", name, err)
+		}
+	}
+	if mapID(t, n.core.Maps[coreMapListeners]) != listeners {
+		t.Error("a node without a program for listeners lost them")
+	}
+	if got := n.Label(41); got != secret {
+		t.Errorf("the label after the load = %+v, want %+v", got, secret)
+	}
+	if pods, err := n.Pods(); err != nil || pods[p.id].Slot != p.slot {
+		t.Errorf("Pods() = %+v, %v, want the slot %d", pods, err, p.slot)
+	}
+	if err := n.SetLimits(p.id, p.slot, limits); err != nil {
+		t.Fatal(err)
+	}
+	n.Join(p.slot, secret)
+	if !n.Exceeded(p.slot) {
+		t.Error("Exceeded() = false for a file that the programs did not see, want true")
+	}
+}
+
+// An older agent that stopped during a rollback can have replaced only file_open. The other
+// programs still use the maps.
+func TestLoadAfterStoppedRollback(t *testing.T) {
+	n, _ := hookNode(t)
+	dir := makeVolume(t)
+	limits := volumeLimits(t, dir, noSecret)
+	p := n.governed(t, "client", 0, limits)
+	spec := &ebpf.ProgramSpec{
+		Type: ebpf.LSM, AttachType: ebpf.AttachLSMMac, AttachTo: "file_open", License: "GPL",
+		Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()},
+	}
+	if n.caps.Hooks == HooksFmodRet {
+		useFmodRet(spec)
+	}
+	older, err := ebpf.NewProgram(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = older.Close() }()
+	l, err := attachHook(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := filepath.Join(n.cfg.PinPath, linkDir, coreProgFileOpen)
+	if err := errors.Join(os.Remove(pin), l.Pin(pin), l.Close()); err != nil {
+		t.Fatal(err)
+	}
+	p.openForWrite(t, filepath.Join(dir, "file"))
+	n.load(t)
+	if err := n.SetLimits(p.id, p.slot, limits); err != nil {
+		t.Fatal(err)
+	}
+	if n.Join(p.slot, secret); !n.Exceeded(p.slot) {
+		t.Error("Exceeded() = false for a file that the programs did not see, want true")
+	}
+}
+
+// The first upgrade makes the limits. The earlier labels can have more slots than the
+// configuration, and more than earlier limits.
+func TestLoadWithoutLimits(t *testing.T) {
+	n := newNode(t)
+	slots, pin := len(n.labels), filepath.Join(n.cfg.PinPath, coreMapLimits)
+	n.cfg.MaxPods = slots / 2
+	spec, err := loadCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	smaller := spec.Maps[coreMapLimits]
+	smaller.MaxEntries = uint32(n.cfg.MaxPods)
+	for _, exists := range []bool{false, true} {
+		if err := os.Remove(pin); err != nil {
+			t.Fatal(err)
+		}
+		if exists {
+			m, err := ebpf.NewMap(smaller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(m.Pin(pin), m.Close()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n.load(t)
+		if len(n.labels) != slots || len(n.limits) != slots {
+			t.Errorf("%d labels and %d limits, want %d", len(n.labels), len(n.limits), slots)
+		}
+	}
+}
+
 func mapID(t *testing.T, m *ebpf.Map) ebpf.MapID {
 	t.Helper()
 	info, err := m.Info()
@@ -439,6 +634,19 @@ func mapID(t *testing.T, m *ebpf.Map) ebpf.MapID {
 	}
 	id, _ := info.ID()
 	return id
+}
+
+func (n *node) loadWithoutCommit(t *testing.T) (*Datapath, *transaction) {
+	t.Helper()
+	tx, err := newTransaction(n.cfg.PinPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Datapath{pinPath: n.cfg.PinPath, caps: n.caps}
+	if err := d.load(tx, n.cfg, inode(t, n.cfg.CgroupRoot)); err != nil {
+		t.Fatal(err)
+	}
+	return d, tx
 }
 
 // An agent stops in the middle of a migration, and the next one starts.
@@ -452,14 +660,7 @@ func TestInterruptedMigration(t *testing.T) {
 		stop := flood(t, p.socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0), netip.AddrPortFrom(server.v4, 9))
 
 		n.cfg.MaxPods *= 2
-		tx, err := newTransaction(n.cfg.PinPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := &Datapath{pinPath: n.cfg.PinPath, caps: n.caps}
-		if err := d.load(tx, n.cfg, inode(t, n.cfg.CgroupRoot)); err != nil {
-			t.Fatal(err)
-		}
+		d, tx := n.loadWithoutCommit(t)
 		next := filepath.Join(n.cfg.PinPath, coreMapLabels+nextSuffix)
 		for _, step := range tx.done {
 			if _, err := os.Lstat(next); !committed || errors.Is(err, fs.ErrNotExist) {
@@ -568,8 +769,11 @@ func TestDeletePod(t *testing.T) {
 	n := newNode(t)
 	n.policy(t, policyID, guard("192.0.2.0/24", &pb.Rule{}))
 	p, other := n.governed(t, "client", 0), n.governed(t, "other", 0)
-	for _, id := range []uint64{p.id, other.id} {
+	for id, slot := range map[uint64]uint32{p.id: p.slot, other.id: other.slot} {
 		if err := n.SetVolume(id, unix.Mkdev(8, 1), secret); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.SetLimits(id, slot, Limits{Hidden: noSecret}); err != nil {
 			t.Fatal(err)
 		}
 		if err := n.core.Maps[coreMapFlows].Put(coreFlowKey{Netns: id}, coreFlow{CgroupId: id}); err != nil {
@@ -589,7 +793,12 @@ func TestDeletePod(t *testing.T) {
 	if want := map[netip.Addr]Peer{other.v4: {Slot: other.slot}, other.v6: {Slot: other.slot}}; err != nil || !maps.Equal(peers, want) {
 		t.Errorf("Peers() = %v, %v, want %v", peers, err, want)
 	}
-	for name, count := range map[string]int{coreMapPods: 1, coreMapVolumes: 1, coreMapFlows: 1, coreMapFlowLabels: 1} {
+	if n.Join(p.slot, secret); n.Exceeded(p.slot) {
+		t.Error("Exceeded() = true in the slot of the deleted pod, want false")
+	}
+	for name, count := range map[string]int{
+		coreMapPods: 1, coreMapVolumes: 1, coreMapVolumeLimits: 1, coreMapWriters: 1, coreMapFlows: 1, coreMapFlowLabels: 1,
+	} {
 		var key, value []byte
 		got := 0
 		for entries := n.core.Maps[name].Iterate(); entries.Next(&key, &value); {

@@ -209,7 +209,7 @@ type ItemName string
 
 // Source gives a label to the data from a set of peers.
 //
-// +kubebuilder:validation:XValidation:rule="!has(self.match.httpMethods) && !has(self.match.mcpTools) && !has(self.match.jsonFields)",message="httpMethods, mcpTools, and jsonFields are valid only in a sink guard"
+// +kubebuilder:validation:XValidation:rule="!has(self.match.httpMethods) && !has(self.match.mcpTools) && !has(self.match.jsonFields) && !has(self.match.persistentVolumeClaims)",message="httpMethods, mcpTools, jsonFields, and persistentVolumeClaims are valid only in a sink guard"
 type Source struct {
 	// Name is unique in the policy.
 	//
@@ -234,6 +234,7 @@ type Source struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.credential) || !has(self.target.dnsPatterns) || self.target.dnsPatterns.all(name, !name.startsWith('*'))",message="a credential needs exact names in dnsPatterns"
 // +kubebuilder:validation:XValidation:rule="!has(self.credential) || !(has(self.target.dnsPatterns) || has(self.target.cidrBlocks)) || (has(self.target.tls) && has(self.target.tls.mode) && self.target.tls.mode != 'Passthrough')",message="with a credential, dnsPatterns and cidrBlocks need tls.mode Originate or Intercept"
 // +kubebuilder:validation:XValidation:rule="!has(self.credential) || !has(self.failureMode) || self.failureMode != 'FailOpenWithAlert'",message="FailOpenWithAlert is not valid with a credential"
+// +kubebuilder:validation:XValidation:rule="!has(self.target.persistentVolumeClaims) || (!has(self.onViolation) || !has(self.onViolation.action) || self.onViolation.action == 'Deny') && (!has(self.failureMode) || self.failureMode == 'FailClosed')",message="persistentVolumeClaims need the action Deny and the failureMode FailClosed"
 type SinkGuard struct {
 	// Name is unique in the policy.
 	//
@@ -361,11 +362,12 @@ type ViolationResponse struct {
 	DeclassifierBindingRef string `json:"declassifierBindingRef,omitempty"`
 }
 
-// Destination selects peers. A peer matches if at least one of cidrBlocks,
+// Destination selects peers or volumes. A peer matches if at least one of cidrBlocks,
 // dnsPatterns, kubernetesService, and mcpServers selects its address, and all the
 // other conditions are true.
 //
-// +kubebuilder:validation:XValidation:rule="has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService) || has(self.mcpServers)",message="at least one of cidrBlocks, dnsPatterns, kubernetesService, and mcpServers is necessary"
+// +kubebuilder:validation:XValidation:rule="has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService) || has(self.mcpServers) || has(self.persistentVolumeClaims)",message="at least one of cidrBlocks, dnsPatterns, kubernetesService, mcpServers, and persistentVolumeClaims is necessary"
+// +kubebuilder:validation:XValidation:rule="!has(self.persistentVolumeClaims) || !(has(self.cidrBlocks) || has(self.dnsPatterns) || has(self.kubernetesService) || has(self.mcpServers) || has(self.ports) || has(self.httpMethods) || has(self.mcpTools) || has(self.jsonFields) || has(self.protocol) || has(self.tls))",message="a target with persistentVolumeClaims must have no other field"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludeCIDRs) || has(self.cidrBlocks)",message="excludeCIDRs needs cidrBlocks"
 // +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !(has(self.httpMethods) || has(self.mcpTools) || has(self.jsonFields) || has(self.mcpServers))",message="httpMethods, mcpTools, jsonFields, and mcpServers need HTTP, so protocol must not be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.protocol) || !has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'Originate'",message="tls.mode Originate needs HTTP, so protocol must not be set"
@@ -409,6 +411,15 @@ type Destination struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +optional
 	MCPServers []MCPServer `json:"mcpServers,omitempty"`
+
+	// PersistentVolumeClaims select volumes that a pod writes to, in the namespace of the
+	// policy. A pattern is an exact name, or a prefix and "*".
+	//
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	PersistentVolumeClaims []ClaimPattern `json:"persistentVolumeClaims,omitempty"`
 
 	// Ports are TCP and UDP ports. For a Service, they are service ports. If the list
 	// is absent, all ports match.
@@ -483,6 +494,12 @@ type DNSPattern string
 // +kubebuilder:validation:Pattern=`^mcp://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:[1-9][0-9]{0,4})?$`
 // +kubebuilder:validation:XValidation:rule="!self.matches(':[0-9]+$') || int(self.substring(self.lastIndexOf(':') + 1)) <= 65535",message="the port must be 65535 or lower"
 type MCPServer string
+
+// ClaimPattern is the name of a PersistentVolumeClaim, or a prefix and "*".
+//
+// +kubebuilder:validation:MaxLength=253
+// +kubebuilder:validation:Pattern=`^([a-z0-9]([a-z0-9.-]*[a-z0-9])?|([a-z0-9][a-z0-9.-]*)?\*)$`
+type ClaimPattern string
 
 // HTTPMethod is an HTTP method in upper case.
 //

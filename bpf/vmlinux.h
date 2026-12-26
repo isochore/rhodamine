@@ -98,15 +98,27 @@ struct bpf_sock_ops_kern {
 	struct sk_buff *skb;
 };
 
+struct user_namespace {
+	int level; /* 0 = the namespace of the node */
+};
+
 struct super_block {
 	__u32 s_dev;
+	unsigned long s_magic;
+	struct user_namespace *s_user_ns;
 };
 
 struct inode {
+	unsigned short i_mode;
 	struct super_block *i_sb;
 };
 
+struct dentry {
+	struct super_block *d_sb;
+};
+
 struct file {
+	unsigned int f_mode;
 	struct inode *f_inode;
 	void *private_data;
 };
@@ -135,10 +147,6 @@ struct key {
 	unsigned long flags;
 	kgid_t gid;
 	struct key_type *type;
-};
-
-struct user_namespace {
-	int level;
 };
 
 struct cred {

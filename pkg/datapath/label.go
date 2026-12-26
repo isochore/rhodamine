@@ -24,8 +24,14 @@ type podLabel struct {
 	all, direct sharedLabel
 }
 
+// podLimits has the layout of a value in the map limits. Only the programs change it.
+type podLimits [coreLimitKindLIMIT_KINDS]struct{ tiers, denied atomic.Uint64 }
+
 // A different size does not compile. It would give a pod the label of another pod.
-var _ = [1]struct{}{}[unsafe.Sizeof(podLabel{})-unsafe.Sizeof(corePodLabel{})]
+var (
+	_ = [1]struct{}{}[unsafe.Sizeof(podLabel{})-unsafe.Sizeof(corePodLabel{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(podLimits{})-unsafe.Sizeof([coreLimitKindLIMIT_KINDS]coreLimit{})]
+)
 
 func (l *sharedLabel) load() lattice.Label {
 	return fromWords(l.tiers.Load(), l.compartments.Load())
@@ -94,11 +100,32 @@ func (d *Datapath) at(slot uint32) *podLabel {
 // Label returns the label of the pod in a slot. It includes all leases.
 func (d *Datapath) Label(slot uint32) lattice.Label { return d.at(slot).all.load() }
 
-// Join raises the label in a slot with input that belongs to no lease.
+// Join raises the label in a slot with input that belongs to no lease. The limits do not refuse
+// it, so the caller must examine Exceeded.
 func (d *Datapath) Join(slot uint32, l lattice.Label) {
 	p := d.at(slot)
 	p.direct.join(l)
 	p.all.join(l)
+	d.checkLimits(slot)
+}
+
+func (d *Datapath) checkLimits(slot uint32) {
+	l := d.at(slot).all.load()
+	for i := range d.limits[slot] {
+		limit := &d.limits[slot][i]
+		tiers, denied := limit.tiers.Load(), limit.denied.Load()
+		if l.Secrecy > 255-uint8(tiers) || l.Integrity < uint8(tiers>>8) || l.Compartments&denied != 0 {
+			d.exceeded[slot] = true
+		}
+	}
+}
+
+// Exceeded tells if this process gave the pod in a slot a label over its limits, or limits below
+// its label, since the last call. The pod could write to a volume at that time.
+func (d *Datapath) Exceeded(slot uint32) bool {
+	exceeded := d.exceeded[slot]
+	delete(d.exceeded, slot)
+	return exceeded
 }
 
 // Reset prepares a slot for a new pod. No registered pod can have the slot.
@@ -106,6 +133,15 @@ func (d *Datapath) Reset(slot uint32) {
 	p := d.at(slot)
 	p.direct.reset()
 	p.all.reset()
+	d.resetLimits(slot)
+	delete(d.exceeded, slot)
+}
+
+func (d *Datapath) resetLimits(slot uint32) {
+	for i := range d.limits[slot] {
+		d.limits[slot][i].tiers.Store(0)
+		d.limits[slot][i].denied.Store(0)
+	}
 }
 
 // MoveCompartments adds the new bit of each compartment in moved, which has the

@@ -52,15 +52,20 @@ func (c Config) validate() error {
 // can change pods, policies, and links. The label functions and Events are safe
 // for concurrent use.
 type Datapath struct {
-	pinPath string
-	caps    Capabilities
-	since   time.Time
-	core    *ebpf.Collection
-	geneve  *ebpf.Collection // nil if the kernel has no tcx
-	memory  []byte
-	labels  []podLabel // view of memory
-	settled bool       // no program can still read an element that this process released
-	tasks   bool       // lateTaskPrograms are attached
+	pinPath  string
+	caps     Capabilities
+	since    time.Time
+	core     *ebpf.Collection
+	geneve   *ebpf.Collection // nil if the kernel has no tcx
+	memory   [][]byte         // of labels and limits
+	labels   []podLabel       // view of the map labels
+	limits   []podLimits      // view of the map limits
+	limitsID uint32           // of the map limits
+	settled  bool             // no program can still read an element that this process released
+	tasks    bool             // lateTaskPrograms are attached
+	volumes  bool             // volumePrograms are attached
+
+	exceeded map[uint32]bool // the slots for Exceeded
 }
 
 // taskPrograms run only on kernels that support TaskScope.
@@ -73,6 +78,16 @@ var taskPrograms = []string{
 // TaskAlloc makes, so it is the first one.
 var lateTaskPrograms = []string{
 	coreProgTaskFree, coreProgProcessExit, coreProgProcessFork, coreProgTaskAlloc, coreProgSendEnd, coreProgFilePermission,
+}
+
+// volumePrograms run for each change of a file system on the node. They are thus not attached
+// before the first pod has a guarded volume. FileFree deletes what FileOpen makes, so it is
+// the first one. Some kernels do not have all of these hooks.
+var volumePrograms = []string{
+	coreProgFileFree, coreProgFileReceive, coreProgInodeCreate, coreProgInodeLink, coreProgInodeUnlink, coreProgInodeSymlink,
+	coreProgInodeMkdir, coreProgInodeRmdir, coreProgInodeMknod, coreProgInodeRename, coreProgInodeSetattr,
+	coreProgInodeSetxattr, coreProgInodeRemovexattr, coreProgInodeSetAcl, coreProgInodeRemoveAcl,
+	coreProgInodeFileSetattr, coreProgFileIoctl, coreProgFileIoctlCompat, coreProgMmapFile,
 }
 
 // hookPrograms use the entries that the process hooks make.
@@ -91,7 +106,7 @@ func Load(cfg Config, caps Capabilities) (*Datapath, error) {
 	if err := unix.Stat(cfg.CgroupRoot, &cgroup); err != nil {
 		return nil, fmt.Errorf("reading the cgroup %s: %w", cfg.CgroupRoot, err)
 	}
-	d := &Datapath{pinPath: cfg.PinPath, caps: caps}
+	d := &Datapath{pinPath: cfg.PinPath, caps: caps, exceeded: map[uint32]bool{}}
 	links := map[string]bool{}
 	err := transact(cfg.PinPath, func(t *transaction) error {
 		links = t.links
@@ -117,6 +132,9 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err != nil {
 		return err
 	}
+	if err := t.findMaps(earlier); err != nil {
+		return err
+	}
 	spec, err := coreSpec(cfg, d.caps, earlier)
 	if err != nil {
 		return err
@@ -133,9 +151,21 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 			return err
 		}
 	}
-	if err := d.mapLabels(); err != nil {
+	if d.labels, err = view[podLabel](d, coreMapLabels); err != nil {
 		return err
 	}
+	if d.limits, err = view[podLimits](d, coreMapLimits); err != nil {
+		return err
+	}
+	limits, err := d.core.Maps[coreMapLimits].Info()
+	if err != nil {
+		return fmt.Errorf("reading the map of the limits: %w", err)
+	}
+	id, ok := limits.ID()
+	if !ok {
+		return errors.New("the map of the limits has no ID")
+	}
+	d.limitsID = uint32(id)
 	if t.first && cfg.OlderPods != nil {
 		if err := d.addOlderPods(cfg.OlderPods); err != nil {
 			return fmt.Errorf("registering the older pods: %w", err)
@@ -145,7 +175,7 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(d.core.Programs)) {
-		if name == coreProgNodeClient || slices.Contains(lateTaskPrograms, name) {
+		if name == coreProgNodeClient || slices.Contains(lateTaskPrograms, name) || slices.Contains(volumePrograms, name) {
 			continue
 		}
 		a := attachment{name: name, program: d.core.Programs[name]}
@@ -167,6 +197,11 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	}
 	if earlier[coreProgSendEnd] != nil && d.caps.TaskScope {
 		if err := d.attachLateTasks(t); err != nil {
+			return err
+		}
+	}
+	if earlier[coreProgFileFree] != nil && d.caps.Hooks != HooksNone {
+		if err := d.attachVolumePrograms(t); err != nil {
 			return err
 		}
 	}
@@ -202,13 +237,27 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 }
 
 func (d *Datapath) attachLateTasks(t *transaction) error {
-	for _, name := range lateTaskPrograms {
+	err := d.attachHooks(t, lateTaskPrograms)
+	d.tasks = err == nil
+	return err
+}
+
+func (d *Datapath) attachVolumePrograms(t *transaction) error {
+	err := d.attachHooks(t, volumePrograms)
+	d.volumes = err == nil
+	return err
+}
+
+func (d *Datapath) attachHooks(t *transaction, names []string) error {
+	for _, name := range names {
 		p := d.core.Programs[name]
+		if p == nil {
+			continue // coreSpec found that the kernel does not have this hook.
+		}
 		if err := t.apply(attachment{name: name, program: p, attach: func() (link.Link, error) { return attachHook(p) }}); err != nil {
 			return err
 		}
 	}
-	d.tasks = true
 	return nil
 }
 
@@ -245,8 +294,9 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 			return nil, fmt.Errorf("setting %s: %w", name, err)
 		}
 	}
-	spec.Maps[coreMapPods].MaxEntries = uint32(cfg.MaxPods)
-	spec.Maps[coreMapLabels].MaxEntries = uint32(cfg.MaxPods)
+	for _, name := range []string{coreMapPods, coreMapLabels, coreMapLimits} {
+		spec.Maps[name].MaxEntries = uint32(cfg.MaxPods)
+	}
 	var unused []string
 	if !caps.TaskScope {
 		unused = slices.Concat(taskPrograms, lateTaskPrograms)
@@ -268,20 +318,25 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 			useFmodRet(p)
 		}
 	}
+	if caps.Hooks == HooksNone {
+		return spec, nil
+	}
+	if err := adaptVolumePrograms(spec); err != nil {
+		return nil, fmt.Errorf("reading the hooks of the kernel: %w", err)
+	}
 	return spec, nil
 }
 
-func (d *Datapath) mapLabels() error {
-	m := d.core.Maps[coreMapLabels]
-	size := int(m.MaxEntries()) * int(unsafe.Sizeof(podLabel{}))
+// view returns the memory of an array map, whose values have the layout of T.
+func view[T any](d *Datapath, name string) ([]T, error) {
+	m := d.core.Maps[name]
+	size := int(m.MaxEntries()) * int(unsafe.Sizeof(*new(T)))
 	memory, err := unix.Mmap(m.FD(), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
-		return fmt.Errorf("mapping the labels: %w", err)
+		return nil, fmt.Errorf("mapping the %s: %w", name, err)
 	}
-	d.memory = memory
-	//nolint:gosec // The kernel map has the layout of podLabel.
-	d.labels = unsafe.Slice((*podLabel)(unsafe.Pointer(&memory[0])), m.MaxEntries())
-	return nil
+	d.memory = append(d.memory, memory)
+	return unsafe.Slice((*T)(unsafe.Pointer(&memory[0])), m.MaxEntries()), nil //nolint:gosec // The map has this size.
 }
 
 // Close releases the maps and programs. The pins keep them active. No other
@@ -292,13 +347,14 @@ func (d *Datapath) Close() error {
 			c.Close()
 		}
 	}
-	if d.memory == nil {
-		return nil
+	var errs []error
+	for _, memory := range d.memory {
+		errs = append(errs, unix.Munmap(memory))
 	}
-	if err := unix.Munmap(d.memory); err != nil {
+	d.memory, d.labels, d.limits = nil, nil, nil
+	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("unmapping the labels: %w", err)
 	}
-	d.memory, d.labels = nil, nil
 	return nil
 }
 

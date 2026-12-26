@@ -159,7 +159,8 @@ This is the attacker for whom Rhodamine is made. The attacker runs code in a con
 * Send data to each destination whose guards accept the label of the pod.
 * Increase the label of the pod, and thus stop its own traffic.
 * Encode data in the time between packets, or in the selection of permitted destinations.
-* Write data to a volume. Rhodamine does not check this.
+* Write data to a volume. Rhodamine checks this only for a PersistentVolumeClaim with a [guard](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume).
+* Open files in a volume with a guard until the map for these files is full. Other pods can then not open such a file for write.
 * Write data to the standard output. The log collector of the cluster can send it to a system that no guard protects.
 * Use all of the memory limit of its pod in the wire proxy. The connections of this pod then fail.
 * Make a destination stricter for other pods of the node that have the same policies. The pod does this with false DNS answers. See [DNS](../limits.md#dns).

@@ -62,6 +62,24 @@ struct label {
 	__u64 compartments;
 };
 
+/*
+ * The labels that data in a volume must not have. This is the inverse of a guard: zero is
+ * no limit, and each field of a stricter limit is larger.
+ */
+struct limit {
+	__u8 secrecy;	/* 255 - max_secrecy */
+	__u8 integrity; /* min_integrity */
+	__u8 pad[2];
+	__u32 rule;	/* index in the policy set, for the event */
+	__u64 denied;	/* compartments */
+};
+
+enum limit_kind {
+	LIMIT_ENFORCE,
+	LIMIT_AUDIT,
+	LIMIT_KINDS,
+};
+
 /* The value of the map labels. A join writes direct first, and then all. */
 struct pod_label {
 	struct label all;
@@ -163,6 +181,22 @@ struct volume_key {
 	__u64 cgroup_id;
 	__u32 dev; /* kernel encoding: major << 20 | minor */
 	__u32 pad;
+};
+
+struct volume_limits {
+	struct limit limits[LIMIT_KINDS];
+	struct bpf_spin_lock lock; /* lets the agent change the entry in place */
+	__u32 pad;
+};
+
+/* A pod that has a guarded volume. */
+struct writer {
+	__u32 files;		   /* the entries of the pod in the map files */
+	__u32 always;		   /* the pod can write to a volume without a file in the map */
+	struct bpf_spin_lock lock; /* of this entry and of the entry in limits */
+	__u32 enforced;		   /* a guard of a volume can refuse data for the pod */
+	__u32 slot;		   /* of the pod in the map limits */
+	__u32 limits_id;	   /* of the map limits if the agent wrote all bounds; 0 = it did not */
 };
 
 enum event_kind {

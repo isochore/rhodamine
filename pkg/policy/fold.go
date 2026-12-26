@@ -115,6 +115,12 @@ func fold(m marks, effective func(items *big.Int), emit func(p netip.Prefix, set
 	return nil
 }
 
+func reversed(s string) string {
+	b := []byte(s)
+	slices.Reverse(b)
+	return string(b)
+}
+
 // foldNames calls emit for each pattern with its items and those of all wider patterns.
 // emit must not keep the items.
 func foldNames(patterns map[string][]int, emit func(pattern string, items *big.Int) error) error {
@@ -122,15 +128,15 @@ func foldNames(patterns map[string][]int, emit func(pattern string, items *big.I
 		suffix string
 		items  *big.Int
 	}
-	reversed := func(suffix string) string {
-		b := []byte(suffix)
-		slices.Reverse(b)
-		return string(b)
-	}
 	// In this order, a wildcard comes directly before all names with its suffix.
 	order := make(map[string]string, len(patterns))
 	for pattern := range patterns {
-		order[reversed(strings.TrimPrefix(pattern, "*"))] = pattern
+		suffix, wildcard := strings.CutPrefix(pattern, "*")
+		key := reversed(suffix)
+		if !wildcard {
+			key += "\x00"
+		}
+		order[key] = pattern
 	}
 	stack := []layer{{"", new(big.Int)}}
 	for _, key := range slices.Sorted(maps.Keys(order)) {

@@ -8,7 +8,7 @@ This document has the known limits of Rhodamine, the effect of each limit, and w
 | :--- | :--- | :--- |
 | A pod that no policy selects has no label. | If a governed pod sends data to it, the label is lost. The pod can send the data to all destinations. | Use a policy with `workloadSelector: {}` in each namespace with sensitive data. Add a guard for each destination without a policy. |
 | A node has no enforcement until an agent starts on it. The conditions are a new node, a restart of the machine, and a node on which the agent cannot run. | A pod on the node has a network, but no label and no guard. When the agent starts, the pod gets the labels of its Secrets and volumes, and not those of its earlier network traffic. The condition `PodsConfined` of the policy is false. | See [Nodes without the agent](installation.md#nodes-without-the-agent). Delete each pod that started before the agent. |
-| Rhodamine does not check writes to a volume, or to a named pipe in it. | A pod with a high label can write data to a volume that has a lower declared label. A second pod then reads the data with the lower label. | Give the PersistentVolumeClaim the highest label of the pods that write to it. Use one volume for each type of data. |
+| Rhodamine checks writes only to a PersistentVolumeClaim that a [guard](guides/secrets-and-volumes.md#limit-the-data-in-a-volume) selects. A named pipe is part of its volume. | A pod with a high label can write data to a different volume that has a lower declared label. A second pod then reads the data with the lower label. | Add a guard for the claim. See [Guards for volumes](#guards-for-volumes) for its limits. If you do not use a guard, give the claim the highest label of the pods that write to it. Use one volume for each type of data. |
 | A Unix socket has no address, so no guard applies to it. If two governed pods use one Unix socket in a shared volume, the receiver gets the label of the sender. A pod without a policy, or a process of the node, does not get it. | A pod with a label can send data to such a socket. Data from the socket gives no label to the pod. | Give a policy to each pod that shares a volume with a governed pod. Do not mount the socket of a process of the node if this process sends data to other hosts. |
 | Before Linux 6.5, no program sees `sendfile` and `splice` to a Unix socket. If the receiver also uses `splice`, it gets a page of the sender. | The sender can write new data into this page. The label of this data does not go to the receiver. | Use Linux 6.5 or a later version if two governed pods share a volume. |
 | The agent finds the file systems of a volume when it registers the pod. A file system that is mounted in the volume later has no label. The kernel makes such a mount for an NFS export in a different export (`crossmnt`), and for a ZFS snapshot below `.zfs/snapshot`. A storage driver can also mount a volume again after a failure. | A pod that reads these files keeps its label. | Use a separate volume for each NFS export, and do not use `crossmnt`. Set `snapdir=disabled` for ZFS (OpenZFS 2.3 or later). Delete the pod if a driver mounts its volume again. |
@@ -108,6 +108,35 @@ Do not use Rhodamine as the protection for such a pod. Do not select it with a p
 
 [Context leases](guides/context-leases.md#limits) has more details of the last three limits.
 
+## Guards for volumes
+
+A [guard for a PersistentVolumeClaim](guides/secrets-and-volumes.md#limit-the-data-in-a-volume) has two rules. A pod with a label over the bounds cannot open a file of the volume for write. While a pod has such a file open, it gets no data over the bounds.
+
+| Limit | Effect | What to do |
+| :--- | :--- | :--- |
+| A pod keeps a log file or a database open in the volume. | The pod cannot get data over the bounds. The operation that brings the data fails. | Use a second pod for this data, or a claim with a higher label and a guard with the same values. |
+| A pod makes a shared mapping (`mmap` with `MAP_SHARED`) of a file that is open for write. SQLite in WAL mode, LMDB, bbolt, Kafka, and Prometheus do this. | The bounds apply to all data of the pod until you delete it, also after the pod closed the file. The kernel can write to a page of the mapping after the end of the file, and no program sees this. | The same |
+| A pod opens a named pipe (FIFO) of the volume for write. | The same as for a shared mapping. The pipe can keep a page of the memory of the pod, for example from `vmsplice`. The pod can change this page after it closed the pipe. An open that fails has the same effect. | The same |
+| A refused operation can leave the label over the bounds while the file is open. In `TaskScope`, one process can have such a label while a different process of the pod has a file open. | The pod or the process gets no more data with this label until all these files are closed. After that, it cannot open a file of the volume for write again. | Start the pod or the process again. |
+| The kernel cannot see the files of some volumes. [Time of the label](guides/secrets-and-volumes.md#time-of-the-label) has the conditions. Examples are a volume on the disk of the node, a block device, and a node without process hooks. | The bounds apply to all data of the pod from its registration to its end, also if the pod does not write. | Use a storage driver that gives each claim its own file system. Activate the BPF LSM on the nodes. |
+| The kernel cannot see the files of the volume, and the label of the pod is over the bounds from its start. An example is an annotated Secret in an environment variable. | The kernel cannot refuse the writes of the pod. The event is a `VIOLATION` with `blocked: false`. A new pod has the same condition. | Use such a storage driver, or remove the Secret from the environment. |
+| A pod ran before a volume got its first guard, or before the agent knew its volumes. It can have an open file that the kernel did not count. A guard that you remove and add again has the same effect, and also an upgrade after a [rollback](operations/upgrade.md#roll-back). | The bounds apply to all data of the pod from this time to its end. If the label is over the bounds already, the pod can write this data to the volume. The event is a `VIOLATION` with `blocked: false`. The condition `PodsConfined` does not include it. | Delete the pod. The new pod starts with the guard. |
+| A change gives a pod a label over the bounds while it has a file of the volume open for write. Examples are a new annotation on its Secret, lower bounds of the guard, and an ephemeral container with a Secret. | The kernel cannot refuse this label. The pod can write the data to this file until it closes the file. The event is a `VIOLATION` with `blocked: false`. The node does not report this for a pod that is deleted already, for example with `kubectl delete --force`. | Delete the pod. |
+| The guard does not apply to data that is in the volume already. It also does not apply to a pod without a policy, or to a process of the node. | The volume can contain data over the bounds. | Examine the data before you add the guard. Give a policy to each pod that mounts the claim. |
+| A pod without a policy gives a file or a directory of the volume to a governed pod that does not mount the claim. | The governed pod can write all its data there. The node does not report this. | Give a policy to each pod of the node that can get such a file. |
+| A pod that can write to a volume with a guard in the mode `Enforce` uses the Unix socket of a different governed pod. | `connect` fails for some types. See [Unix sockets of two pods](#unix-sockets-of-two-pods). | Use datagrams or TCP, or mount the claim with `readOnly: true`. |
+| In `TaskScope`, processes of one pod can exchange data without a label. | A process with a low label can write the data of a different process to the volume. | Use `SandboxScope` for a pod that writes to a volume with a guard. |
+| In `TaskScope`, a process starts a process that shares its table of open files (`CLONE_FILES` without `CLONE_THREAD`). The pod can write to a volume with a guard in the mode `Enforce`. | The call fails with `EPERM`. Two such processes from before this guard, or from its mode `Audit`, continue. One of them can then write its data to a file that the other one opens. | None is necessary for most applications. Threads, `fork`, and `posix_spawn` do not use this combination. |
+| A pod over the bounds opens a file for read and write, but only reads it. SQLite does this without `mode=ro`. An `ioctl` that only reads the file, for example from `lsattr` or `filefrag`, has the same result. | The open or the `ioctl` fails with `EPERM`. The node reports a `VIOLATION`, although the pod wrote nothing. The commands of `isatty` and `FIOCLEX` pass without an event. | Open the file only for read. |
+| A pod in the bounds uses such an `ioctl` on a file or a directory that is open only for read. | The kernel counts the file as open for write until the pod closes it. The kernel reads the argument of the command after the check. | Close the file before the pod gets data over the bounds. |
+| A pod over the bounds that can read the volume leaves traces there. These are the positions of its locks for read, the pages in memory (`mincore`), the access time, and the events of `inotify`. Other traces are futexes in a shared page of a file, file leases (`F_SETLEASE`), and the write hint of a file (`F_SET_RW_HINT`). A named pipe shows its size (`F_SETPIPE_SZ`) and if it has a reader. A server of a FUSE file system gets the number and the argument of some `ioctl` commands, for example `TCGETS`. | A second pod that cooperates can decode the traces. The positions of locks can carry some hundred KB each second. | If you do not trust the code of the two pods, do not mount the volume in a pod with a higher label. |
+| On CephFS, some versions of Linux send `O_TRUNC` to the server before the kernel examines the open. Linux 5.15 does this, and Linux 7.0 does not. | A pod over the bounds can make a file empty, although its open fails with `EPERM`. A second pod can see this. | Mount the claim with `readOnly: true` in a pod that only reads. |
+| The time and the size of the writes, and the free space of a file system, depend on the data that a pod had before. | A second pod can read this as a small quantity of data. | Use one volume for each type of data. |
+| A pod with a guard runs in a [sandbox](#sandbox-runtimes). A process of the runtime then opens the files. | The rules apply to this process if it is in the cgroup of the pod. No test examined this. | Do not use a guard for a volume as the protection of a sandbox. |
+| An agent with a version before 0.5.0 does not know guards for volumes. | The guard [has no effect](operations/upgrade.md#different-versions-at-the-same-time) on its node. | Upgrade the agents of all nodes before you add the guard. |
+
+The kernel counts the files of these volumes that are open for write in a map with [131,072 entries](#kernel-and-scale). If the map is full, an open for write fails with `EPERM`. If the guard is in the mode `Audit`, the open succeeds, and the node reports all data over the bounds until you delete the pod. An entry stays until the kernel releases the file, also after the end of its pod. A pod without a policy can thus keep a part of the map in use with files that it got from governed pods.
+
 ## Preemption in the kernel
 
 A kernel can stop a thread and start a different one on the same CPU. If the first thread was in a program of Rhodamine, some kernels do not run this program for the second thread. This occurs only if the mode of the preemption is `full` or `lazy`, and only for the programs in this table. The guards and the labels of network packets do not depend on these programs.
@@ -131,15 +160,20 @@ The agent reads the mode at its start. If it cannot read it, it uses the behavio
 
 ### Unix sockets of two pods
 
-Two pods can use a Unix socket in a shared volume. The receiver must get the label of the sender before it reads the data. Only tracing programs run at the end of the wait of a reader. If the kernel can skip them, the kernel refuses the connections of the types `SOCK_STREAM` and `SOCK_SEQPACKET` between two governed pods:
+Two pods can use a Unix socket in a shared volume. The receiver must get the label of the sender before it reads the data. Only tracing programs run at the end of the wait of a reader, and such a program cannot refuse the data. The kernel thus refuses the connections of the types `SOCK_STREAM` and `SOCK_SEQPACKET` between two governed pods in these conditions:
 
-* `connect` fails with `EPERM` (`Operation not permitted`).
-* On a connection that is older than one of the policies, each `send` and `write` fails with `EPERM`. A new connection has the same result.
-* The event is a `VIOLATION` with a text in `REASON`.
+* The kernel can skip the tracing programs.
+* One of the two pods can write to a volume with a [guard](#guards-for-volumes) in the mode `Enforce`.
+
+`connect` then fails with `EPERM` (`Operation not permitted`). The event is a `VIOLATION` with a text in `REASON`.
+
+A connection can be older than one of the policies or than the guard. Each `send` and `write` on it then fails with `EPERM`. A new connection also fails.
+
+Data can be in the queue of such a connection before the guard applies. If this data is over the bounds while the pod of the reader has a file open for write, the reader stops with `SIGKILL`. Its pod gets the label. The data can be in the memory of the pod or in a mapped file already, so the event is a `VIOLATION` with `blocked: false`. The same applies to a `send` that started before the guard.
 
 Datagrams continue. The containers of one pod can use all types, in each scope. The rule also does not apply to a connection with a process of the node or with a pod that no policy selects. A pod in the network of the node is a governed pod if a policy selects it. If your pods need such a connection, use TCP, or put the two processes into one pod.
 
-Before Linux 6.5, no program sees `sendfile` to a Unix socket. If the connection is older than one of the policies, this data can go to the other pod without its label. Start the pods again after you add the first policy.
+Before Linux 6.5, no program sees `sendfile` to a Unix socket, so it continues on such a connection. If the kernel can skip the programs, this data can go to the other pod without its label. Start the pods again after you add the first policy.
 
 ## Keys of the kernel
 
@@ -149,7 +183,7 @@ A [key of the kernel](internals/datapath-flows.md#keys-of-the-kernel) belongs to
 | :--- | :--- | :--- |
 | A governed pod shares the user keyrings (`@u`, `@us`) and the persistent keyrings with other pods. | The pod cannot use them. An example is Kerberos with `KEYRING:persistent`. | Use a session keyring or a file. With `hostUsers: false`, the pod has its own user keyrings. |
 | `crun` makes the session keyring of a container before the container is in its pod. With the option `no_new_keyring`, a container has the session keyring of the container runtime. | A governed pod cannot use this session keyring. | Make a new one in the container, for example with `keyctl session`. |
-| A key is older than the first start of this version of the agent on the node, or a different pod used it before the policy. | A governed pod cannot use the key. | Make a new session keyring, or start the pod again. |
+| A key is older than the first start of this version of the agent on the node, or than its start after a [rollback](operations/upgrade.md#roll-back). Or a different pod used the key before the policy. | A governed pod cannot use the key. | Make a new session keyring, or start the pod again. |
 | `request_key` can start a program on the node. | The call fails in a governed pod if the key does not exist. | Use `add_key`. |
 
 ## Policies
@@ -318,6 +352,8 @@ Before you change the configuration of the CNI on a node, move the governed pods
 
 If a new version changes the layout of a map in the kernel, the agent copies the labels. The old and the new programs run during this time. On a kernel with full or lazy preemption (`CONFIG_PREEMPT` or `CONFIG_PREEMPT_LAZY`), a task can stop at the entry of a program during the full copy. The label of this one operation can then be lost. Before Linux 6.6, a packet with memory from `sendfile` can also leave with the old label of the pod. This occurs if the packet waits for the address of its neighbor. If this is not acceptable, move the governed pods to other nodes before such an upgrade. See [Upgrade](operations/upgrade.md).
 
+If a new version permits a different number of pods, the agent also copies the limits of the [guards for volumes](#guards-for-volumes). A pod can open a file of such a volume for write during this copy. It then has no limits until the agent has its configuration, usually for some seconds. If the pod gets data over the bounds in this time, the event is a `VIOLATION` with `blocked: false`. After the copy, the bounds of all volumes of a pod apply while it has a file of one of them open.
+
 `helm uninstall` removes the programs and the maps from each node. After that, the pods have no labels and no guards. If you delete the DaemonSet `node` by a different method, the kernel keeps the programs and the last rules until the machine restarts. See [Remove Rhodamine](operations/upgrade.md#remove-rhodamine).
 
 ## HTTP
@@ -464,8 +500,9 @@ The maps in the kernel have these sizes for each node. If a map is full, the ope
 | Sockets in `TaskScope` | 262,144 |
 | Ends of connections between Unix sockets of different pods | 65,536 |
 | Keys of the kernel that pods made | 65,536 |
+| Files that are open for write in volumes with a guard | 131,072 |
 
-All pods of a node share these maps. One pod can fill the maps of the open flows, the Unix sockets, the keys, and the processes and sockets in `TaskScope`. New flows of other pods then fail until the pod closes its sockets or ends. If the map of the keys is full, `runc` cannot start a container of a governed pod. If the map of the processes is full, a new process in `TaskScope` cannot send data or start a process. Data does not go out without a guard. To limit the number of processes, set `podPidsLimit` of the kubelet. To limit the number of keys of the user `root`, set `kernel.keys.root_maxkeys` to less than 65,536 on each node. The default is 1,000,000. To limit the number of sockets, set a memory limit for each container. On Linux 6.8, each open UDP socket uses 2.7 KB of this limit, so 262,144 sockets need about 700 MB.
+All pods of a node share these maps. One pod can fill the maps of the open flows, the Unix sockets, the keys, the files, and the processes and sockets in `TaskScope`. New flows or files of other pods then fail until the pod closes its sockets and files or ends. If the map of the keys is full, `runc` cannot start a container of a governed pod. If the map of the processes is full, a new process in `TaskScope` cannot send data or start a process. Data does not go out without a guard. To limit the number of processes, set `podPidsLimit` of the kubelet. To limit the number of keys of the user `root`, set `kernel.keys.root_maxkeys` to less than 65,536 on each node. The default is 1,000,000. To limit the number of sockets, set a memory limit for each container. On Linux 6.8, each open UDP socket uses 2.7 KB of this limit, so 262,144 sockets need about 700 MB.
 
 The rules come from the policies of all namespaces with pods on the node:
 
