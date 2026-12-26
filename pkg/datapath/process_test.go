@@ -868,13 +868,19 @@ func (p *process) stall(t testing.TB) int {
 // waits returns true if a thread of the process waits in the system call.
 func (p *process) waits(t testing.TB, number int) bool {
 	t.Helper()
-	threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/syscall", p.pid))
+	return p.hasThread(t, "syscall", strconv.Itoa(number)+" ")
+}
+
+// hasThread returns true if a file in /proc of one thread starts with the text.
+func (p *process) hasThread(t testing.TB, file, prefix string) bool {
+	t.Helper()
+	threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/%s", p.pid, file))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, thread := range threads {
 		// A thread can end after the search.
-		if state, err := os.ReadFile(thread); err == nil && strings.HasPrefix(string(state), strconv.Itoa(number)+" ") {
+		if state, err := os.ReadFile(thread); err == nil && strings.HasPrefix(string(state), prefix) {
 			return true
 		}
 	}

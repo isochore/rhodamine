@@ -413,6 +413,8 @@ func TestVolumeLimit(t *testing.T) {
 				} else if err != nil {
 					t.Fatal(err)
 				}
+				// A thread of the kernel gets the file when it starts.
+				eventually(t, "the start of the write", func() bool { return p.hasThread(t, "wchan", "pipe_wait") })
 			})
 		},
 	}
