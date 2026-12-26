@@ -2,7 +2,9 @@ package helm
 
 import (
 	"os"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,5 +48,40 @@ func TestReference(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("the values differ (-chart +reference):\n%s", diff)
+	}
+}
+
+// Without the value, the components must not have the privileges that sandboxes need.
+func TestSandboxPrivileges(t *testing.T) {
+	render := func(args ...string) []string {
+		out, err := exec.CommandContext(t.Context(), "helm", append([]string{"template", "rhodamine", "rhodamine"}, args...)...).Output()
+		if err != nil {
+			t.Fatalf("helm template %v: %v", args, err)
+		}
+		return strings.Split(string(out), "\n")
+	}
+	without := func(lines, other []string) (out []string) {
+		for _, line := range lines {
+			if !slices.Contains(other, line) {
+				out = append(out, strings.TrimSpace(line))
+			}
+		}
+		return out
+	}
+	normal, sandboxes := render(), render("--set", "agent.sandboxes=true")
+	if diff := cmp.Diff([]string{
+		"capabilities: {drop: [ALL], add: [SYS_ADMIN, NET_ADMIN]}",
+		"capabilities: {drop: [ALL], add: [SYS_ADMIN]}",
+	}, without(normal, sandboxes)); diff != "" {
+		t.Errorf("lines only without the value (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{
+		"# The runtime of a sandbox is a process of the node.",
+		"hostPID: true",
+		"- --sandboxes",
+		"capabilities: {drop: [ALL], add: [SYS_ADMIN, NET_ADMIN, SYS_PTRACE]}",
+		"capabilities: {drop: [ALL], add: [SYS_ADMIN, NET_RAW, NET_BIND_SERVICE]}",
+	}, without(sandboxes, normal)); diff != "" {
+		t.Errorf("lines only with the value (-want +got):\n%s", diff)
 	}
 }

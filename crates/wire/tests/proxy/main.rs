@@ -153,7 +153,8 @@ async fn exchange(from: &mut TcpStream, to: &mut TcpStream, data: &str) {
 /// Sends the first byte on a new connection, which starts the connection to the server.
 async fn open(mut client: TcpStream, listener: &TcpListener) -> (TcpStream, TcpStream) {
     client.write_all(b"\0").await.unwrap();
-    let (mut server, _) = listener.accept().await.unwrap();
+    let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+    let (mut server, _) = accepted.expect("the server gets no connection").unwrap();
     assert_eq!(server.read_u8().await.unwrap(), 0);
     (client, server)
 }

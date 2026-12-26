@@ -28,7 +28,14 @@ message NodeReport {
     Event event = 3;
     Receipt receipt = 4;
     PodState pod_state = 5; // from the wire proxy only
+    Sandboxes sandboxes = 6; // to the controller only
   }
+}
+
+// Sandboxes are the pods of a node whose containers have their own network stack, and that
+// have a border. The message has all of them.
+message Sandboxes {
+  repeated string uids = 1;
 }
 
 // PodState tells the agent how the wire proxy uses a pod.
@@ -87,6 +94,7 @@ message Capabilities {
   bool skips_hooks = 6;
   // The same for the programs that follow a Unix stream between two pods.
   bool skips_tracing = 7;
+  bool sandboxes = 8; // the runtimes of sandboxes wait for a border
 }
 
 // ConfigDelta changes a set of named resources. A stream starts with a
@@ -268,6 +276,9 @@ message Pod {
   // The PersistentVolumeClaims that the pod can write to. The value is the name of the
   // volume, or empty if the controller does not know it.
   map<string, string> claims = 19;
+  // Set by the agent for the wire proxy. The containers of the pod have their own network
+  // stack, and the pod has a border. Its scope is then never TaskScope.
+  bool sandbox = 20;
 }
 
 // ContainerHistory is about each container that ran in a pod. A container can leave files in

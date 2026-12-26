@@ -27,7 +27,8 @@ var flowMaps = []string{coreMapFlows, coreMapFlowLabels, coreMapProxied, coreMap
 
 // wireMaps are the other maps that the wire proxy opens.
 var wireMaps = []string{
-	coreMapFlows, coreMapFlowLabels, coreMapProxied, coreMapRules, coreMapFqdnRules, coreMapListeners, coreMapHeartbeat, coreMapLimits,
+	coreMapFlows, coreMapFlowLabels, coreMapProxied, coreMapRules, coreMapFqdnRules, coreMapListeners, coreMapGuestListeners,
+	coreMapHeartbeat, coreMapLimits,
 }
 
 // retiredSlot is the slot of the labels that has the mark LABELS_RETIRED of abi.h.

@@ -8,15 +8,19 @@ use std::time::Duration;
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::svcb::SvcParamValue;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
-use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::netns::Queries;
+
 /// The limit for a UDP message, and for a query with TCP.
 const UDP_PAYLOAD: u16 = 4096;
+
+/// The same limit for a sandbox, which gets no packet above its MTU. IPv6 needs an MTU of 1280 or more.
+const SANDBOX_PAYLOAD: u16 = 1232;
 const MAX_QUERIES: usize = 512;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_NAMES: usize = 32;
@@ -35,13 +39,23 @@ pub enum Permit {
     Any,
 }
 
+/// The origin of a query.
+pub enum Origin<'a> {
+    Tcp(&'a TcpStream),
+    Udp {
+        client: SocketAddr,
+        /// The address that the client sent the query to, if the socket reports it.
+        resolver: Option<SocketAddr>,
+    },
+}
+
 /// Policy and network access of the pods that a [`Dns`] serves.
 pub trait Hooks: Send + Sync + 'static {
     /// State of one client.
     type Session: Send + Sync + 'static;
 
-    /// Finds the pod of a client. A client that uses TCP has a stream. An error drops the query.
-    fn session(&self, client: SocketAddr, stream: Option<&TcpStream>) -> io::Result<Self::Session>;
+    /// Finds the pod of a client. An error drops the query.
+    fn session(&self, origin: Origin<'_>) -> io::Result<Self::Session>;
 
     /// Selects the queries that the pod can send for this name, which is in lower case.
     fn check(&self, session: &Self::Session, name: &str, kind: RecordType) -> Permit;
@@ -86,27 +100,27 @@ impl<H: Hooks> Dns<H> {
     /// queries, and the open ones get their answers. A client waits some seconds for a lost answer.
     pub async fn serve_udp(
         self: Arc<Self>,
-        socket: Arc<UdpSocket>,
+        socket: Arc<Queries>,
         stop: &CancellationToken,
     ) -> io::Result<()> {
-        let own = socket.local_addr()?;
         let mut stopped = false;
         let mut queries = JoinSet::new();
         let mut buffer = vec![0; UDP_PAYLOAD.into()];
-        let has_packet = || SockRef::from(&*socket).peek(&mut []).is_ok();
-        while !stopped || !queries.is_empty() || has_packet() {
+        while !stopped || !queries.is_empty() || socket.is_waiting() {
             tokio::select! {
-                received = socket.recv_from(&mut buffer) => {
-                    let (length, client) = received?;
+                received = socket.receive(&mut buffer) => {
+                    let (length, client, resolver) = received?;
                     if queries.len() >= MAX_QUERIES {
                         continue;
                     }
-                    let Ok(session) = self.hooks.session(client, None) else { continue };
+                    let origin = Origin::Udp { client, resolver };
+                    let Ok(session) = self.hooks.session(origin) else { continue };
                     let (dns, query) = (self.clone(), buffer[..length].to_vec());
                     let socket = socket.clone();
+                    let limit = resolver.map_or(UDP_PAYLOAD, |_| SANDBOX_PAYLOAD);
                     queries.spawn(async move {
-                        if let Some(reply) = dns.answer(&session, &query, false).await
-                            && let Err(error) = socket.send_to(&reply, client).await
+                        if let Some(reply) = dns.answer(&session, &query, Some(limit)).await
+                            && let Err(error) = socket.answer(&reply, client, resolver).await
                         {
                             tracing::debug!(%client, %error, "DNS reply not sent");
                         }
@@ -114,8 +128,7 @@ impl<H: Hooks> Dns<H> {
                 }
                 Some(_) = queries.join_next() => {}
                 () = stop.cancelled(), if !stopped => {
-                    // The kernel then accepts only packets that the socket sends to itself.
-                    socket.connect(own).await?;
+                    socket.stop().await?;
                     stopped = true;
                 }
             }
@@ -133,11 +146,11 @@ impl<H: Hooks> Dns<H> {
         loop {
             tokio::select! {
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                    let (stream, client) = match accepted {
+                    let (stream, _) = match accepted {
                         Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => continue,
                         accepted => accepted?,
                     };
-                    let Ok(session) = self.hooks.session(client, Some(&stream)) else { continue };
+                    let Ok(session) = self.hooks.session(Origin::Tcp(&stream)) else { continue };
                     let dns = self.clone();
                     connections.spawn(async move { dns.connection(&session, stream).await });
                 }
@@ -181,26 +194,33 @@ impl<H: Hooks> Dns<H> {
         loop {
             let query = read_frame(&mut stream, UDP_PAYLOAD);
             let query = timeout(IDLE_TIMEOUT, query).await??;
-            let Some(reply) = self.answer(session, &query, true).await else {
+            let Some(reply) = self.answer(session, &query, None).await else {
                 return Ok(());
             };
             timeout(IDLE_TIMEOUT, write_frame(&mut stream, &reply)).await??;
         }
     }
 
-    async fn answer(&self, session: &H::Session, packet: &[u8], tcp: bool) -> Option<Vec<u8>> {
+    /// Answers a query that came with TCP, or with UDP and a limit for the size of the answer.
+    async fn answer(
+        &self,
+        session: &H::Session,
+        packet: &[u8],
+        udp_limit: Option<u16>,
+    ) -> Option<Vec<u8>> {
         let query = Message::from_vec(packet).ok()?;
         if query.metadata.message_type != MessageType::Query {
             return None;
         }
-        let (request, permit) = match self.request(session, &query) {
-            Ok(request) => request,
-            Err(code) => return encode(&failure(&query, code)).ok(),
-        };
+        let (request, permit) =
+            match self.request(session, &query, udp_limit.unwrap_or(UDP_PAYLOAD)) {
+                Ok(request) => request,
+                Err(code) => return encode(&failure(&query, code)).ok(),
+            };
         let failed = failure(&query, ResponseCode::ServFail);
         // A query can have many records, and the lookup can take some seconds.
         drop(query);
-        let reply = match self.lookup(session, &request, tcp).await {
+        let reply = match self.lookup(session, &request, udp_limit.is_none()).await {
             Ok(reply) if permit == Permit::Fixed => restore(&reply, &failed),
             reply => reply,
         };
@@ -218,6 +238,7 @@ impl<H: Hooks> Dns<H> {
         &self,
         session: &H::Session,
         query: &Message,
+        limit: u16,
     ) -> Result<(Message, Permit), ResponseCode> {
         if query.metadata.op_code != OpCode::Query {
             return Err(ResponseCode::NotImp);
@@ -246,7 +267,7 @@ impl<H: Hooks> Dns<H> {
         request.add_query(question.clone());
         if let Some(edns) = &query.edns {
             let mut clean = Edns::new();
-            clean.set_max_payload(edns.max_payload().min(UDP_PAYLOAD));
+            clean.set_max_payload(edns.max_payload().min(limit));
             clean.set_dnssec_ok(edns.flags().dnssec_ok);
             request.set_edns(clean);
         }
@@ -532,7 +553,7 @@ mod tests {
     impl Hooks for Policy {
         type Session = ();
 
-        fn session(&self, _: SocketAddr, _: Option<&TcpStream>) -> io::Result<()> {
+        fn session(&self, _: Origin<'_>) -> io::Result<()> {
             Ok(())
         }
 
@@ -881,7 +902,7 @@ mod tests {
         tokio::spawn(async move {
             let (other, stop) = (server.clone(), CancellationToken::new());
             tokio::join!(
-                server.serve_udp(udp.into(), &stop),
+                server.serve_udp(Arc::new(udp.into()), &stop),
                 other.serve_tcp(tcp.into(), &stop)
             )
         });
@@ -1005,7 +1026,7 @@ mod tests {
         };
         let client = async {
             for _ in 0..3 {
-                let reply = dns.answer(&(), &bytes, false).await.unwrap();
+                let reply = dns.answer(&(), &bytes, Some(UDP_PAYLOAD)).await.unwrap();
                 let reply = Message::from_vec(&reply).unwrap();
                 assert_eq!(reply.metadata.id, packet.metadata.id);
                 assert_eq!(reply.queries[0].name().to_ascii(), "fIxEd.TeSt.");
@@ -1079,7 +1100,7 @@ mod tests {
             let answer = Message::from_vec(&buffer[..length]).unwrap();
             assert_eq!(answer.answers.len(), 1);
         };
-        let all = async { tokio::join!(dns.serve_udp(socket.into(), &stop), clients) };
+        let all = async { tokio::join!(dns.serve_udp(Arc::new(socket.into()), &stop), clients) };
         let (served, ()) = timeout(Duration::from_secs(2), all).await.unwrap();
         served.unwrap();
     }

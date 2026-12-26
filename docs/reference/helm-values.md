@@ -64,6 +64,7 @@ The DaemonSet `node` has the containers `agent` and `wire`. Its pods tolerate al
 | :--- | :--- | :--- |
 | `agent.unregisteredPods` | `Block` | Packets of a pod that is not [registered](../concepts/architecture.md#start-of-a-pod) yet: `Block` or `Allow` |
 | `agent.geneve` | `false` | Add the labels to the [Geneve packets](../installation.md#geneve) of the CNI |
+| `agent.sandboxes` | `false` | Apply the guards to pods in a [sandbox](../installation.md#sandboxes), such as gVisor or Kata Containers. The agent and the wire proxy then have more [privileges](../operations/security.md#privileges-of-the-components). |
 | `agent.reuseTimeWaitPorts` | `true` | Set `net.ipv4.tcp_tw_reuse` to 1 in the network of each governed pod. Without this, a pod can have only some hundred [new connections](../limits.md#new-connections-of-a-pod) each second. The setting also applies to connections that the pod opens directly. |
 | `agent.bootstrapNamespaces` | `[kube-system]` | Namespaces with pods that the controller or the pod network needs. After a restart of a node, these pods get a network before the agent has its configuration. The chart always adds the namespace of Rhodamine. |
 | `agent.runtimeSocket` | `/run/containerd/containerd.sock` | CRI socket of the container runtime. The agent mounts the directory of the socket. |

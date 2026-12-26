@@ -52,12 +52,11 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 					"namespace", inspected.namespace, "pod", inspected.name, "error", err)
 			}
 		}
-		a.mu.Lock()
-		if p := a.registry.pods[inspected.uid]; p != nil {
-			p.sandbox = inspected
+		if err := a.setSandbox(inspected); err != nil {
+			errs = append(errs, err)
 		}
-		a.mu.Unlock()
 	}
+	a.reportAgain()
 	for uid, d := range a.declassifiers() {
 		history, err := a.runtime.history(ctx, uid, d.history)
 		if err == nil {
@@ -78,6 +77,28 @@ func (a *Agent) scan(ctx context.Context, watcher *fsnotify.Watcher) error {
 		a.mu.Unlock()
 	}
 	return errors.Join(errs...)
+}
+
+// setSandbox gives a sandbox to its pod. If the runtime waited for a border, the border then
+// belongs to the pod.
+func (a *Agent) setSandbox(s sandbox) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.registry.pods[s.uid]
+	if p == nil {
+		return nil
+	}
+	if a.hasSandboxes() && !s.hostNetwork {
+		var err error
+		if s.border, err = a.datapath.SetGuest(s.netns, p.cgroup.id); err != nil {
+			return fmt.Errorf("reading the border of the pod %s/%s: %w", s.namespace, s.name, err)
+		}
+	}
+	if s.border {
+		p.volumes = nil // syncVolumes joins their labels
+	}
+	p.sandbox = s
+	return nil
 }
 
 // olderPods returns the cgroup IDs of the pods that have a container that runs. A pod

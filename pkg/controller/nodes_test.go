@@ -202,7 +202,8 @@ func TestFunctionsAvailable(t *testing.T) {
 func TestRelevant(t *testing.T) {
 	flowNode := func(change func(*v1alpha1.FlowNodeStatus)) *v1alpha1.FlowNode {
 		n := &v1alpha1.FlowNode{Status: v1alpha1.FlowNodeStatus{
-			Capabilities: &v1alpha1.NodeCapabilities{Geneve: true}, BootID: "a", EnforcedSince: new(metav1.Unix(10, 0)),
+			Capabilities: &v1alpha1.NodeCapabilities{Geneve: true, Sandboxes: true}, BootID: "a", EnforcedSince: new(metav1.Unix(10, 0)),
+			Sandboxes: []string{"a"},
 		}}
 		change(&n.Status)
 		return n
@@ -227,6 +228,8 @@ func TestRelevant(t *testing.T) {
 		"agent_in_new_boot": {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.BootID = "b" }), true},
 		"programs_again":    {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.EnforcedSince = new(metav1.Unix(11, 0)) }), true},
 		"new_address":       {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.Addresses = []string{"10.0.0.1"} }), true},
+		"sandboxes_end":     {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.Capabilities.Sandboxes = false }), true},
+		"new_sandbox":       {same, flowNode(func(s *v1alpha1.FlowNodeStatus) { s.Sandboxes = []string{"a", "b"} }), true},
 		"only_condition": {same, flowNode(func(s *v1alpha1.FlowNodeStatus) {
 			s.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionConnected}}
 		}), false},

@@ -103,6 +103,17 @@ The last message of the agent is `the agent stopped`. The field `error` has the 
 
 If the containers run but are not ready, they wait for the controller. The path `/readyz` of the agent then answers `no configuration from the controller`, and the path `/readyz` of the wire proxy, at `127.0.0.1:9468` of the node, answers `the configuration or the keys are not complete`. See [A node is not connected](#a-node-is-not-connected).
 
+### A pod in a sandbox does not start
+
+With `agent.sandboxes`, the runtime of a sandbox stops until the agent prepared the network of the pod. If the pod stays in `ContainerCreating`, examine the agent of its node:
+
+| Sign | Cause | Correction |
+| :--- | :--- | :--- |
+| The events of the pod have `Operation not permitted` from the runtime. | No agent runs on the node. | See [The pod `node` of Rhodamine does not start](#the-pod-node-of-rhodamine-does-not-start). The kubelet starts the pod again when the agent operates. |
+| The pod has no event, and `ps` on the node shows its runtime with the state `T`. | The agent ended in this moment, and no new one runs. If the program of gVisor has a name other than `runsc`, each start without an agent has this sign. | The same. The next agent lets the runtime continue. |
+| The agent operates again after more than 4 minutes. A pod with gVisor stays in `ContainerCreating`, also after you delete it. | The kubelet ended its request while the runtime was stopped. The shim of gVisor then waits without end. | On the node, end the process `containerd-shim-runsc-v1` whose argument `-id` is the sandbox of the pod. The kubelet then starts or deletes the pod. |
+| The log of the agent has `the sandbox operation failed` each second. | The agent cannot make the border, so the runtime waits. | Correct the error in the field `error`. If this needs more than 4 minutes, see the row above. |
+
 ## A pod has no network
 
 The kernel drops all packets of a pod until the agent registers it. The connections of the pod have a timeout, its DNS queries fail, and other pods cannot connect to it. A connection to a Unix socket of a different pod fails with `EPERM`. A pod with `hostNetwork: true` does not have this symptom.
@@ -154,6 +165,7 @@ Examine the client and the server, because the guards of the server apply to its
 | `ENVELOPE_REJECTED` with the reason `opaque_http` | The client sent HTTP in a form that the proxy did not find at the start of the connection. | See [Reasons of a rejected envelope](#reasons-of-a-rejected-envelope). |
 | The same event for each connection to one Service, and the controller writes `governed pods cannot send labels to service/<namespace>/<name>` | The Service is above a limit, so nodes get only its cluster addresses. | Decrease the number of its external addresses and ports. See [Policies and Services of one namespace](../limits.md#policies-and-services-of-one-namespace). |
 | No event. The client gets `Connection refused` immediately. | The flow needs the wire proxy, and the proxy does not operate. | Start the proxy. See [Failure mode](../concepts/policies.md#failure-mode). |
+| `VIOLATION` with the protocol `fragment` | A pod in a sandbox sent or got a datagram above the MTU. | Use TCP or smaller datagrams. See [Limits with `agent.sandboxes`](../limits.md#limits-with-agentsandboxes). |
 | No event. Many connections of one node end at the same time, and the log of the proxy has `draining`. | The wire proxy started again. | Connect again. |
 | No event. A connection to a destination with `tls.mode: Originate` ends immediately. | The application does not use HTTP or TLS, and the proxy does not send plain text to this destination. | Use TLS in the application, or limit the source or the guard to the ports with HTTP. |
 | No event. The metric `rhodamine_wire_memory_refused_total` increases. | The pod is at its memory limit in the proxy. | Decrease the number of parallel connections, or increase `--pod-memory-mib`. |

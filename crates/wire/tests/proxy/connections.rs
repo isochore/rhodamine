@@ -1641,6 +1641,27 @@ async fn processes_have_their_own_labels() {
     assert_eq!(violation(&host).await.label.unwrap().secrecy, 192);
 }
 
+/// The node sees no process of a sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn sandbox_has_one_label_in_task_scope() {
+    let host = TestNode::new().await;
+    let external = host.external("external");
+    let guarded = only(&external).remove(0).guard(64, &[], &[]);
+    let client = host.pod("client", sandbox(1, vec![])).await;
+    let set = node::policy(2, lattice::proto::Granularity::Task, vec![guarded]);
+    let server = host.guest("server", set).await;
+    let (outside, listener) = (external.listen(80), server.listen(80));
+    open(server.dial(external.at(80)).unwrap(), &outside).await;
+    client.taint(SECRET);
+    let (mut a, mut b) = open(client.dial(server.at(80)).unwrap(), &listener).await;
+    exchange(&mut a, &mut b, "secret").await;
+    assert_eq!(server.label(), SECRET);
+    let mut leak = server.dial(external.at(80)).unwrap();
+    leak.write_all(b"\0").await.unwrap();
+    assert!(closed(&mut leak).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root"]
 async fn process_can_refuse_a_connection_of_an_open_client() {

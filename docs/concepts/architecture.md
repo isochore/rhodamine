@@ -242,7 +242,7 @@ If the proxy cannot read the traffic, for example TLS of the application, it cop
 2. The proxies authenticate each other with the Ed25519 keys of their nodes. The receiver checks that the key belongs to the node of the client address. If the address of a new client did not arrive from the controller, the receiver waits for it. The connection also gives the two proxies a secret key, which authenticates the envelopes in it. Each side sends its label first, and sends it again before the first data after a change. When a connection ends, the client side keeps the tunnel for 10 to 20 seconds. The next connection of the same pod to the same endpoint can use it, and starts with its own label. A tunnel gets no new connection 60 seconds after its start.
 3. The proxy refuses a connection from a governed pod that has no tunnel. This can occur in the first seconds of a new pod, when the node of the client does not know its address. The client must then connect again.
 4. For each HTTP request, the proxy verifies the envelope: the authentication code, the method, the host, the path, and the time. For a request without a tunnel, the envelope has a signature of the node, and the proxy also verifies that nobody used the envelope before. It answers with HTTP 403 if a check fails.
-5. It joins the label into the server or into a new lease, and sends the request to the application. The application sees the address of its own pod as the client. The header `x-forwarded-for` has the address of the client.
+5. It joins the label into the server or into a new lease, and sends the request to the application. The application sees the address of its own pod as the client. In a sandbox, it sees `169.254.77.1` or `fd77:6972::1`. The header `x-forwarded-for` has the address of the client.
 6. The response takes the same path. The guards of the server for the address of the client apply to it.
 7. When the application closes its connection, the proxy completes the open requests and closes the connection of the client.
 
@@ -287,6 +287,7 @@ The agent examines the kernel at its start and does not compare version numbers.
 | `TaskScope` | Reliable process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
 | Unix sockets of two governed pods | A kernel that cannot preempt a program, and no [guard for a volume](../limits.md#guards-for-volumes) with `Enforce` that one of the pods can write to | [`connect` fails](../limits.md#unix-sockets-of-two-pods) for the types `SOCK_STREAM` and `SOCK_SEQPACKET`. |
 | Geneve | `tcx`, which is in Linux 6.6 | A pod with a label cannot send UDP to a governed pod. |
+| Sandboxes | Reliable process hooks, `tcx`, and [`agent.sandboxes: true`](../installation.md#sandboxes) | No guard applies to a pod with [gVisor or Kata Containers](../limits.md#sandbox-runtimes). |
 
 All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF (the type information of the kernel). The command `rhodaminectl check` examines a cluster before the installation.
 

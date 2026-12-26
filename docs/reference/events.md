@@ -99,11 +99,11 @@ The OpenTelemetry log record has the same data in its attributes. The record has
 | `label.lineage` | `rhodamine.label.lineage` | One bit for the type of each source. The attribute has a hexadecimal string. |
 | `label.flags` | None | Internal data, such as the epoch of the dictionary |
 | `destination` | `destination.address` | The address and the port of the other end of the connection. For an outbound HTTP request, this is the host in the request if its name has a dot. For an inbound connection, this is the client. |
-| `protocol` | `network.protocol.name` | `http`, `dns`, `tcp`, `udp`, `icmp`, `icmpv6`, or the number of a different IP protocol |
+| `protocol` | `network.protocol.name` | `http`, `dns`, `tcp`, `udp`, `icmp`, `icmpv6`, `fragment`, or the number of a different IP protocol |
 | `method` | `http.request.method` | HTTP method, or `_OTHER` for a method that is not standard |
 | `path` | `url.path` | Path of an HTTP request without the query. It is empty if the destination is outside the cluster. |
 | `rules` | `rhodamine.rules` | Names, see below |
-| `reason` | The body of the record | Cause of `KIND_ENVELOPE_REJECTED`, or text from the agent. A `KIND_VIOLATION` has a text in three cases. The first is a refused connection [between the Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods). The second is a refused [key of the kernel](../limits.md#keys-of-the-kernel). The third is a pod that can write to a [volume with a guard](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume), although its label is over the bounds. |
+| `reason` | The body of the record | Cause of `KIND_ENVELOPE_REJECTED`, or text from the agent. A `KIND_VIOLATION` has a text in four cases. The first is a refused connection [between the Unix sockets of two pods](../limits.md#unix-sockets-of-two-pods). The second is a refused [key of the kernel](../limits.md#keys-of-the-kernel). The third is a pod that can write to a [volume with a guard](../guides/secrets-and-volumes.md#limit-the-data-in-a-volume), although its label is over the bounds. The fourth is a [fragment of a sandbox](../limits.md#limits-with-agentsandboxes). |
 | `pid` | `process.pid` | Process, if the kernel knows it. If not, 0. |
 
 In an event from the wire proxy, `destination`, `method`, and `path` have 1024 bytes each at most. The proxy removes the end of a longer value.

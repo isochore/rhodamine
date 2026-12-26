@@ -110,6 +110,10 @@ func (r *registry) connect(ctx context.Context, node, stream string, hello *pb.H
 			Hooks:        hooks,
 			TaskScope:    reported.GetTaskScope(),
 			Geneve:       reported.GetGeneve(),
+			Sandboxes:    reported.GetSandboxes(),
+		}
+		if !reported.GetSandboxes() || n.Status.BootID != hello.GetBootId() {
+			n.Status.Sandboxes = nil
 		}
 		n.Status.BootID, n.Status.EnforcedSince, n.Status.Addresses = hello.GetBootId(), since, addrs
 		n.Status.Stream = stream
@@ -143,10 +147,25 @@ func setFunctions(n *v1alpha1.FlowNode, c *pb.Capabilities) {
 	setCondition(&n.Status.Conditions, n.Generation, v1alpha1.ConditionFunctionsAvailable, message == "", reason, message)
 }
 
+// setSandboxes stores the pods of a node whose packets go through the guards.
+func (r *registry) setSandboxes(ctx context.Context, node string, uids []string) error {
+	if len(uids) > configstream.MaxSandboxes {
+		return status.Errorf(codes.InvalidArgument, "the report has %d sandboxes, want at most %d", len(uids), configstream.MaxSandboxes)
+	}
+	if slices.ContainsFunc(uids, func(uid string) bool { return len(uid) > maxReportText }) {
+		return status.Error(codes.InvalidArgument, "the report has a UID that is too long")
+	}
+	return r.update(ctx, node, func(n *v1alpha1.FlowNode) { n.Status.Sandboxes = uids })
+}
+
 // hasGeneve reports whether the programs of a node read the Geneve option. The value
 // stays after the end of the stream, because the programs continue to run.
 func hasGeneve(n *v1alpha1.FlowNode) bool {
 	return n.Status.Capabilities != nil && n.Status.Capabilities.Geneve
+}
+
+func hasSandboxes(n *v1alpha1.FlowNode) bool {
+	return n.Status.Capabilities != nil && n.Status.Capabilities.Sandboxes
 }
 
 // enforcedSince returns the start of the enforcement on a node, or nil if the node has no

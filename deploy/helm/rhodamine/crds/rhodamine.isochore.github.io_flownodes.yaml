@@ -31,6 +31,9 @@ spec:
     - jsonPath: .status.capabilities.geneve
       name: Geneve
       type: boolean
+    - jsonPath: .status.capabilities.sandboxes
+      name: Sandboxes
+      type: boolean
     - jsonPath: .status.capabilities.kernel
       name: Kernel
       type: string
@@ -108,6 +111,11 @@ spec:
                   kernel:
                     description: Kernel is the kernel release.
                     type: string
+                  sandboxes:
+                    description: |-
+                      Sandboxes is true if the guards apply to a pod that starts in a sandbox, such as
+                      gVisor or Kata Containers.
+                    type: boolean
                   taskScope:
                     description: TaskScope is true if the node supports TaskScope.
                     type: boolean
@@ -232,6 +240,15 @@ spec:
                 - usage
                 - epoch
                 x-kubernetes-list-type: map
+              sandboxes:
+                description: |-
+                  Sandboxes are the UIDs of the pods that have their own network stack, and whose
+                  packets go through the guards.
+                items:
+                  type: string
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-type: atomic
               stream:
                 description: Stream identifies the stream that wrote the Connected
                   condition.

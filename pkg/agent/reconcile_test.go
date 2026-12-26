@@ -204,7 +204,7 @@ func (n *node) boot(o Options) {
 	n.registry = prometheus.NewRegistry()
 	n.Agent = &Agent{
 		opts: o, log: slog.New(slog.NewTextHandler(n.t.Output(), nil)), kubepods: filepath.Join(o.CgroupRoot, "kubepods"),
-		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), keysChanged: make(chan struct{}, 1), lost: n.start, endStream: func() {},
+		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), reportChanged: make(chan struct{}, 1), lost: n.start, endStream: func() {},
 	}
 	var err error
 	if n.Agent.runtime, err = newRuntimeClient(o.RuntimeSocket); err != nil {
@@ -709,6 +709,7 @@ func TestLeaveTaskScopeWithoutHooks(t *testing.T) {
 	p := n.governed("a", "set/task", "10.0.0.2")
 	for _, skips := range []bool{false, true} {
 		n.caps.SkipsHooks = skips
+		n.limitScope(n.Agent.registry.policies["set/task"].resource.GetPolicySet()) // as in recoverConfig
 		n.step(time.Second)
 		n.confirm(p)
 		n.step(time.Second)
@@ -718,6 +719,34 @@ func TestLeaveTaskScopeWithoutHooks(t *testing.T) {
 		if got := n.capabilities(); got.TaskScope == skips || got.SkipsHooks != skips {
 			t.Errorf("the kernel can skip a hook = %t: the capabilities are %v", skips, got)
 		}
+	}
+}
+
+// The proxy and the kernel must use the same scope on a kernel without TaskScope.
+func TestTaskScopeWithoutSupport(t *testing.T) {
+	expect := func(step string, a *Agent) {
+		t.Helper()
+		if got := a.registry.policies["set/task"].resource.GetPolicySet().Granularity; got != pb.Granularity_GRANULARITY_SANDBOX {
+			t.Errorf("%s: the scope is %v, want SandboxScope", step, got)
+		}
+	}
+	saved := policySet("set/task", pb.Granularity_GRANULARITY_TASK)
+	saved.GetPolicySet().KernelId = 1
+	a := newTestAgent()
+	a.registry.policies = map[string]*policy{}
+	if err := a.recoverConfig([]*pb.Resource{saved}, nil, []uint32{1}, map[uint32]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	expect("a saved policy set", a)
+
+	n := newNode(t)
+	n.caps.TaskScope = false
+	n.set(policySet("set/task", pb.Granularity_GRANULARITY_TASK))
+	n.attach()
+	p := n.governed("a", "set/task", "10.0.0.2")
+	expect("a new policy set", n.Agent)
+	if e, _ := n.entry(p); e.Flags != 0 {
+		t.Errorf("the entry has the flags %#x, want 0", e.Flags)
 	}
 }
 
@@ -1501,7 +1530,7 @@ func TestRestartWithoutPins(t *testing.T) {
 	n.attach()
 	p := n.governed("a", "set/1", "10.0.0.2")
 	n.runtime.addContainer(p, cri.ContainerState_CONTAINER_RUNNING)
-	if err := datapath.Cleanup(n.opts.PinPath); err != nil {
+	if err := datapath.Cleanup(n.opts.PinPath, netnsDir); err != nil {
 		t.Fatal(err)
 	}
 	n.restart()

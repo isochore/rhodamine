@@ -24,6 +24,7 @@ import (
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
 	"github.com/isochore/rhodamine/api/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
 )
 
 func egressPolicy(namespace, name, app string, change func(*v1alpha1.FlowLatticePolicy)) *v1alpha1.FlowLatticePolicy {
@@ -414,6 +415,61 @@ func TestKeys(t *testing.T) {
 	eventually(t, func() error {
 		if err := get(ctx, flowNode); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("reading the FlowNode after its last key ended: %w, want NotFound", err)
+		}
+		return nil
+	})
+}
+
+func TestSandboxes(t *testing.T) {
+	createNode(t, "sandboxes")
+	pod := createPod(t, systemNamespace, "agent-sandboxes", "sandboxes", "", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agent" })
+	connect := func(boot string, supported bool) *receiver {
+		first := hello(pb.Hello_ROLE_NODE)
+		first.GetHello().BootId, first.GetHello().Capabilities.Sandboxes = boot, supported
+		return start(t, 0, token(t, "agent", Audience, pod), first)
+	}
+	check := func(supported bool, want ...string) {
+		t.Helper()
+		eventually(t, func() error {
+			n := &v1alpha1.FlowNode{ObjectMeta: metav1.ObjectMeta{Name: "sandboxes"}}
+			if err := get(t.Context(), n); err != nil {
+				return err
+			}
+			if got := n.Status; !slices.Equal(got.Sandboxes, want) || got.Capabilities.Sandboxes != supported {
+				return fmt.Errorf("sandboxes = %v with support = %v, want %v and %v", got.Sandboxes, got.Capabilities.Sandboxes, want, supported)
+			}
+			return nil
+		})
+	}
+	report := func(r *receiver, uids ...string) {
+		t.Helper()
+		if err := r.stream.Send(&pb.NodeReport{Report: &pb.NodeReport_Sandboxes{Sandboxes: &pb.Sandboxes{Uids: uids}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := connect("a", true)
+	report(r, "p", "q")
+	check(true, "p", "q")
+	report(r, "q")
+	check(true, "q")
+	connect("a", true)
+	check(true, "q")
+	report(connect("b", true), "q") // the machine started again
+	check(true, "q")
+	connect("c", true)
+	check(true)
+	r = connect("c", true)
+	report(r, "q")
+	check(true, "q")
+	connect("c", false)
+	check(false)
+
+	report(r, make([]string, configstream.MaxSandboxes+1)...)
+	eventually(t, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if status.Code(r.err) != codes.InvalidArgument {
+			return fmt.Errorf("error = %w, want InvalidArgument", r.err)
 		}
 		return nil
 	})

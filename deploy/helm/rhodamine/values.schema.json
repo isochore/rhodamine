@@ -172,6 +172,9 @@
         "geneve": {
           "type": "boolean"
         },
+        "sandboxes": {
+          "type": "boolean"
+        },
         "reuseTimeWaitPorts": {
           "type": "boolean"
         },

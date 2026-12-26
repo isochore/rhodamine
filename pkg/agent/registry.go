@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/configstream"
 	"github.com/isochore/rhodamine/pkg/datapath"
 	"github.com/isochore/rhodamine/pkg/lattice"
 )
@@ -98,6 +99,7 @@ type pod struct {
 type steering struct {
 	netns      string
 	allClients bool
+	border     bool // the programs of the border do this
 }
 
 func (p *pod) name() string { return podPrefix + p.uid }
@@ -136,6 +138,19 @@ func (r *registry) release(name string) bool {
 	}
 	p.released = true
 	return true
+}
+
+// sandboxes returns the UIDs of the pods with a border. The controller shows a pod that is not
+// in the list as not confined.
+func (r *registry) sandboxes() []string {
+	var uids []string
+	for _, p := range r.pods {
+		if p.sandbox.border {
+			uids = append(uids, p.uid)
+		}
+	}
+	slices.Sort(uids)
+	return uids[:min(len(uids), configstream.MaxSandboxes)]
 }
 
 // retiredNames returns the removed pods that the wire proxy has not released.
@@ -417,10 +432,11 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	var steer steering
 	if set != nil {
 		entry.Policy, entry.NodeNetns = set.id, p.sandbox.nodeNetns
-		entry.Flags = a.podFlags(set.resource.GetPolicySet())
-		if !p.sandbox.hostNetwork {
-			steer = steering{netns: p.sandbox.netns, allClients: entry.Flags&datapath.LeaseScope != 0}
-		}
+		entry.Flags = podFlags(set.resource.GetPolicySet())
+		steer = p.steering(entry.Flags)
+	}
+	if p.sandbox.border {
+		entry.Flags = entry.Flags&^datapath.TaskScope | datapath.Sandbox
 	}
 	if !p.registered && set != nil {
 		if err := a.hold(ctx, p, want, entry); err != nil {
@@ -459,6 +475,14 @@ func (a *Agent) syncPod(ctx context.Context, p *pod, now time.Time) bool {
 	log.Info("the pod is registered", "policy_set", want.PolicySet, "slot", p.slot)
 	p.waitSince, p.late, p.pending = time.Time{}, false, 0
 	return known
+}
+
+// steering returns the steering of a pod with a policy set.
+func (p *pod) steering(flags uint32) steering {
+	if p.sandbox.hostNetwork {
+		return steering{}
+	}
+	return steering{netns: p.sandbox.netns, allClients: flags&datapath.LeaseScope != 0, border: p.sandbox.border}
 }
 
 // attest compares a pod with its binding, and returns nil if the pod is not a declassifier. The
@@ -687,6 +711,7 @@ func (a *Agent) writePolicy(want *pb.Pod) error {
 	}
 	set := proto.CloneOf(source)
 	set.KernelId = r.nextPolicy + 1
+	a.limitScope(set)
 	if err := a.datapath.WritePolicy(set.KernelId, set); err != nil {
 		return fmt.Errorf("writing policy set %s: %w", name, err)
 	}
@@ -698,7 +723,8 @@ func (a *Agent) writePolicy(want *pb.Pod) error {
 
 // syncVolumes sets the label that the first open of a volume adds. The label
 // goes directly to the pod if the kernel can miss that open, if the pod could
-// have read the volume before, or if the device already has a different label.
+// have read the volume before, or if the device already has a different label. The node
+// does not see each open in a sandbox.
 func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 	var devices map[string]uint64
 	for name, l := range want.Volumes {
@@ -709,7 +735,7 @@ func (a *Agent) syncVolumes(p *pod, want *pb.Pod) error {
 		if old, ok := p.volumes[name]; ok && old == label {
 			continue
 		}
-		if devices == nil && p.entry == (datapath.Pod{}) && a.caps.Hooks != datapath.HooksNone && !a.caps.SkipsHooks {
+		if devices == nil && p.entry == (datapath.Pod{}) && !p.sandbox.border && a.caps.Hooks != datapath.HooksNone && !a.caps.SkipsHooks {
 			if devices, err = volumeDevices(a.opts.KubeletDir, p.uid); err != nil {
 				return err
 			}
@@ -738,7 +764,7 @@ func (a *Agent) describe(p *pod, want *pb.Pod, digests []string) {
 	r := &a.registry
 	v := proto.CloneOf(want)
 	v.Uid, v.Slot, v.CgroupId = p.uid, p.slot, p.cgroup.id
-	v.NetnsPath, v.HostNetwork = p.sandbox.netns, p.sandbox.hostNetwork
+	v.NetnsPath, v.HostNetwork, v.Sandbox = p.sandbox.netns, p.sandbox.hostNetwork, p.sandbox.border
 	if !v.HostNetwork {
 		v.Ips = p.sandbox.ips
 	}
@@ -754,17 +780,25 @@ func (a *Agent) describe(p *pod, want *pb.Pod, digests []string) {
 	p.resource, r.dirty = &pb.Resource{Name: p.name(), Kind: &pb.Resource_Pod{Pod: v}}, true
 }
 
-func (a *Agent) podFlags(set *pb.PolicySet) uint32 {
+// limitScope replaces TaskScope with SandboxScope if the kernel does not support it. The wire
+// proxy must know this, because the kernel then gives it no label of a process.
+func (a *Agent) limitScope(set *pb.PolicySet) {
+	if set.Granularity == pb.Granularity_GRANULARITY_TASK && (!a.caps.TaskScope || a.caps.SkipsHooks) {
+		set.Granularity = pb.Granularity_GRANULARITY_SANDBOX
+	}
+}
+
+func podFlags(set *pb.PolicySet) uint32 {
 	var flags uint32
 	if slices.ContainsFunc(set.GetRules(), func(r *pb.Rule) bool {
 		return r.GetOpaqueEnforce().GetClosed() || r.GetOpaqueAudit().GetClosed()
 	}) {
 		flags = datapath.Closed
 	}
-	switch g := set.GetGranularity(); {
-	case g == pb.Granularity_GRANULARITY_LEASE:
+	switch set.GetGranularity() {
+	case pb.Granularity_GRANULARITY_LEASE:
 		flags |= datapath.LeaseScope
-	case g == pb.Granularity_GRANULARITY_TASK && a.caps.TaskScope && !a.caps.SkipsHooks:
+	case pb.Granularity_GRANULARITY_TASK:
 		flags |= datapath.TaskScope
 	}
 	return flags
@@ -859,7 +893,7 @@ func (a *Agent) steer(p *pod, to steering) error {
 		}
 		p.steered = steering{}
 	}
-	if to.netns != "" {
+	if to.netns != "" && !to.border {
 		if err := a.datapath.AttachNetns(to.netns, to.allClients); err != nil {
 			return err
 		}

@@ -210,6 +210,16 @@ pub struct Flow {
     pub rules: [u32; RULE_MATCHES],
 }
 
+/// `struct pod`.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawPod {
+    pub slot: u32,
+    pub policy: u32,
+    pub flags: u32,
+    pub node_netns: u32,
+}
+
 /// `struct flow_label_key`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -226,6 +236,16 @@ pub struct FlowLabelKey {
 pub struct FlowLabel {
     pub label: RawLabel,
     pub cgroup_id: u64,
+}
+
+/// `struct guest_listener`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestListener {
+    pub guest: Addr,
+    pub port: u16,
+    pub protocol: u8,
+    pub pad: u8,
 }
 
 /// The direction of data that eBPF labels.
@@ -267,13 +287,19 @@ unsafe impl Pod for FlowKey {}
 // SAFETY: as above.
 unsafe impl Pod for Flow {}
 // SAFETY: as above.
+unsafe impl Pod for GuestListener {}
+// SAFETY: as above.
 unsafe impl Pod for FlowLabelKey {}
 // SAFETY: as above.
 unsafe impl Pod for FlowLabel {}
 // SAFETY: as above.
+unsafe impl Pod for RawPod {}
+// SAFETY: as above.
 unsafe impl Pod for i32 {}
 // SAFETY: as above.
 unsafe impl Pod for u32 {}
+// SAFETY: as above.
+unsafe impl Pod for u64 {}
 
 impl From<IpAddr> for Addr {
     fn from(ip: IpAddr) -> Self {
@@ -756,6 +782,9 @@ pub struct Maps {
     pub rules: Map<RuleKey, RawRule>,
     pub fqdn_rules: Map<RuleKey, FqdnValue>,
     pub listeners: Map<Addr, u32>,
+    guest_listeners: Map<GuestListener, u32>,
+    /// The pods by their cgroup. Only the agent writes it.
+    pub pods: Map<u64, RawPod>,
     heartbeat: Words,
 }
 
@@ -776,12 +805,14 @@ impl Maps {
             rules: Map::open(&pin_path.join("rules"))?,
             fqdn_rules: Map::open(&pin_path.join("fqdn_rules"))?,
             listeners: Map::open(&pin_path.join("listeners"))?,
+            guest_listeners: Map::open(&pin_path.join("guest_listeners"))?,
+            pods: Map::open(&pin_path.join("pods"))?,
             heartbeat: Words::open(&pin_path.join("heartbeat"), size_of::<u64>())?,
         })
     }
 
     /// The kernel identifiers of the maps. They change when the agent makes a new map.
-    pub fn ids(&self) -> [u32; 9] {
+    pub fn ids(&self) -> [u32; 11] {
         [
             self.labels.0.id,
             self.limits.id,
@@ -791,6 +822,8 @@ impl Maps {
             self.rules.id,
             self.fqdn_rules.id,
             self.listeners.id,
+            self.guest_listeners.id,
+            self.pods.id,
             self.heartbeat.id,
         ]
     }
@@ -915,6 +948,25 @@ impl Maps {
         self.listeners
             .set(&ip.into(), &(listener.as_raw_fd() as u32))
     }
+
+    /// Gives the packets that the sandbox with the address `ip` sends to `listener`, which has the
+    /// address `local`.
+    pub fn listen_to_guest(
+        &self,
+        ip: IpAddr,
+        local: SocketAddr,
+        protocol: u8,
+        listener: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        let key = GuestListener {
+            guest: ip.into(),
+            port: local.port(),
+            protocol,
+            pad: 0,
+        };
+        self.guest_listeners
+            .set(&key, &(listener.as_raw_fd() as u32))
+    }
 }
 
 /// Nanoseconds of `CLOCK_BOOTTIME`, the clock of all times in the maps.
@@ -934,6 +986,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+    use crate::netns::GUEST_CLIENT;
     use crate::pod::{DNS_PORT, OUTBOUND_PORT};
 
     #[test]
@@ -973,9 +1026,12 @@ mod tests {
             protocol => "protocol");
         check!(Flow, "flow", daddr => "daddr", dport => "dport", accepted => "accepted", policy => "policy", cgroup_id => "cgroup_id",
             cookie => "cookie", rules => "rules");
+        check!(RawPod, "pod", slot => "slot", policy => "policy", flags => "flags", node_netns => "node_netns");
         check!(FlowLabelKey, "flow_label_key", cookie => "cookie", direction => "direction");
         check!(FlowLabel, "flow_label", label => "label", cgroup_id => "cgroup_id");
+        check!(GuestListener, "guest_listener", guest => "guest", port => "port", protocol => "protocol");
         check!(TcpEnds, "tcp_ends", saddr => "saddr", daddr => "daddr", sport => "sport", dport => "dport");
+        let guest6 = u128::from(GUEST_CLIENT.1);
         for (name, value) in [
             ("LIMIT_ENFORCE", 0),
             ("LIMIT_AUDIT", 1),
@@ -987,6 +1043,9 @@ mod tests {
             ("FLOW_TO_PROCESS", TO_PROCESS),
             ("WIRE_PORT", OUTBOUND_PORT.into()),
             ("WIRE_DNS_PORT", DNS_PORT.into()),
+            ("GUEST_CLIENT4", GUEST_CLIENT.0.into()),
+            ("GUEST_CLIENT6_FIRST", (guest6 >> 96) as u32),
+            ("GUEST_CLIENT6_LAST", guest6 as u32),
         ] {
             writeln!(c, "_Static_assert({name} == {value}, \"{name}\");").unwrap();
         }

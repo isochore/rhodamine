@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +64,10 @@ type pod struct{ namespace, name, ip string }
 func (p pod) key() client.ObjectKey { return client.ObjectKey{Namespace: p.namespace, Name: p.name} }
 
 func onNode(name string) func(*corev1.Pod) {
-	return func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{corev1.LabelHostname: name} }
+	return func(p *corev1.Pod) {
+		p.Spec.NodeSelector = map[string]string{corev1.LabelHostname: name}
+		p.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
+	}
 }
 
 func privileged(p *corev1.Pod) {
@@ -139,12 +143,14 @@ func (p pod) exec(ctx context.Context, stdin io.Reader, stdout io.Writer, comman
 	return nil
 }
 
+// run returns the output of a command. A command that reads its input needs a line, because
+// Kata Containers does not send the end of an input that does not exist.
 func (p pod) run(ctx context.Context, stdin string, command []string) (string, error) {
-	var out bytes.Buffer
 	var in io.Reader
-	if stdin != "" {
+	if stdin != "" { // The container runtime can lose the end of an empty input.
 		in = strings.NewReader(stdin)
 	}
+	var out bytes.Buffer
 	err := p.exec(ctx, in, &out, command)
 	return strings.TrimSpace(out.String()), err
 }
@@ -154,6 +160,30 @@ func (p pod) expect(t *testing.T, want string, args ...string) {
 	t.Helper()
 	if got := p.result(t, args...); !strings.Contains(got, want) {
 		t.Errorf("%s: %s = %s, want %q in it", p.name, strings.Join(args, " "), got, want)
+	}
+}
+
+// denial returns an error if the guards did not stop the steps. An application gets EPERM from
+// the kernel of the node. A sandbox gets no answer, or the proxy closes its connection.
+func (p pod) denial(t *testing.T, args ...string) error {
+	t.Helper()
+	out, err := p.run(t.Context(), "text\n", steps(args...))
+	wants := []string{denied}
+	if sandbox != "" {
+		// The guest has no route to an address of an IP version that the pod does not have.
+		wants = []string{"imeout", "EOF", "connection reset", "network is unreachable"}
+	}
+	result := fmt.Sprint(out, err)
+	if !slices.ContainsFunc(wants, func(want string) bool { return strings.Contains(result, want) }) {
+		return fmt.Errorf("%s: %s = %s, want one of %q in it", p.name, strings.Join(args, " "), result, wants)
+	}
+	return nil
+}
+
+func (p pod) expectDenied(t *testing.T, args ...string) {
+	t.Helper()
+	if err := p.denial(t, args...); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -228,7 +258,12 @@ func namespace(t *testing.T, name, level string) string {
 
 func mustPod(t *testing.T, namespace, name string, edits ...func(*corev1.Pod)) pod {
 	t.Helper()
-	p, err := createPod(t.Context(), namespace, name, edits...)
+	p, err := createPod(t.Context(), namespace, name, append(edits, func(p *corev1.Pod) {
+		// A privileged pod does its work on the node.
+		if sandbox != "" && p.Spec.Containers[0].SecurityContext == nil {
+			p.Spec.RuntimeClassName = &sandbox
+		}
+	})...)
 	if err != nil {
 		t.Fatal(err)
 	}

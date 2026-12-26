@@ -52,6 +52,10 @@ This is the model of the ambient mode of [Istio](https://istio.io/latest/docs/am
 
 The inbound listeners have a random port on loopback. The kernel gives them connections with `sk_lookup`, so the port has no function for a client. See [Inbound connections](datapath-flows.md#inbound-connections). Pods with `hostNetwork` share the listeners in the namespace of the node.
 
+In a [sandbox](datapath-flows.md#border-of-a-sandbox), the listeners have the option `IP_TRANSPARENT`, and their local address is the original destination of the guest. The proxy connects to a guest from `169.254.77.1` or `fd77:6972::1`, and answers a DNS query from the address of the server that the guest selected.
+
+A DNS answer over UDP to a sandbox has at most 1,232 bytes. The proxy sets the flag for a truncated answer in place of a longer one, and the client asks again over TCP. A guest does not get a [fragment](datapath-flows.md#protocols-and-addresses), and some virtual machines drop a frame that is larger than their MTU.
+
 The proxy needs `CAP_SYS_ADMIN` to enter a namespace. This capability also permits access to the pinned maps. [Wire proxy](../operations/security.md#wire-proxy) has the other privileges.
 
 The process has the node keys and the data of all governed pods of the node. An attacker who controls it controls the labels of these pods. The [threat model](threat-model.md) describes this case.
@@ -256,7 +260,7 @@ For HTTP, the proxy does these steps for each request:
 2. It checks the envelope in the header, and joins its label. In a tunnel, an absent or an invalid envelope gives the status 403.
 3. If it reads the body into memory, it joins the label of the tunnel again after the last byte. The client can read a secret while it sends the body.
 4. It checks the envelopes in the body of a CloudEvent, an MCP call, or an A2A call.
-5. It adds the address of the client to `x-forwarded-for`, removes other forms of this name such as `x_forwarded_for`, and sends the request to the application. The application sees the address of its own pod as the client.
+5. It adds the address of the client to `x-forwarded-for`, removes other forms of this name such as `x_forwarded_for`, and sends the request to the application. The application sees the address of its own pod as the client. In a sandbox, it sees `169.254.77.1` or `fd77:6972::1`.
 6. It reads the label again after the response arrives, checks the guards for the client, and adds an envelope with the usage `RESPONSE`.
 
 The guard for a response is the guard for the client address. A server that read a secret can thus not send it to a client with a low guard.

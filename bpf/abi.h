@@ -45,7 +45,20 @@ enum pod_flag {
 	POD_PENDING = 1 << 3,
 	/* A guard of the policy set accepts no label. The guards then also apply to the lowest label. */
 	POD_CLOSED = 1 << 4,
+	/* The containers of the pod have their own network stack, and the border applies the policy. */
+	POD_SANDBOX = 1 << 5,
 };
+
+/*
+ * The wire proxy connects to a guest from these addresses, because the guest has the
+ * address of the pod. No interface has them.
+ */
+#define GUEST_CLIENT4 0xa9fe4d01 /* 169.254.77.1 */
+#define GUEST_CLIENT6_FIRST 0xfd776972 /* fd77:6972::1 */
+#define GUEST_CLIENT6_LAST 1
+
+/* The mark of a packet from a guest to the proxy. It selects a route to the local host. */
+#define GUEST_MARK 0x6c770001
 
 /* A lookup reads (exact port, all ports) in rules and in fqdn_rules. */
 #define RULE_MATCHES 4
@@ -150,6 +163,14 @@ struct flow {
 enum flow_direction {
 	FLOW_FROM_PROCESS, /* the programs join into the label, and wire reads and deletes it */
 	FLOW_TO_PROCESS,   /* wire joins into the label, and the programs read and delete it */
+};
+
+/* A socket of the wire proxy that gets new connections or queries of a sandbox. */
+struct guest_listener {
+	struct addr guest;
+	__u16 port; /* WIRE_PORT or WIRE_DNS_PORT */
+	__u8 protocol;
+	__u8 pad;
 };
 
 struct flow_label_key {

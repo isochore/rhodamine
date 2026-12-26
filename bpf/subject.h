@@ -9,6 +9,9 @@
 
 #define MAX_CGROUP_LEVEL 16
 
+extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym __weak;
+extern void *bpf_rdonly_cast(const void *p, __u32 type) __ksym __weak;
+
 const volatile __u64 kubepods_id;
 const volatile __u64 host_netns; /* cookie */
 const volatile bool block_unregistered;

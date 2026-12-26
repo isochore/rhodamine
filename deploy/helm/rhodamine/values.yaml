@@ -41,9 +41,9 @@ spiffe:
 
 controller:
   replicas: 2
-  # Runtime classes whose containers use the kernel and the network stack of the node. No
-  # guard applies to a pod in a sandbox such as Kata Containers. The condition
-  # `PodsConfined` of a policy is thus false if it selects a pod with a different class.
+  # Runtime classes whose containers use the kernel and the network stack of the node. A pod
+  # with a different class has a sandbox, such as gVisor or Kata Containers. The guards apply
+  # to it only with `agent.sandboxes`, and the condition `PodsConfined` is false without them.
   nodeKernelRuntimeClasses: [nvidia, nvidia-cdi, nvidia-legacy]
   # Remove the taint `startup-taint.cluster-autoscaler.kubernetes.io/rhodamine-agent-not-ready`
   # from a node after the start of the enforcement. Give this taint to the node pools, so that
@@ -70,6 +70,11 @@ agent:
   # Add the labels to the Geneve packets of the CNI. This needs Linux 6.6 and a CNI with a
   # Geneve device. Set the MTU of the pods 32 bytes lower before you enable it.
   geneve: false
+  # Apply the guards to pods in a sandbox, such as gVisor or Kata Containers. This needs
+  # Linux 6.6, process hooks that the kernel cannot skip, and `unregisteredPods: Block`. The
+  # agent then uses the process namespace of the node and gets CAP_SYS_PTRACE. The wire proxy
+  # gets CAP_NET_RAW and CAP_NET_BIND_SERVICE.
+  sandboxes: false
   # Set `net.ipv4.tcp_tw_reuse` to 1 in the network of each governed pod. New connections can
   # then use the ports of connections that ended more than one second before. This also applies
   # to connections that the pod opens directly. With `false`, a pod can use all its ports with

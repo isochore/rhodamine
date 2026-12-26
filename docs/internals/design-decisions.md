@@ -110,8 +110,22 @@ It checks each packet that leaves the cgroup of the pod. It also checks `connect
 | Alternative | What goes wrong |
 | :--- | :--- |
 | Only at `connect` | A connection that was open before the label increased stays usable. |
-| At the network device of the pod | The program there knows the pod, but not the process or the original destination of a packet. It would add protection for [sandboxes and tunnel devices](threat-model.md#1-application-and-node), whose packets have no socket. Rhodamine does not have such a program, and `PodsConfined` reports these pods. |
+| At the network device of each pod | The program there knows the pod, but not the process or the original destination of a packet. The application gets no error. Rhodamine has such programs only for a [sandbox](#how-does-the-kernel-apply-a-guard-to-a-sandbox), whose packets have no socket. |
 | Only for IPv4 | An IPv6 socket, or an IPv4 address in an IPv6 socket, avoids the guard. All keys thus use one form for both families. |
+
+### How does the kernel apply a guard to a sandbox?
+
+A pod with gVisor or Kata Containers has a guest with its own network stack. Programs at the interfaces of the pod apply the guards to its frames, and the runtime waits until they exist. [Border of a sandbox](datapath-flows.md#border-of-a-sandbox) describes them.
+
+| Alternative | What goes wrong |
+| :--- | :--- |
+| Programs at the end of the interface that is in the network namespace of the node | A CNI can avoid this device. Cilium sends a packet directly to the interface of the pod, and other CNIs have their own programs there. |
+| Generic XDP in front of the packet socket of gVisor | The packets that a CNI redirects do not go through it. In a test, it decreased the throughput from 47.7 to 31.1 Gbit/s. |
+| A different runtime class with a proxy in the guest | The attacker is root in the guest and can stop this proxy. |
+| No stop, and a check of the time in place of it | A guest can send data in the time between the start of its device and the registration of the pod. |
+| A refusal of the first system call of the runtime, in place of a stop | The runtime ends, and the kubelet starts it again only after a delay. After such an error, the shim of gVisor waits without end, and the kubelet cannot delete the pod. |
+| A stop also when no agent operates | The kubelet ends its request after 4 minutes. The shim of gVisor then waits without end. A new sandbox thus gets an error at a step after which its runtime can clean up. |
+| The border for each sandbox without a value of the chart | The agent needs access to all processes of the node. A cluster without sandboxes does not need this privilege. |
 
 ### How does the kernel find the rule for an address?
 

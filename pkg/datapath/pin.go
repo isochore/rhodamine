@@ -243,10 +243,14 @@ func (t *transaction) findMaps(links map[string]*link.Info) error {
 	return nil
 }
 
-// keeps reports whether the entries of an earlier map are correct. A program of a pod uses
-// the listeners, and a node can have none. The kernel removes a socket that closes.
+// keptMaps have correct entries also if no link or pinned program used them. The kernel removes
+// a socket that closes. An entry of held has the start time of its process. The filter of a
+// packet socket uses open_borders without a link.
+var keptMaps = []string{coreMapListeners, coreMapGuestListeners, coreMapHeld, coreMapOpenBorders}
+
+// keeps reports whether the entries of an earlier map are correct.
 func (t *transaction) keeps(name string) bool {
-	return t.used[name[:min(len(name), unix.BPF_OBJ_NAME_LEN-1)]] || name == coreMapListeners
+	return t.used[name[:min(len(name), unix.BPF_OBJ_NAME_LEN-1)]] || slices.Contains(keptMaps, name)
 }
 
 // pinProgram pins a program that has no link.
@@ -395,19 +399,38 @@ func pinCopy(m *ebpf.Map, path string) error {
 	return errors.Join(c.Pin(path), c.Close())
 }
 
+// cleanupTime is longer than the kernel needs to detach a program without a pin.
+const cleanupTime = time.Second
+
 // Cleanup removes all pins. The kernel then detaches the programs, also if a
 // process has an open Datapath. On a kernel without tcx, a filter stays at the
-// interfaces of the pods. It then finds no pod and does nothing.
-func Cleanup(pinPath string) error {
-	pods, err := ebpf.LoadPinnedMap(filepath.Join(pinPath, coreMapPods), nil)
-	if errors.Is(err, fs.ErrNotExist) {
-		err = nil
+// interfaces of the pods. It then finds no pod and does nothing. netnsDir is
+// Config.NetnsDir.
+func Cleanup(pinPath, netnsDir string) error {
+	found := map[string]*ebpf.Map{}
+	var errs []error
+	for _, name := range []string{coreMapPods, coreMapHeld, coreMapBorders, coreMapOpenBorders} {
+		m, err := ebpf.LoadPinnedMap(filepath.Join(pinPath, name), nil)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		defer m.Close() //nolint:errcheck // nothing uses the map later
+		found[name] = m
 	}
-	err = errors.Join(err, os.RemoveAll(pinPath))
-	if pods != nil {
-		err = errors.Join(err, deleteMatches(pods, func(*uint64, *corePod) bool { return true }), pods.Close())
+	if found[coreMapBorders] != nil && found[coreMapOpenBorders] != nil && found[coreMapHeld] != nil {
+		errs = append(errs, openAll(pinPath, netnsDir, found))
 	}
-	if err != nil {
+	errs = append(errs, os.RemoveAll(pinPath))
+	if pods := found[coreMapPods]; pods != nil {
+		errs = append(errs, deleteMatches(pods, func(*uint64, *corePod) bool { return true }))
+	}
+	if held := found[coreMapHeld]; held != nil {
+		errs = append(errs, releaseAll(held))
+	}
+	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("removing pins: %w", err)
 	}
 	return nil

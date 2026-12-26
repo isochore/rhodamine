@@ -533,13 +533,26 @@ impl Node {
         }
     }
 
-    /// Finds the pod and the flow of a UDP query from `client`.
+    /// Finds the pod and the flow of a UDP query from `client`. A query from a sandbox has no socket
+    /// on the node and thus no flow, and `resolver` is its destination.
     pub fn queried(
         &self,
         owner: Option<&Arc<Pod>>,
         netns: u64,
         client: SocketAddr,
+        resolver: Option<SocketAddr>,
     ) -> io::Result<(Arc<Pod>, Flow)> {
+        if let (Some(pod), Some(to)) = (owner, resolver) {
+            let policy = self.maps()?.pods.read(&pod.cgroup_id)?;
+            let flow = Flow {
+                daddr: to.ip().into(),
+                dport: to.port().to_be_bytes(),
+                policy: policy.ok_or(io::ErrorKind::NotFound)?.policy,
+                cgroup_id: pod.cgroup_id,
+                ..Default::default()
+            };
+            return Ok((pod.clone(), flow));
+        }
         let key = FlowKey::new(netns, client, DNS_PORT, UDP);
         let flow = self.maps()?.flows.read(&key)?;
         let flow = flow.ok_or(io::ErrorKind::NotFound)?;

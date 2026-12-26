@@ -99,10 +99,34 @@ The application runs on the kernel that enforces its guards, and it sends its tr
 | Use the address and port of a closed connection to get its identity | The proxy identifies a flow by the accepted socket, and not by the address | A DNS query over UDP. This has an effect only in `TaskScope`. |
 | Exploit the parser of the proxy | It is a program in Rust with no Kubernetes credentials and with a memory limit for each pod | A successful attack controls the labels of the node. |
 | Use an override header, such as `x-http-method-override` | The guard also examines the method in these headers | A different convention of the server is not known. |
-| Use a network stack of its own, with a capability or a sandbox runtime | None in the kernel. `PodsConfined` reports the pod. | The guards do not apply. Use the Pod Security level `baseline`. |
+| Use a network stack of its own, with a capability such as `CAP_NET_ADMIN` | None in the kernel. `PodsConfined` reports the pod. | The guards do not apply. Use the Pod Security level `baseline`. |
+| Use the network stack of a sandbox runtime | With `agent.sandboxes`, the programs at the [border of the sandbox](#sandboxes). | Without this value, no guard applies. `PodsConfined` reports the pod. |
 | Send the data of one request with the lease of a later one | None. The memory of the process is not visible. | Use `SandboxScope` for code that you do not trust. |
 
-The kernel finds a pod from the socket of a packet. The packets of a tunnel device and of a virtual machine have no such socket on the node, so no guard applies to them.
+The kernel finds a pod from the socket of a packet. The packets of a tunnel device have no such socket on the node, so no guard applies to them. The packets of a sandbox have no such socket either, and the next section has their guards.
+
+#### Sandboxes
+
+A pod with gVisor or Kata Containers has a second kernel, the guest. The attacker is root in the guest, and can thus send and read each frame at its network device. The attacker can also control the process of gVisor on the node, which is in the cgroup of the pod and has one `AF_PACKET` socket. The programs at the [border](datapath-flows.md#border-of-a-sandbox) of the guest see all its frames:
+
+| Attack | Defence | What remains |
+| :--- | :--- | :--- |
+| Use the network before the guards exist | The runtime stops when it makes its network device, and its call continues only after the border exists. A signal of a different process does not change this. The stop uses a hook that the kernel cannot skip. | A sandbox that started before the agent, and one whose runtime the agent [does not know](../limits.md#limits-with-agentsandboxes). `PodsConfined` reports them. |
+| Send a frame from the guest with a false source, a false MAC address, a VLAN tag, or an unusual protocol | A frame needs an address of its own interface as the source. The host stack selects its next receiver, and the border answers ARP and neighbor discovery. All other frames are dropped. | None |
+| Send data in a fragment without a port | The border drops all fragments | Protocols that need [fragments](../limits.md#limits-with-agentsandboxes) |
+| Read a frame that is for the wire proxy, or that the guards did not see yet | The packet socket gets only frames with a mark of the border, and its process cannot remove this filter or lock a different one. The tap device gets a frame only after the border. | None |
+| Send around the border with a socket option, with `AF_XDP`, or with pages that change after the check | The kernel refuses these options and this family. The border copies the pages of a virtual machine before the check. | None |
+| Put the marks of the border on a frame, so that the guest gets it without a label | A frame needs a value in two fields, `mark` and `tc_index`. The kernel clears `mark` when a frame leaves the network of a pod. A pod in the network of the node can set `mark`. A socket can set `tc_index` only in an IPv4 packet with options. The border drops such a packet, and each packet behind two VLAN tags. | A pod in the network of the node with `CAP_NET_ADMIN` can add a filter that sets both fields. The border does not see the options of a packet in an IPIP tunnel to the guest whose device has a `tc` program. Only such a pod or an administrator can make this device. |
+| Send a packet that has the guest as its false source, so that the host stack of the pod gives the data to the guest without a label | The border drops each packet from the network with an address of the guest as the source. The guest gets only TCP and UDP from the host stack. | None |
+| Send a false `SYN`, so that a process of the node becomes a client of the guest and gets its data | The socket of the process must wait for an answer to its own `SYN` | None |
+| Use the identity of a different pod, through a nested network namespace, a moved interface, or a number that the kernel uses again | The border belongs to a cookie, which the kernel never uses again, and to an interface in this network namespace | None |
+| Connect to a process of the node, or to a pod, through `AF_VSOCK` | On a node with a border, the kernel refuses each `AF_VSOCK` connection from a guest with a border, and from a pod to a guest. | A process of the node that is not in a pod can connect to a guest, and this gives no label. A pod in the network of the node can also do this before the agent registered it, because it can be the runtime of a sandbox. |
+| Leave the guest, and control the process of gVisor | It is in the cgroup of the pod, so the other rows of this document apply to its own sockets. | None in the network |
+| Leave the guest, and control the virtual machine monitor of Kata Containers | None. By default, this process has all capabilities on the node. | The attacker has [root on the node](../operations/security.md#root-on-a-node). |
+
+Without the defence for `AF_VSOCK`, a guest of Kata Containers with QEMU sent data to a pod that no policy selected, and to a process of the node. A pod also sent data to the guest without a label. The project measured this on Linux 7.0. Cloud Hypervisor and gVisor do not give the guest this family.
+
+From Linux 7.0, `/proc/sys/net/vsock/child_ns_mode` with the value `local` gives each new network namespace its own `AF_VSOCK` addresses. Rhodamine does not depend on it, because it is off by default and older kernels do not have it.
 
 ### 2. Node and node
 

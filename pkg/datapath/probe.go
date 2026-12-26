@@ -293,7 +293,7 @@ func useFmodRet(p *ebpf.ProgramSpec) {
 		return
 	}
 	p.AttachType = ebpf.AttachModifyReturn
-	p.AttachTo = "security_" + p.AttachTo
+	p.AttachTo = "security_" + strings.TrimSuffix(p.AttachTo, "_security")
 }
 
 // adaptVolumePrograms removes the programs for hooks that the kernel does not have, and finds

@@ -735,7 +735,7 @@ func TestPodsConfinedCondition(t *testing.T) {
 	m.put(t, testPod("p2", "2", func(p *corev1.Pod) { p.Status.ContainerStatuses = []corev1.ContainerStatus{running(-1)} }))
 	m.put(t, testPod("p3", "2", func(p *corev1.Pod) { p.Spec.NodeName = "without-agent" }))
 	m.put(t, testPod("other", "1", func(p *corev1.Pod) { p.Spec.NodeName, p.Labels["app"] = "without-agent", "" }))
-	want["app"] = "False UnconfinedPods 5 (p1 has the runtime class kata, p2 started before the agent, p3 is on a node without an agent, p4 has a privilege, p5 has a privilege)\n"
+	want["app"] = "False UnconfinedPods 5 (p1 has the runtime class kata on a node without support for sandboxes (agent.sandboxes), p2 started before the agent, p3 is on a node without an agent, p4 has a privilege, p5 has a privilege)\n"
 	check(want, 6)
 }
 
@@ -800,6 +800,66 @@ func TestPodWithoutEnforcement(t *testing.T) {
 			}
 			if got := build(t, newBuilder(m)).report.policies[0].unconfined; !slices.Equal(got, want) {
 				t.Errorf("unconfined pods = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestSandboxConfined(t *testing.T) {
+	const class = "p has the runtime class kata "
+	node := func(supported bool, uids ...string) *v1alpha1.FlowNode {
+		n := enforcedFlowNode("n", "a", 10)
+		n.Status.Capabilities, n.Status.Sandboxes = &v1alpha1.NodeCapabilities{Sandboxes: supported}, uids
+		return n
+	}
+	other := node(true, "p")
+	other.Name = "other"
+	add := func(p *corev1.Pod) {
+		p.Spec.Containers = []corev1.Container{{SecurityContext: &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}}}}
+	}
+	tests := []struct {
+		name    string
+		node    *v1alpha1.FlowNode
+		started bool
+		change  func(*corev1.Pod)
+		want    string
+	}{
+		{"not_supported", node(false), false, nil, class + "on a node without support for sandboxes (agent.sandboxes)"},
+		{"waits_for_its_start", node(true), false, nil, ""},
+		{"no_border", node(true, "other"), true, nil, class + "and started without a border"},
+		{"border", node(true, "other", "p"), true, nil, ""},
+		{"capability_behind_border", node(true, "p"), true, add, ""},
+		{"capability_without_border", node(true), true, add, "p has a privilege"},
+		{"privilege_behind_border", node(true, "p"), true, func(p *corev1.Pod) { p.Spec.HostPID = true }, "p has a privilege"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMemoryCache(t)
+			m.put(t, egressPolicy("ns", "app", "app", func(p *v1alpha1.FlowLatticePolicy) { p.Spec.GranularityMode = v1alpha1.TaskScope }),
+				egressPolicy("ns", "sandbox-scope", "app", nil), enforcedNode("n", "a"), enforcedNode("other", "a"), other)
+			b := newBuilder(m)
+			m.put(t, testPod("p", "1", func(p *corev1.Pod) {
+				p.Spec.RuntimeClassName, p.Status.Phase = new("kata"), corev1.PodPending
+				if tt.started {
+					p.Status.Phase, p.Status.ContainerStatuses = corev1.PodRunning, []corev1.ContainerStatus{running(11)}
+				}
+				if tt.change != nil {
+					tt.change(p)
+				}
+			}))
+			build(t, b)
+			m.put(t, tt.node) // the pod did not change
+			st := build(t, b)
+			var want []string
+			if tt.want != "" {
+				want = []string{tt.want}
+			}
+			if got := st.report.policies[0].unconfined; !slices.Equal(got, want) {
+				t.Errorf("unconfined pods = %q, want %q", got, want)
+			}
+			const note = "SandboxScope applies to 1 of the selected pods, because the node does not see the processes in their sandbox"
+			if diff := cmp.Diff(map[string]string{"app": "True Accepted " + note, "sandbox-scope": "True Accepted"}, accepted(st)); diff != "" {
+				t.Errorf("Accepted (-want +got):\n%s", diff)
 			}
 		})
 	}

@@ -1,6 +1,6 @@
 # Kernel datapath: programs and flows
 
-This document continues [Kernel datapath](datapath.md), which has the maps, the rules, and the decision. It describes the hooks, the connections to the wire proxy, and `TaskScope`. It also describes the labels and the guards of volumes, the Geneve option, and the life of the programs.
+This document continues [Kernel datapath](datapath.md), which has the maps, the rules, and the decision. It describes the hooks, the connections to the wire proxy, and `TaskScope`. It also describes the labels and the guards of volumes, the border of a sandbox, the Geneve option, and the life of the programs.
 
 ## Hooks
 
@@ -40,6 +40,10 @@ The programs for cgroups are attached to the root of cgroup v2, so they also see
 | `sched_process_exit` (tracepoint), `task_free` (LSM) | Delete the label at the end of a process. | `task_free` runs some time after the end. It deletes each entry that the tracepoints did not delete. |
 | `sk_free_security` (LSM) | Deletes the record of a Unix socket, and the state of a socket in `TaskScope`. | It runs one time, after the last use of the socket. |
 | `tcx/egress`, `tcx/ingress` at the Geneve device | Add and read the [Geneve option](#geneve-option). | Only this device has the outer header. |
+| `tcx/egress`, `tcx/ingress` at each interface of a [sandbox](#border-of-a-sandbox), and `sk_lookup` in its network namespace | Apply the guards and the labels to the frames of a guest. | A guest has no socket on the node. |
+| `bprm_check_security` (LSM) | Refuse the start of gVisor in the network of a pod if no agent operates. | gVisor can clean up after an error here, but not after an error or a long stop in its next step. |
+| `netlink_send`, `tun_dev_create` (LSM) | Stop the runtime of a sandbox until its border exists. | gVisor removes the addresses of an interface, and Kata Containers makes a tap device, before the guest can send. |
+| `socket_setsockopt`, `sk_alloc_security` (LSM) | At a border, deny the socket options that avoid `tcx` or change the filter of a packet socket, and the `AF_VSOCK` connections of a guest. | The agent attaches them with the first border, so a node without a sandbox does not run them. |
 
 A fentry program cannot return an error to the caller. If the label cannot join the reader of a Unix socket, the program stops the process with `SIGKILL`.
 
@@ -271,6 +275,8 @@ The programs thus do not apply the guards to a TCP packet if all of these condit
 
 The address of the node is not a sufficient condition, because a client of a node port also has it. A pod in the host network is not a process of the node because of the third condition. The map `clients` keeps the result for each connection.
 
+The kernel of the node cannot see the sockets of a [sandbox](#border-of-a-sandbox). The border thus writes the entry when a `SYN` arrives and the socket of the client waits for the answer to it.
+
 An application can disconnect an accepted socket and connect it to a different server, and the socket keeps its cookie. The connect hook thus deletes the entry of the socket. It does this for each process, because a pod can send its socket to a different pod. A listener never uses an entry of `clients`.
 
 For a connection that the wire proxy accepted, the program `node_client` does the same search.
@@ -479,6 +485,91 @@ A pod can have a network without the programs in three cases: the DaemonSet does
 
 When the agent loads the programs for the first time, it registers all pods that have a running container, without a policy set. An installation thus does not stop the pods of a cluster. After a restart of the machine, the runtime still lists the containers of the previous boot. They do not run, so this exception does not apply to them.
 
+## Border of a sandbox
+
+A sandbox is a pod whose containers have their own network stack, the guest. gVisor reads and writes the frames of the guest with an `AF_PACKET` socket at the interface of the pod. Kata Containers connects this interface to a tap device of the virtual machine. With `agent.sandboxes: true`, these programs are the border between the guest and the network:
+
+```text
+guest --> from_guest (tcx egress) --+--> guards --> next hop --> CNI
+                                    |
+                                    +--> loopback, to_proxy --> steer_sandbox --> wire proxy
+
+CNI --> from_network (tcx ingress) --+--> source label, join --> guest
+                                     |
+                                     +--> host stack --> steer_sandbox --> wire proxy --> from_proxy --> guest
+```
+
+| Program | Hook | Function |
+| :--- | :--- | :--- |
+| `from_guest` | `tcx/egress` at each interface | Applies the steps of [Data that leaves a pod](datapath.md#data-that-leaves-a-pod) to a frame. Gives the flows for the wire proxy to the loopback device. |
+| `from_network` | `tcx/ingress` at each interface | Joins the source label, and then gives the frame to the guest. Keeps the frames for the wire proxy in the host stack. Drops a frame that has an address of the guest as its source, because the answer of the host stack would go to the guest. Drops a frame to a loopback address, because `kube-proxy` sets `route_localnet` and the wire proxy has its sockets there. |
+| `to_proxy` | `tcx/ingress` at the loopback device | Gives a flow of the guest the stamp of a redirected connection. |
+| `steer_sandbox` | `sk_lookup` | Selects the socket of the wire proxy from `guest_listeners` or `listeners`. |
+| `from_proxy` | `tcx/egress` at the loopback device | Gives the packets of the wire proxy to the guest. Drops all protocols of the host stack except for TCP and UDP. |
+| `is_approved` | Filter of the packet socket | Gives a frame to gVisor only if it has the marks of the border. |
+
+The subject of a frame is the pod in the entry of `borders` for the network namespace and the interface. The key has the cookie of the namespace, because the kernel never uses a cookie again. A frame needs a source address of the same interface.
+
+A frame for the guest goes through `from_network` two times if the border redirects it. The second time, it has a value in `mark` and in `tc_index`. No other packet can have both. The kernel clears `mark` when a frame leaves the network namespace of a pod, but a pod in the network of the node can set it. If a `tcx` program of the CNI returns `TC_ACT_OK`, the kernel copies two bytes of its private data to `tc_index`. For a socket of the node, they are a part of the source route in the IPv4 options. `from_network` and `is_approved` thus drop a marked packet with IPv4 options. The socket of a guest keeps `is_approved` for its full life, so these values must not change in a later version.
+
+The host stack of the network namespace continues to operate. It has the addresses of the pod, so the wire proxy can connect from them, and a NetworkPolicy continues to apply. gVisor removes these addresses from the interface, and the agent adds them again without their routes to a network. The guest sees one MAC address for all hosts, so it cannot select the receiver of a frame.
+
+### Flows of the wire proxy
+
+The conditions for the wire proxy are those of the [connect hook](#connection-to-the-wire-proxy). A normal pod changes the destination in `connect`. A guest does not call it, so `from_guest` sends the first packet to the loopback device with its original destination. The wire proxy accepts it on a listener with `IP_TRANSPARENT`, and reads the original destination from the local address of the socket. The entry in `flows` is not necessary.
+
+If the wire proxy has no socket for a new flow, `from_guest` drops the packet, and the guest sends it again. A program in `tc` could assign the listener to a packet without `sk_lookup`. The kernel then drops a `SYN` whose ports belong to a connection in `TIME_WAIT`, so a guest could not use a port again for one minute.
+
+For an inbound connection, the wire proxy connects to the guest from `169.254.77.1` or `fd77:6972::1`. The loopback address of a normal pod is not possible, because a guest has its own. `from_guest` drops each packet to these addresses that has no socket of the wire proxy.
+
+### Stop of the runtime
+
+A guest must not send a frame before the border exists. The agent gets no notice of a new pod before its runtime starts, so the kernel stops the runtime:
+
+```text
+runtime:  removes an address, binds a packet socket, or makes a tap device
+program:  if the process is a process of the node in the network namespace of a pod,
+          and it removes an address only if it is gVisor (outside of all pods, and its
+          name is runsc or the name of its parent is containerd-shim):
+              add an entry to held, send SIGSTOP to the thread, return ERESTARTNOINTR
+agent:    attach the programs, write borders, attach is_approved to the packet socket
+          mark the entry, send SIGCONT
+kernel:   makes the call again
+program:  if the entry has the mark, and it is for this interface or this socket:
+              let the call continue
+```
+
+The signal is only a wait. A pod with `hostPID` can also send `SIGCONT`, and a debugger can remove the signal. The kernel then makes the call again, and the process stops again until the entry has the mark. Some kernels send the signal from an interrupt. The program waits for this interrupt, because the process gets the error `ERESTARTNOINTR` if the call ends before.
+
+A packet socket gets no frame before `bind`, because gVisor opens it with the protocol 0. A process that opens it with a different protocol gets `EPERM`.
+
+gVisor stops one time for each interface and one time for each packet socket. Kata Containers stops one time for each tap device. No frame passes until the agent also registered the pod, and thus knows its policies.
+
+The agent holds a lock during this work, and the other work for the pods of the node needs the same lock. One pod can make stops without an end. The agent thus releases only one thread of each network namespace at a time. It uses about 100 ms of each second for this work, and waits outside the lock for the remaining time. It continues to give its sign of life during this wait.
+
+The first border of a sandbox is not in this limit, because many sandboxes can start together. It needs 26 ms or more, because the kernel waits some milliseconds for each program. A network namespace gets a first border only one time, and only if the container runtime made a file for it. A process that makes network namespaces without an end thus stays in the limit. After 100 ms for first borders, the agent releases the lock before it continues with the next sandboxes. A pod can make many interfaces before its first border. If there are more than 8, the limit applies to the time for the others.
+
+| Event | Result |
+| :--- | :--- |
+| The agent stops in the usual way | It lets all runtimes continue, and waits 1 second for the runtimes that started before. |
+| The agent crashes | A stopped runtime waits for the next agent. |
+| No agent gives a sign of life for 3 seconds, or the agent stopped in the usual way | A new sandbox gets `EPERM`, and the kubelet tries again: gVisor at the start of its first program, and Kata Containers at the tap device. If the program of gVisor has a name other than `runsc`, it stops at its address and waits for the next agent. The program `runc` has the same parent, so only the name can decide here. |
+| The kubelet deletes the pod | `SIGKILL` also ends a stopped process. The agent deletes the entry. |
+| The sandbox of a pod starts again | It gets a new network namespace and a new border. The agent deletes the old entries when it removes a pod, or after 32 first borders. |
+| The runtime stops after `SIGCONT` of the agent, because the two signals are almost at the same time | The entry stays in `held`, and the agent sends the signal again in the next second. |
+| The agent cannot make the border, or cannot restrict a packet socket | The runtime waits, and the agent tries again in the next second. An error must not start a sandbox without a border, because a process or a neighbor can cause one. For example, each router advertisement can change the addresses of the pod while the agent reads them. |
+| The sandbox has a tap device that is older than its border | The guest uses the network already, so the runtime continues without a border. An entry in `open_borders` makes sure that this pod does not become confined later. The agent deletes the entry after the end of the network namespace. |
+| The network namespace has a packet socket that is older than the border | The runtime waits until the socket closes. A DHCP client can have such a socket for some seconds. |
+| The process is not a runtime, for example a plugin of the CNI | It does not stop when it removes an address. When it makes a tap device, it stops, and the agent lets it continue without a border. |
+| The process is in a container | It does not stop. It gets `EPERM` for a packet socket if the pod has a border. |
+| Removal, or `agent.sandboxes: false` | The agent or the cleanup job lets all runtimes continue and removes the borders. |
+
+The stop is a security border. It thus needs process hooks that the kernel [cannot skip](#programs-that-the-kernel-can-skip), and `agent.unregisteredPods: Block`.
+
+### AF_VSOCK
+
+A virtual machine of QEMU can use `AF_VSOCK`, which has no network namespace and no address of a pod. The kernel makes the socket at the end of the node in a worker of `vhost`, and `sk_alloc_security` refuses it if the machine has a border. In the other direction, `socket_connect` refuses a connection of a pod to a guest. The runtime of the sandbox has no such limit, because it controls the guest through this family. It can be in the cgroup of the pod, and it connects before the registration. A process that is in the network of the node and in a pod without a registration thus has no limit.
+
 ## Geneve option
 
 A direct packet between two governed pods has no space for a label. If the CNI uses Geneve, the node can add the label as an option of the outer header. [Architecture](../concepts/architecture.md#direct-path-and-geneve) has the conditions, and [Wire formats](wire-formats.md#geneve-option) has the bytes.
@@ -533,6 +624,7 @@ An eBPF program stays in the kernel while something refers to it. The agent pins
 | The agent starts | It opens the pins. It replaces the program of a cgroup, network namespace, or `tcx` link in one step. For each other link, it attaches the new program before it removes the old one. It then reads the pods and the policy sets from the maps. |
 | The wire proxy stops | Its heartbeat ends. Rules with `FailOpenWithAlert` change after 3 seconds. Redirected connections fail. |
 | The wire proxy starts | It opens the pins, deletes the old labels of flows, and makes its listeners again. |
+| The agent makes a map again | No frame of a [sandbox](#border-of-a-sandbox) passes until the labels are complete, because only one program decides about a frame. |
 | The machine starts again | The BPF file system is empty. All labels in memory are lost. See [Labels and scopes](../limits.md#labels-and-scopes). |
 | Removal | A job removes the links and the maps from each node. Before Linux 6.6, a `clsact` filter stays at each interface of a pod until the pod ends. It finds no pod in the map `pods`, so it applies no guard. See [Remove Rhodamine](../operations/upgrade.md#remove-rhodamine). |
 
@@ -599,7 +691,7 @@ The agent tests each function of the kernel at its start. It does not compare ve
 | LSM programs | None |
 | `fmod_ret` programs | None if the kernel cannot skip them. If it can, Secrets and volumes join the pod at the registration, and `TaskScope` becomes `SandboxScope`. This tier needs no boot parameter. |
 | No process hooks | Secrets and volumes join the pod at the registration. `AF_PACKET` sockets are not blocked, and the agent reports this. Data in a Unix socket between two pods has no label. A violation on an open socket drops the packet, and `sendmsg` returns no error. `TaskScope` becomes `SandboxScope`. |
-| No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. `copy_pages` is a `clsact` filter. |
+| No `tcx` | No Geneve option. A pod with a label can send only TCP to a governed pod. `copy_pages` is a `clsact` filter. A [sandbox](#border-of-a-sandbox) has no border. |
 
 Without process hooks, all network guards are still in effect, because the cgroup programs apply them. The controller shows the result in the status of the `FlowNode`. [Capabilities of a node](../concepts/architecture.md#capabilities-of-a-node) has the kernel versions.
 

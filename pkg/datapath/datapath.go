@@ -25,6 +25,10 @@ type Config struct {
 	BlockUnregistered bool
 	HostNetns         uint64 // cookie
 	MaxPods           int    // number of label slots, with the unused slot 0
+	NetnsDir          string // has a file for each network namespace of a pod
+	// Sandboxes stops the runtimes of sandboxes until they have a border. This process must
+	// be in the PID namespace of the node. It has no effect without BlockUnregistered.
+	Sandboxes bool
 	// OlderPods returns the cgroup IDs of the pods that have a network already. The
 	// first Load registers them without a policy set before it attaches a program.
 	OlderPods func() ([]uint64, error)
@@ -66,6 +70,17 @@ type Datapath struct {
 	volumes  bool             // volumePrograms are attached
 
 	exceeded map[uint32]bool // the slots for Exceeded
+
+	netnsDir  string
+	sandboxes bool // the runtimes of sandboxes stop
+	guards    bool // borderHooks are attached
+	ended     bool // WatchRuntimes ended
+
+	// used is the time of the last ReleaseRuntimes, and first is its part for the first borders
+	// of sandboxes. The kernel needs some milliseconds for each program of a border, but a
+	// network namespace gets a first border only one time.
+	used, first time.Duration
+	made        int // the number of first borders since the last forgetBorders
 }
 
 // taskPrograms run only on kernels that support TaskScope.
@@ -106,14 +121,23 @@ func Load(cfg Config, caps Capabilities) (*Datapath, error) {
 	if err := unix.Stat(cfg.CgroupRoot, &cgroup); err != nil {
 		return nil, fmt.Errorf("reading the cgroup %s: %w", cfg.CgroupRoot, err)
 	}
-	d := &Datapath{pinPath: cfg.PinPath, caps: caps, exceeded: map[uint32]bool{}}
+	d := &Datapath{
+		pinPath: cfg.PinPath, netnsDir: cfg.NetnsDir, caps: caps, exceeded: map[uint32]bool{},
+		sandboxes: cfg.Sandboxes && cfg.BlockUnregistered && caps.Sandboxes(),
+	}
 	links := map[string]bool{}
 	err := transact(cfg.PinPath, func(t *transaction) error {
 		links = t.links
 		return d.load(t, cfg, cgroup.Ino)
 	})
+	if err == nil && !d.sandboxes {
+		err = openAll(cfg.PinPath, cfg.NetnsDir, d.core.Maps)
+	}
 	if err == nil {
 		err = removePins(filepath.Join(cfg.PinPath, linkDir), func(name string) bool { return links[name] })
+	}
+	if err == nil {
+		err = d.forgetBorders()
 	}
 	if err == nil {
 		d.since, err = enforcedSince(cfg.PinPath, d.core.Maps[coreMapHeartbeat])
@@ -135,7 +159,7 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 	if err := t.findMaps(earlier); err != nil {
 		return err
 	}
-	spec, err := coreSpec(cfg, d.caps, earlier)
+	spec, err := d.coreSpec(cfg, earlier)
 	if err != nil {
 		return err
 	}
@@ -175,13 +199,13 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(d.core.Programs)) {
-		if name == coreProgNodeClient || slices.Contains(lateTaskPrograms, name) || slices.Contains(volumePrograms, name) {
+		if name == coreProgNodeClient || slices.Contains(lateTaskPrograms, name) || slices.Contains(volumePrograms, name) || slices.Contains(borderHooks, name) {
 			continue
 		}
 		a := attachment{name: name, program: d.core.Programs[name]}
 		at := spec.Programs[name].AttachType
 		switch a.program.Type() {
-		case ebpf.SkLookup, ebpf.SchedCLS:
+		case ebpf.SkLookup, ebpf.SchedCLS, ebpf.SocketFilter:
 			continue
 		case ebpf.LSM, ebpf.Tracing:
 			a.attach = func() (link.Link, error) { return attachHook(a.program) }
@@ -205,6 +229,11 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 			return err
 		}
 	}
+	if earlier[coreProgPacketOption] != nil && d.sandboxes {
+		if err := d.attachBorderHooks(t); err != nil {
+			return err
+		}
+	}
 	if err := d.updateNetns(t, earlier); err != nil {
 		return err
 	}
@@ -222,11 +251,21 @@ func (d *Datapath) load(t *transaction, cfg Config, cgroupID uint64) error {
 			return err
 		}
 	}
+	if d.sandboxes && len(t.copies) > 0 {
+		if err := d.blockGuests(t, earlier); err != nil {
+			return err
+		}
+	}
 	if err := t.finishCopies(); err != nil {
 		return err
 	}
 	if err := d.updateCopies(t, earlier); err != nil {
 		return err
+	}
+	if d.sandboxes {
+		if err := d.updateBorders(t, earlier); err != nil {
+			return err
+		}
 	}
 	// The copy has the mark of the old labels. An agent that stopped can have left
 	// it in labels that this one uses again.
@@ -277,16 +316,24 @@ func (d *Datapath) addOlderPods(list func() ([]uint64, error)) error {
 }
 
 // coreSpec selects the programs for the kernel and sets the sizes and constants.
-func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*ebpf.CollectionSpec, error) {
+func (d *Datapath) coreSpec(cfg Config, earlier map[string]*link.Info) (*ebpf.CollectionSpec, error) {
 	spec, err := loadCore()
 	if err != nil {
 		return nil, fmt.Errorf("reading the programs: %w", err)
 	}
+	var pids unix.Stat_t
+	if d.sandboxes {
+		if err := unix.Stat("/proc/self/ns/pid", &pids); err != nil {
+			return nil, fmt.Errorf("reading the PID namespace: %w", err)
+		}
+	}
 	for name, value := range map[string]any{
+		coreVarNodePidnsDev:      kernelDevice(pids.Dev),
+		coreVarNodePidnsIno:      pids.Ino,
 		coreVarKubepodsId:        cfg.KubepodsCgroupID,
 		coreVarHostNetns:         cfg.HostNetns,
 		coreVarBlockUnregistered: cfg.BlockUnregistered,
-		coreVarSkipsTracing:      caps.SkipsTracing,
+		coreVarSkipsTracing:      d.caps.SkipsTracing,
 		coreVarGeneveReads:       toUint32(earlier[geneveProgGeneveIngress] != nil),
 		coreVarGeneveSends:       toUint32(earlier[geneveProgGeneveEgress] != nil),
 	} {
@@ -298,10 +345,13 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 		spec.Maps[name].MaxEntries = uint32(cfg.MaxPods)
 	}
 	var unused []string
-	if !caps.TaskScope {
+	if !d.caps.TaskScope {
 		unused = slices.Concat(taskPrograms, lateTaskPrograms)
 	}
-	if caps.Hooks == HooksNone {
+	if !d.sandboxes {
+		unused = slices.Concat(unused, guestPrograms, borderHooks)
+	}
+	if d.caps.Hooks == HooksNone {
 		unused = slices.Concat(unused, hookPrograms)
 	}
 	for _, name := range unused {
@@ -311,14 +361,14 @@ func coreSpec(cfg Config, caps Capabilities, earlier map[string]*link.Info) (*eb
 		if p.Type != ebpf.LSM {
 			continue
 		}
-		switch caps.Hooks {
+		switch d.caps.Hooks {
 		case HooksNone:
 			delete(spec.Programs, name)
 		case HooksFmodRet:
 			useFmodRet(p)
 		}
 	}
-	if caps.Hooks == HooksNone {
+	if d.caps.Hooks == HooksNone {
 		return spec, nil
 	}
 	if err := adaptVolumePrograms(spec); err != nil {

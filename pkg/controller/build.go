@@ -83,6 +83,7 @@ type policyReport struct {
 	size       policy.Size
 	selected   int32
 	combined   int32    // selected pods that have the default set of the namespace
+	sandboxes  int32    // selected pods that cannot have the TaskScope of the policy
 	unconfined []string // names of selected pods and the causes, with the oldest first
 	findings   []policy.Finding
 	err        error
@@ -828,8 +829,10 @@ func (s *pass) addPods() {
 		byNamespace[r.object.Namespace] = append(byNamespace[r.object.Namespace], r)
 	}
 	geneve, enforced := map[string]bool{}, map[string]*metav1.Time{}
+	supported, borders := map[string]bool{}, map[string][]string{}
 	for _, n := range s.in.flowNodes {
 		geneve[n.Name], enforced[n.Name] = hasGeneve(n), enforcedSince(n, s.in.nodes[n.Name])
+		supported[n.Name], borders[n.Name] = hasSandboxes(n), n.Status.Sandboxes
 	}
 	candidates := map[types.NamespacedName]string{}
 	for name, r := range s.granted {
@@ -876,16 +879,30 @@ func (s *pass) addPods() {
 			binding: candidates[types.NamespacedName{Namespace: p.Namespace, Name: p.Spec.ServiceAccountName}],
 			set:     set,
 			geneve:  geneve[p.Spec.NodeName],
+			border:  slices.Contains(borders[p.Spec.NodeName], string(p.UID)),
 		})
 		if len(selected) == 0 {
 			continue
 		}
-		var cause string
-		if class := sandbox(p, s.b.opts.NodeKernelRuntimeClasses); class != "" {
-			cause = "has the runtime class " + class
-		} else if s.pods[p.UID].privileged {
+		class := sandbox(p, s.b.opts.NodeKernelRuntimeClasses)
+		if class != "" {
+			for _, r := range selected {
+				if r.object.Spec.GranularityMode == v1alpha1.TaskScope {
+					r.sandboxes++
+				}
+			}
+		}
+		pod := s.pods[p.UID]
+		cause := unenforced(p, enforced[p.Spec.NodeName])
+		switch {
+		case class != "" && !supported[p.Spec.NodeName]:
+			cause = "has the runtime class " + class + " on a node without support for sandboxes (agent.sandboxes)"
+		case pod.privileged:
 			cause = "has a privilege"
-		} else if cause = unenforced(p, enforced[p.Spec.NodeName]); cause == "" {
+		case cause == "" && class != "" && !pod.input.border && hasStarted(p):
+			cause = "has the runtime class " + class + " and started without a border"
+		}
+		if cause == "" {
 			continue
 		}
 		unconfined++
@@ -913,6 +930,7 @@ type podInput struct {
 	binding string
 	set     *compiled // nil = no policy selects the pod
 	geneve  bool      // the node of the pod reads the Geneve option
+	border  bool      // the packets of the sandbox go through the guards
 }
 
 func (s *pass) addPod(p *corev1.Pod, in podInput) {
@@ -968,7 +986,7 @@ func (s *pass) newPod(p *corev1.Pod, in podInput) *podResources {
 			pod.Claims = writableClaims(p, s.claims)
 		}
 	}
-	out := &podResources{input: in, addrs: podAddrs(p), privileged: privileged(p, s.b.opts.NodeKernelRuntimeClasses)}
+	out := &podResources{input: in, addrs: podAddrs(p), privileged: privileged(p, in.border)}
 	for _, addr := range out.addrs {
 		ip := addr.String()
 		pod.Ips = append(pod.Ips, ip)

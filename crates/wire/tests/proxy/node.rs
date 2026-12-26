@@ -28,6 +28,9 @@ use wire::node::{Node, Queued};
 pub const NODE: &str = "node-a";
 const HOUR: Duration = Duration::from_secs(3600);
 
+/// Makes each governed pod a sandbox, whose containers have their own network stack.
+pub static SANDBOX: LazyLock<bool> = LazyLock::new(|| std::env::var_os("SANDBOX").is_some());
+
 pub const SECRET: Label = Label {
     secrecy: 192,
     compartments: 2,
@@ -459,6 +462,7 @@ impl TestNode {
             name: name.into(),
             slot,
             pid: reply["PID"].as_i64().unwrap() as i32,
+            netns: reply["Netns"].as_str().unwrap_or("").into(),
             ip: reply["IP"].as_str().unwrap().parse().unwrap(),
             conf: Mutex::default(),
         }
@@ -496,8 +500,24 @@ impl TestNode {
         set: PolicySet,
         change: impl FnOnce(&mut proto::Pod),
     ) -> App {
+        self.start_pod(name, set, change, *SANDBOX).await
+    }
+
+    /// Starts a governed pod that is a sandbox.
+    pub async fn guest(self: &Arc<Self>, name: &str, set: PolicySet) -> App {
+        self.start_pod(name, set, |_| {}, true).await
+    }
+
+    async fn start_pod(
+        self: &Arc<Self>,
+        name: &str,
+        set: PolicySet,
+        change: impl FnOnce(&mut proto::Pod),
+        sandbox: bool,
+    ) -> App {
         let slot = self.next();
-        let reply = self.call(json!({"op": "pod", "name": name, "Policy": slot}));
+        let reply =
+            self.call(json!({"op": "pod", "name": name, "Policy": slot, "Sandbox": sandbox}));
         let app = self.app(name, slot, &reply);
         let mut pod = proto::Pod {
             uid: name.into(),
@@ -507,7 +527,8 @@ impl TestNode {
             ips: vec![app.ip.to_string()],
             cgroup_id: reply["Cgroup"].as_u64().unwrap(),
             slot,
-            netns_path: reply["Netns"].as_str().unwrap().into(),
+            netns_path: app.netns.clone(),
+            sandbox,
             ..Default::default()
         };
         change(&mut pod);
@@ -541,6 +562,8 @@ pub struct App {
     pub ip: IpAddr,
     pub slot: u32,
     pid: i32,
+    /// The path of the network namespace of the pod.
+    netns: String,
     pub conf: Mutex<proto::Pod>,
 }
 
@@ -596,13 +619,13 @@ impl App {
         UdpSocket::from_std(socket).unwrap()
     }
 
-    /// The local ports of the open connections from the namespace of the process to `to`.
+    /// The local ports of the open connections from the namespace of the pod to `to`.
     pub fn connections(&self, to: SocketAddr) -> Vec<String> {
         let IpAddr::V4(ip) = to.ip() else {
             panic!("{to}")
         };
         let to = format!("{:08X}:{:04X}", u32::from_ne_bytes(ip.octets()), to.port());
-        let table = std::fs::read_to_string(format!("/proc/{}/net/tcp", self.pid)).unwrap();
+        let table = std::fs::read_to_string(self.netns.replace("ns/net", "net/tcp")).unwrap();
         let sockets = table
             .lines()
             .map(|line| Vec::from_iter(line.split_whitespace()));
@@ -612,7 +635,7 @@ impl App {
 
     /// Sets the state of the network interface to `up` or `down`.
     pub fn set_link(&self, state: &str) {
-        let namespace = format!("--net=/proc/{}/ns/net", self.pid);
+        let namespace = format!("--net={}", self.netns);
         let mut command = Command::new("nsenter");
         command.args([&namespace, "ip", "link", "set", "eth0", state]);
         assert!(command.status().unwrap().success());

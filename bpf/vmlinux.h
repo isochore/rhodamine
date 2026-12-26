@@ -7,13 +7,24 @@
 
 #pragma clang attribute push(__attribute__((preserve_access_index)), apply_to = record)
 
+struct list_head {
+	struct list_head *prev;
+};
+
 struct net {
+	struct list_head dev_base_head;
 	__u64 net_cookie;
 };
 
 typedef struct {
 	struct net *net;
 } possible_net_t;
+
+struct net_device {
+	unsigned int flags;
+	struct list_head dev_list;
+	possible_net_t nd_net;
+};
 
 typedef struct {
 	__s64 counter;
@@ -81,11 +92,19 @@ struct cmsghdr {
 	int cmsg_type;
 };
 
+#define CHECKSUM_PARTIAL 3
+
 struct sk_buff {
+	struct net_device *dev;
 	struct sock *sk;
+	__u8 ip_summed : 2;
+	__u16 csum_start;  /* offset from head */
+	__u16 csum_offset; /* offset from csum_start */
+	__u16 mac_header;  /* offset from head */
 	__u32 priority;
 	__u32 end; /* offset from head */
 	unsigned char *head;
+	unsigned char *data;
 };
 
 #define SKBFL_SHARED_FRAG (1 << 1)
@@ -154,14 +173,24 @@ struct cred {
 	struct user_namespace *user_ns;
 };
 
+struct task_struct;
+
+struct mm_struct {
+	struct task_struct *owner;
+};
+
 struct task_struct {
+	unsigned int flags;
+	struct mm_struct *mm;
 	__u32 tgid;
+	struct task_struct *real_parent;
 	struct task_struct *group_leader;
 	__u64 start_boottime;
 	struct nsproxy *nsproxy;
 	struct signal_struct *signal;
 	const struct cred *real_cred;
 	const struct cred *cred;
+	char comm[16];
 };
 
 #pragma clang attribute pop

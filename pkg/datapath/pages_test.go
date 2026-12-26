@@ -339,7 +339,7 @@ func TestInterfacesWithSharedPages(t *testing.T) {
 		t.Errorf("the links after DetachNetns = %v, want none", got)
 	}
 	eventually(t, "a new attachment", func() bool { return n.AttachNetns(p.netns, false) == nil })
-	if err := Cleanup(n.cfg.PinPath); err != nil {
+	if err := Cleanup(n.cfg.PinPath, n.cfg.NetnsDir); err != nil {
 		t.Fatal(err)
 	}
 	receiver := server.listen(t, unix.SOCK_DGRAM, server.v4, 0)

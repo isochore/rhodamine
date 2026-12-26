@@ -98,7 +98,7 @@ func TestModelAPIs(t *testing.T) {
 			if out := post("https://"+host+":443/", api.request); !strings.Contains(out, "reset by peer") {
 				t.Errorf("TLS of the application: %s", out)
 			}
-			agent.expect(t, denied, "udp", api.address+":443", "text")
+			agent.expectDenied(t, "udp", api.address+":443", "text")
 
 			if out, err := agent.run(t.Context(), "SELECT\n", steps("tcp", database.ip+":9000")); err != nil || out != "SELECT" {
 				t.Fatalf("the database answers %q, %v", out, err)
@@ -106,7 +106,7 @@ func TestModelAPIs(t *testing.T) {
 			agent.expectLabel(t, 192, 0, customerPII)
 			agent.expect(t, "Success "+api.address, "dns", host)
 			agent.expect(t, "Refused", "dns", "a-claim.attacker.example")
-			agent.expect(t, denied, "tcp", "203.0.113.7:443")
+			agent.expectDenied(t, "tcp", "203.0.113.7:443")
 			if err := permitted(key, api.request); err != nil {
 				t.Errorf("with data: %v", err)
 			}
@@ -176,9 +176,16 @@ func serveAPI(t *testing.T, ns, host, address string) pod {
 	if err := kube.Get(t.Context(), server.key(), &service); err != nil {
 		t.Fatal(err)
 	}
-	service.Spec.ExternalIPs = []string{address}
+	// The class has no controller. An external IP has the same effect, but GKE refuses it.
+	service.Spec.Type = corev1.ServiceTypeLoadBalancer
+	service.Spec.LoadBalancerClass = new("rhodamine.isochore.github.io/test")
+	service.Spec.AllocateLoadBalancerNodePorts = new(false)
 	service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8443)})
 	if err := kube.Update(t.Context(), &service); err != nil {
+		t.Fatal(err)
+	}
+	service.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: address}}
+	if err := kube.Status().Update(t.Context(), &service); err != nil {
 		t.Fatal(err)
 	}
 	// kube-proxy adds the port and the external address at the same time.

@@ -86,8 +86,8 @@ images: ## Build the images for the architecture of this machine
 	$(LINUX) env REGISTRY=$(REGISTRY) VERSION=$(VERSION) docker buildx bake --load
 
 .PHONY: kind-up
-kind-up: ## Start a kind cluster, for example with CNI=cilium
-	$(LINUX) hack/kind.sh up $(CNI)
+kind-up: ## Start a kind cluster, for example with CNI=cilium or RUNTIME_CLASS=gvisor
+	$(LINUX) env RUNTIME_CLASS=$(RUNTIME_CLASS) hack/kind.sh up $(CNI)
 
 .PHONY: kind-load
 kind-load: ## Build the images and copy them to the kind cluster

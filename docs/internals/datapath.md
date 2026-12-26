@@ -34,6 +34,8 @@ A program asks the kernel for the ancestor of the cgroup at the two levels, and 
 
 Alternative: find the pod from the source address. Reason against it: a process with `CAP_NET_RAW` can write each source address into a packet, but it cannot change the cgroup of its socket.
 
+The packets of a [sandbox](datapath-flows.md#border-of-a-sandbox) have no socket. For them, the subject is the pod of the network namespace.
+
 ## Maps
 
 All maps are pinned in `/sys/fs/bpf/rhodamine`. Addresses in keys have 16 bytes, and IPv4 has the mapped form `::ffff:a.b.c.d`.
@@ -65,6 +67,11 @@ All maps are pinned in `/sys/fs/bpf/rhodamine`. Addresses in keys have 16 bytes,
 | `sends` | Task storage | Thread | The open call of the thread that sends data in `TaskScope` |
 | `datagrams` | Task storage | Thread | Address of the message that the thread sends to a Unix socket now |
 | `geneve_keys` | Hash, 2 | Key epoch modulo 2 | Key, end of the validity |
+| `borders` | Hash, 8,192 | Cookie of the network namespace, and an address or an interface of a sandbox | Cgroup ID of the pod, interface, MAC address, type of the device |
+| `guest_listeners` | Socket hash, 8,192 | Address of a sandbox, port of the wire proxy, protocol | Socket of the wire proxy for the flows of the sandbox |
+| `held` | Hash, 4,096 | Process ID, start time, and thread ID of a stopped runtime | Reason of the stop, network namespace, interface or socket, mark of the agent |
+| `open_borders` | Hash, 4,096 | Cookie of the network namespace | Mark: the border ended, or the sandbox never had one |
+| `holds` | Ring buffer, 64 KiB | | Tells the agent to read `held` |
 | `events` | Ring buffer, 1 MiB | | Events for the agent |
 | `lost_events` | Array, 1 | | Number of events without space |
 | `throttle` | LRU hash, 4,096 | Pod, destination, rule, kind | Time of the last equal event |
@@ -88,6 +95,9 @@ This table shows who changes a map, and what occurs if it has no space:
 | `unix_socks` | Programs | `connect` to a Unix socket of a different pod fails if one of the two pods is governed. |
 | `keys` | Programs | A governed pod cannot make a key. A pod without a policy can, but no governed pod can use this key. |
 | `geneve_keys`, `moves`, `heartbeat`, `limits` | Agent, the wire proxy for `heartbeat`, and the programs for `limits` | These maps have a fixed number of entries. |
+| `borders`, `open_borders` | Agent | The runtime of the new sandbox waits, and the agent tries again each second. |
+| `guest_listeners` | Wire proxy | The wire proxy does not confirm the pod, and the agent does not register it. |
+| `held` | Programs. The agent deletes the entries. | The runtime gets `EPERM`, and the pod does not start. |
 | `clients`, `throttle` | Programs | The kernel removes the oldest entry. |
 | `events` | Programs | The event is lost, and `lost_events` counts it. |
 

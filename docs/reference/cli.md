@@ -67,10 +67,10 @@ COMPONENT    READY   IMAGE
 node         3/3     ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1
 controller   2/2     ghcr.io/isochore/rhodamine/controller:0.4.0-beta.1
 
-NODE                     CONNECTED   HOOKS     TASKSCOPE   GENEVE   KERNEL              VERSION        MESSAGE
-platform-control-plane   true        FmodRet   true        false    6.8.0-163-generic   0.4.0-beta.1   -
-platform-worker          true        FmodRet   true        false    6.8.0-163-generic   0.4.0-beta.1   -
-platform-worker2         true        FmodRet   true        false    6.8.0-163-generic   0.4.0-beta.1   -
+NODE                     CONNECTED   HOOKS     TASKSCOPE   GENEVE   SANDBOXES   KERNEL              VERSION        MESSAGE
+platform-control-plane   true        FmodRet   true        false    false       6.8.0-163-generic   0.4.0-beta.1   -
+platform-worker          true        FmodRet   true        false    false       6.8.0-163-generic   0.4.0-beta.1   -
+platform-worker2         true        FmodRet   true        false    false       6.8.0-163-generic   0.4.0-beta.1   -
 
 POLICY                                ACCEPTED   CONFINED   MODE      GRANULARITY    PODS   MESSAGE
 claims-prod/claims-agent-protection   true       true       Enforce   SandboxScope   1      -
@@ -85,7 +85,7 @@ claims-prod/settlement-webhook-validator   true       -
 | :--- | :--- |
 | `READY` | Pods that are ready, and all pods of the component |
 | `CONNECTED` | The agent has a stream to the controller. After a machine stops, the value can stay `true` for 40 seconds. |
-| `HOOKS`, `TASKSCOPE`, `GENEVE` | [Capabilities](../concepts/architecture.md#capabilities-of-a-node) that the agent found |
+| `HOOKS`, `TASKSCOPE`, `GENEVE`, `SANDBOXES` | [Capabilities](../concepts/architecture.md#capabilities-of-a-node) that the agent found |
 | `MESSAGE` | The message of the [conditions](events.md#conditions) of the object. For a connected node, this is the condition `FunctionsAvailable`, if a function is off. |
 | `ACCEPTED` | The [condition `Accepted`](../concepts/policies.md#status-conditions) of the object |
 | `CONFINED` | `false` if the policy selects a pod that can avoid the guards, because of a [privilege](../concepts/policies.md#pods-with-privileges) or a [node without enforcement](../concepts/policies.md#pods-without-enforcement) |

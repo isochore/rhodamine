@@ -213,6 +213,44 @@ With the TLS mode `Intercept`, a new connection needs 2.02 ms on amd64 and 2.28 
 
 A new HTTP connection uses 0.11 ms of CPU time on amd64 and 0.14 ms on arm64 with one proxy. With two proxies, both together use 0.29 ms and 0.33 ms. With 64 clients at the same time, one proxy opens 26,100 HTTP connections per second on amd64 and 21,700 on arm64. Two proxies open 18,500 and 15,700.
 
+## Pods in a sandbox
+
+This test compares a pod in a [sandbox](limits.md#sandbox-runtimes) with a normal pod. The client and the server run on one `n2-standard-8` machine (Intel Xeon 2.60 GHz, 8 vCPU) with Linux 7.0 and k3s 1.37.4, and with a version after 0.4.0-beta.1. The rows with Rhodamine have the value `agent.sandboxes: true`. The runtimes are gVisor `release-20261225.0`, and Kata Containers 4.5.0 with QEMU and with Cloud Hypervisor. The client is in the sandbox, and the server is a normal pod. The answer has 1 KiB. A run has 5,000 requests on one connection and 1,000 new connections, and `iperf3` sends on one connection for 4 s. Each value is the median of 5 runs, or of 9 runs for the normal pod.
+
+These are the median times of an HTTP request on an open connection:
+
+| | Normal pod | gVisor | Kata, QEMU | Kata, Cloud Hypervisor |
+| :--- | ---: | ---: | ---: | ---: |
+| Without Rhodamine | 101 µs | 235 µs | 143 µs | 164 µs |
+| Without a policy | 107 µs | 242 µs | 155 µs | 173 µs |
+| With a policy, no proxy | 109 µs | 250 µs | 168 µs | 169 µs |
+| One proxy | 203 µs | 381 µs | 224 µs | 237 µs |
+| Two proxies | 255 µs | 462 µs | 274 µs | 303 µs |
+
+These are the median times of a request on a new connection:
+
+| | Normal pod | gVisor | Kata, QEMU | Kata, Cloud Hypervisor |
+| :--- | ---: | ---: | ---: | ---: |
+| Without Rhodamine | 235 µs | 606 µs | 457 µs | 567 µs |
+| Without a policy | 247 µs | 628 µs | 467 µs | 563 µs |
+| With a policy, no proxy | 252 µs | 655 µs | 461 µs | 544 µs |
+| One proxy | 402 µs | 798 µs | 606 µs | 655 µs |
+| Two proxies | 591 µs | 1,047 µs | 845 µs | 934 µs |
+
+This is the throughput in Gbit/s, for data that the pod sends and for data that it receives:
+
+| | Normal pod | gVisor | Kata, QEMU | Kata, Cloud Hypervisor |
+| :--- | ---: | ---: | ---: | ---: |
+| Without Rhodamine | 39.1 and 38.9 | 22.3 and 25.2 | 4.3 and 41.7 | 1.3 and 5.8 |
+| Without a policy | 37.9 and 37.9 | 20.9 and 25.5 | 4.3 and 40.0 | 1.4 and 5.6 |
+| With a policy, no proxy | 37.8 and 36.9 | 19.0 and 24.8 | 4.3 and 42.5 | 1.2 and 5.4 |
+| One proxy | 19.5 and 19.6 | 13.9 and 15.1 | 4.2 and 19.9 | 2.2 and 5.1 |
+| Two proxies | 9.7 and 9.5 | 8.1 and 7.8 | 4.0 and 8.7 | 1.9 and 3.9 |
+
+The runs of Kata Containers with Cloud Hypervisor differ from the median by up to 17 %. The reason for its low throughput is not known.
+
+A normal pod has the same values with `agent.sandboxes: false` to within 3 %, which is less than the difference between the runs. With the value `true`, the kernel runs one more program at the start of a process, and one for some socket options. To start a program and wait for its end, the median time is 270 µs with Rhodamine, and 260 µs without it.
+
 ## Requests between two nodes
 
 A client sends requests to a Service with one pod on a different node. The server is on amd64 in all tables. The latency is at 1,000 requests/s on 10 connections. The other values are the maximum with 64 connections, and with 8 connections for uploads of 16 MiB. The values in this section and in [CPU and memory](#cpu-and-memory) are from a version without the program [`copy_pages`](#copy-of-shared-memory).
@@ -524,4 +562,4 @@ Some tests are not in the repository: the times of system calls, the Geneve opti
 
 `BenchmarkSignAndVerify` also contains the time to load a public key. The table in [Envelopes](#envelopes) comes from a program that calls the same functions 20,000 times, and measures the two operations separately.
 
-[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The programs for [new connections](#new-connections) and for the path between two nodes are not in the repository. For the path, use an HTTP load generator that sends at a constant rate. Examine `rhodamine_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.
+[Testing](contributing/testing.md#wire-proxy) has the command for the benchmark of the wire proxy. The programs for [new connections](#new-connections), for [pods in a sandbox](#pods-in-a-sandbox), and for the path between two nodes are not in the repository. For the path, use an HTTP load generator that sends at a constant rate. Examine `rhodamine_wire_http_requests_total` on both nodes to make sure that the requests used the proxies.

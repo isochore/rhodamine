@@ -227,7 +227,7 @@ impl Inbound {
         };
         let pod = &self.subject.pod;
         let netns = pod.netns()?;
-        let socket = netns.socket(self.local, true)?;
+        let socket = netns.client(self.local)?;
         let cookie = socket.cookie()?;
         if !pod.is_task_scope()? {
             let connection = Connection::new(&self.node, &self.task, cookie, false);
@@ -304,7 +304,8 @@ impl Inbound {
             ..self.remote.describe("http")
         });
 
-        let lease = if pod.policy().map_err(internal)?.granularity == Granularity::Lease {
+        let granularity = pod.granularity(&*pod.policy().map_err(internal)?);
+        let lease = if granularity == Granularity::Lease {
             Some(pod.leases.start(&read(&node.store)).map_err(internal)?)
         } else {
             None

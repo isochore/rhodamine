@@ -157,6 +157,7 @@ Obey these rules:
 
 * Do not apply the CustomResourceDefinitions of the old version. The API server would remove the new fields from the policies that have them.
 * Remove the new fields from your policies before the rollback. The old components [ignore them](#different-versions-at-the-same-time). If you remove a `credential`, the application needs its own key again.
+* Before a rollback to 0.4.0-beta.1, delete the governed pods in a [sandbox](../installation.md#sandboxes), and set `agent.sandboxes` to `false`. The old agent removes the border of a sandbox that still runs. Such a pod then has no guards with Kata Containers, and no network with gVisor. If you upgrade again, `PodsConfined` is false for it until you delete it.
 * After a rollback from 0.5.0 to 0.4.0-beta.1, the labels and the other guards stay. The old agent removes the programs for the guards of volumes and for the [keys of the kernel](../limits.md#keys-of-the-kernel). After that, a pod with a label over the bounds can write to a volume with a guard. A governed pod can use the keys of a different pod.
 * If you upgrade again after that, the programs do not know the files and the keys from before. The bounds of a volume then apply to all data of each pod that runs already and can write to it. A governed pod cannot use a key from before. To end these effects, delete the pod.
 * If the version that you leave added a field to a map, the old agent cannot read the new map. It stops with the error `no conversion exists`, and the rollback stops at this node. The pods that run keep their labels and their guards. Flows that need the proxy fail, and new pods on the node have no network. The maps `flows`, `flow_labels`, `proxied`, and `socks` do not have this limit, because the agent never copies them. The version 0.5.0 added no field.
@@ -228,7 +229,7 @@ The consumers reject the messages that your brokers have from before the change.
    helm uninstall rhodamine --namespace rhodamine-system
    ```
 
-   Before Helm deletes the DaemonSet, the Job `cleanup` runs `rhodaminectl cleanup`. This command replaces each pod `node` with a pod that only removes the pinned programs and maps. When all nodes are clean, it deletes the DaemonSet. The enforcement on a node stops when its programs are removed. The pods keep their network. Open connections through the wire proxy get `wire.drainSeconds` to complete.
+   Before Helm deletes the DaemonSet, the Job `cleanup` runs `rhodaminectl cleanup`. This command replaces each pod `node` with a pod that only removes the pinned programs and maps. When all nodes are clean, it deletes the DaemonSet. The enforcement on a node stops when its programs are removed. The pods keep their network, but a pod in a sandbox can lose it for some seconds, until its guest asks for the MAC address of its gateway again. Open connections through the wire proxy get `wire.drainSeconds` to complete.
 5. Delete the objects that Helm does not own:
 
    ```sh
@@ -245,6 +246,7 @@ These objects stay after step 4:
 | CustomResourceDefinitions, and all objects of these types | The dictionary, the bindings, and a `FlowNode` for each node with its public keys. If you delete a CustomResourceDefinition, Kubernetes deletes its objects. |
 | Annotations of Secrets and PersistentVolumeClaims | The labels that you gave to them. They have no effect without Rhodamine. |
 | Before Linux 6.6, a `clsact` filter at the interfaces of each pod that was governed | The filter has no effect. It stays until the pod ends. |
+| A routing rule and its table in the network of each pod in a [sandbox](../installation.md#sandboxes) | They have no effect. They stay until the pod ends. |
 | `net.ipv4.tcp_tw_reuse` in the network of each pod that was governed | The value 1, until the pod ends. See [New connections of a pod](../limits.md#new-connections-of-a-pod). |
 
 No object of Rhodamine has a finalizer, so the sequence of the deletions cannot block a namespace.
@@ -281,6 +283,8 @@ The kernel of the node then continues to apply the last rules, and new pods have
 ```sh
 rm -r /sys/fs/bpf/rhodamine /run/rhodamine
 ```
+
+Delete the pods in a [sandbox](../installation.md#sandboxes) also. After this command, a pod with gVisor has no network, and a runtime that waits for the agent stays stopped.
 
 Before Linux 6.6, this command does not stop the filter at the interfaces of the governed pods, which can drop data from `sendfile` and `splice`. Delete these pods, or restart the machine.
 

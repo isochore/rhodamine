@@ -103,7 +103,7 @@ func TestEnforcedSince(t *testing.T) {
 			t.Errorf("EnforcedSince() after a restart with %d pods = %v, want %v", size, got, first)
 		}
 	}
-	if err := Cleanup(n.cfg.PinPath); err != nil {
+	if err := Cleanup(n.cfg.PinPath, n.cfg.NetnsDir); err != nil {
 		t.Fatal(err)
 	}
 	n.load(t)

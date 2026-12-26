@@ -4,8 +4,8 @@
 // the tests, and removes the release.
 //
 // KUBECONFIG selects the cluster and is necessary. REGISTRY and VERSION select the
-// images, and HELM_ARGS has more arguments for Helm. The package needs helm in PATH,
-// and two nodes that can run pods.
+// images, and HELM_ARGS has more arguments for Helm. RUNTIME_CLASS starts the pods of the
+// tests in a sandbox. The package needs helm in PATH, and two nodes that can run pods.
 package e2e
 
 import (
@@ -33,6 +33,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -70,6 +71,7 @@ var (
 	image     string    // of the pods in the tests
 	nodes     [2]string // for the pods in the tests, with different architectures if possible
 	geneve    bool      // all nodes have the label option
+	sandbox   string    // the runtime class of the pods in the tests, or empty
 	receipts  pod       // the OpenTelemetry collector
 	outsiders [2]pod    // one pod without a policy on each of the nodes
 )
@@ -94,6 +96,7 @@ func install(ctx context.Context) error {
 	}
 	registry, version := cmp.Or(os.Getenv("REGISTRY"), "ghcr.io/isochore/rhodamine"), cmp.Or(os.Getenv("VERSION"), "devel")
 	image = registry + "/e2e:" + version
+	sandbox = os.Getenv("RUNTIME_CLASS")
 	log.SetLogger(logr.Discard())
 
 	scheme := runtime.NewScheme()
@@ -153,6 +156,7 @@ func install(ctx context.Context) error {
 	args := []string{
 		"upgrade", "--install", "rhodamine", "../../deploy/helm/rhodamine", "--namespace", systemNamespace, "--wait", "--timeout", "5m",
 		"--set", "image.repository=" + registry, "--set", "image.tag=" + version,
+		"--set", fmt.Sprintf("agent.sandboxes=%t", sandbox != ""),
 		"--set", "agent.env[0].name=OTEL_EXPORTER_OTLP_ENDPOINT",
 		"--set", "agent.env[0].value=http://collector." + collectorNamespace + ".svc:4317",
 		"--set", "wire.rootsConfigMap=" + apiCertificate,
@@ -289,8 +293,18 @@ func helm(ctx context.Context, args ...string) error {
 }
 
 func selectNodes(ctx context.Context) error {
+	var class nodev1.RuntimeClass
+	if sandbox != "" {
+		if err := kube.Get(ctx, client.ObjectKey{Name: sandbox}, &class); err != nil {
+			return err
+		}
+	}
+	var selector client.MatchingLabels
+	if class.Scheduling != nil {
+		selector = class.Scheduling.NodeSelector
+	}
 	var list corev1.NodeList
-	if err := kube.List(ctx, &list); err != nil {
+	if err := kube.List(ctx, &list, selector); err != nil {
 		return err
 	}
 	list.Items = slices.DeleteFunc(list.Items, func(n corev1.Node) bool {
