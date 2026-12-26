@@ -64,13 +64,13 @@ Show components, nodes, and policies. The command has no other flags.
 ```console
 $ rhodaminectl status
 COMPONENT    READY   IMAGE
-node         3/3     ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1
-controller   2/2     ghcr.io/isochore/rhodamine/controller:0.4.0-beta.1
+node         3/3     ghcr.io/isochore/rhodamine/agent:0.5.0
+controller   2/2     ghcr.io/isochore/rhodamine/controller:0.5.0
 
-NODE                     CONNECTED   HOOKS     TASKSCOPE   GENEVE   SANDBOXES   KERNEL              VERSION        MESSAGE
-platform-control-plane   true        FmodRet   true        false    false       6.8.0-163-generic   0.4.0-beta.1   -
-platform-worker          true        FmodRet   true        false    false       6.8.0-163-generic   0.4.0-beta.1   -
-platform-worker2         true        FmodRet   true        false    false       6.8.0-163-generic   0.4.0-beta.1   -
+NODE                     CONNECTED   HOOKS     TASKSCOPE   GENEVE   SANDBOXES   KERNEL              VERSION   MESSAGE
+platform-control-plane   true        FmodRet   true        false    false       6.8.0-163-generic   0.5.0     -
+platform-worker          true        FmodRet   true        false    false       6.8.0-163-generic   0.5.0     -
+platform-worker2         true        FmodRet   true        false    false       6.8.0-163-generic   0.5.0     -
 
 POLICY                                ACCEPTED   CONFINED   MODE      GRANULARITY    PODS   MESSAGE
 claims-prod/claims-agent-protection   true       true       Enforce   SandboxScope   1      -
@@ -211,7 +211,7 @@ Show the version of `rhodaminectl`. The command has no other flags and needs no 
 
 ```console
 $ rhodaminectl version
-0.4.0-beta.1
+0.5.0
 ```
 
 The version of each component is in the output of `rhodaminectl status`.

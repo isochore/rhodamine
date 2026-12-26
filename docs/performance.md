@@ -1,6 +1,6 @@
 # Performance
 
-These are measurements of Rhodamine 0.4.0-beta.1. They show the cost of each part, and of the complete path between two nodes. A different CPU, network, or type of request changes the values, so [repeat the measurements](#repeat-the-measurements) on your machines before you select their size.
+These are measurements of Rhodamine 0.4.0-beta.1. If a section names a different version, its values are from that version. The measurements show the cost of each part, and of the complete path between two nodes. A different CPU, network, or type of request changes the values, so [repeat the measurements](#repeat-the-measurements) on your machines before you select their size.
 
 * Without a policy, the median latency of a pod increases by 0.04 ms or less. Its maximum request rate decreases by 9 % or less.
 * A request between two pods with a policy goes through two proxies. This adds 0.3 to 0.5 ms to the median latency of HTTP/1.1, and 0.5 to 0.8 ms to that of HTTP/2 and unary gRPC.
@@ -177,7 +177,7 @@ This benchmark runs the client, the server, and the proxies on one machine, so t
 
 ### Credentials and conditions on a JSON body
 
-This benchmark sends requests with a JSON body through one proxy, on one connection. It ran on a `c4a-standard-8` machine (Google Axion, 8 vCPU) with Linux 7.0, and with a version after 0.4.0-beta.1. The body has text with some escapes. The condition `jsonFields` has 5 names, and the label of the pod does not satisfy its guard. The values are the median latency. The server is not a governed pod, so it gets no credential without TLS.
+This benchmark sends requests with a JSON body through one proxy, on one connection. It ran on a `c4a-standard-8` machine (Google Axion, 8 vCPU) with Linux 7.0, and with a development version of Rhodamine 0.5.0. The body has text with some escapes. The condition `jsonFields` has 5 names, and the label of the pod does not satisfy its guard. The values are the median latency. The server is not a governed pod, so it gets no credential without TLS.
 
 | Function of the guards | HTTP, 1 KiB | HTTP, 100 KiB | HTTP, 10 MiB | TLS to the server, 1 KiB | TLS, 100 KiB | TLS, 10 MiB |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -215,7 +215,7 @@ A new HTTP connection uses 0.11 ms of CPU time on amd64 and 0.14 ms on arm64 wit
 
 ## Pods in a sandbox
 
-This test compares a pod in a [sandbox](limits.md#sandbox-runtimes) with a normal pod. The client and the server run on one `n2-standard-8` machine (Intel Xeon 2.60 GHz, 8 vCPU) with Linux 7.0 and k3s 1.37.4, and with a version after 0.4.0-beta.1. The rows with Rhodamine have the value `agent.sandboxes: true`. The runtimes are gVisor `release-20261225.0`, and Kata Containers 4.5.0 with QEMU and with Cloud Hypervisor. The client is in the sandbox, and the server is a normal pod. The answer has 1 KiB. A run has 5,000 requests on one connection and 1,000 new connections, and `iperf3` sends on one connection for 4 s. Each value is the median of 5 runs, or of 9 runs for the normal pod.
+This test compares a pod in a [sandbox](limits.md#sandbox-runtimes) with a normal pod. The client and the server run on one `n2-standard-8` machine (Intel Xeon 2.60 GHz, 8 vCPU) with Linux 7.0 and k3s 1.37.4. The test used a development version of Rhodamine 0.5.0. The rows with Rhodamine have the value `agent.sandboxes: true`. The runtimes are gVisor `release-20261225.0`, and Kata Containers 4.5.0 with QEMU and with Cloud Hypervisor. The client is in the sandbox, and the server is a normal pod. The answer has 1 KiB. A run has 5,000 requests on one connection and 1,000 new connections, and `iperf3` sends on one connection for 4 s. Each value is the median of 5 runs, or of 9 runs for the normal pod.
 
 These are the median times of an HTTP request on an open connection:
 
@@ -450,6 +450,8 @@ Values are the median and the range. The tests with an open connection had 3 run
 * The nodes change one after the other. Traffic between two nodes thus has one interruption for each node.
 * A connection to a node without a proxy gets no answer. TCP sends its first packet again each second, so a request can wait for up to 1 s after the start of the new proxy. It is then successful.
 * Without an open connection, the controllers and the nodes change at the same time. A controller operates for 5 s after its deletion, so the Service has time to remove its address. Kubernetes 1.29 does not have this function. A new agent can then get the address of a controller that stopped, and it tries again after 5 s. In a test without the setting, this occurred in 3 of 8 upgrades. The longest time without an HTTP answer was then 7.7 s.
+
+An upgrade from 0.4.0-beta.1 to 0.5.0 needs a longer time without the proxy. This test had an open connection and a pod in `TaskScope`. In 4 runs, each with an upgrade, a rollback, and a second upgrade, the Helm command needed 48 to 50 s. The longest time without an HTTP answer was 3.1 to 4.2 s, and without a DNS answer 2.9 to 3.6 s.
 
 Two more versions had a longer value in the map `labels` or in the map `flows`. In 3 upgrades to each, with an open connection, the longest time without an HTTP answer was 2.6 s.
 
