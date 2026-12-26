@@ -2,12 +2,13 @@
 # Runs the tests of pkg/datapath on other kernels, with and without the BPF LSM, and
 # with a kernel that does and does not preempt a thread in a program.
 #
-#   test/vmtest/run.sh [-r <test regexp>] [<kernel>[/<arch>]...]
+#   test/vmtest/run.sh [-r <test regexp>] [-p <kernel parameters>] [<kernel>[/<arch>]...]
 #
-# The default is all kernels. Linux 5.15 runs on amd64, because the arm64 JIT
-# compiler has no atomic operations before 5.18. On 5.15/arm64, only TestProbe
-# passes. Without KVM, or for an architecture that is not the one of the host, QEMU
-# emulates the CPU. The script needs Linux, go, docker, cpio, and QEMU.
+# The default is all kernels, and four configurations of the parameters for each. Linux
+# 5.15 runs on amd64, because the arm64 JIT compiler has no atomic operations before
+# 5.18. On 5.15/arm64, only TestProbe passes. Without KVM, or for an architecture that
+# is not the one of the host, QEMU emulates the CPU. The script needs Linux, go, docker,
+# cpio, and QEMU.
 set -euo pipefail
 
 image=quay.io/lvh-images/kernel-images
@@ -71,10 +72,15 @@ boot() {
 }
 
 regexp=.
-if [[ ${1:-} == -r ]]; then
-	regexp=$2
-	shift 2
-fi
+configurations=(lsm=capability{"",",bpf"}{""," preempt=full"})
+while getopts r:p: option; do
+	case $option in
+	r) regexp=$OPTARG ;;
+	p) configurations=("$OPTARG") ;;
+	*) exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
 [[ $# -gt 0 ]] || set -- 5.15 6.1 6.6 6.12
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -96,7 +102,7 @@ for target; do
 	cp "$root/test/vmtest/init" "$work/root/init"
 	(cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$work/root/pkg/datapath/datapath.test" ./pkg/datapath)
 	(cd "$work/root" && find . | cpio --quiet -o -H newc -R 0:0 | gzip -1) >"$work/initrd"
-	for parameters in lsm=capability{"",",bpf"}{""," preempt=full"}; do
+	for parameters in "${configurations[@]}"; do
 		log=$work/log
 		boot "$arch" "$dir" "$parameters" | tee "$log" || true
 		result=FAIL

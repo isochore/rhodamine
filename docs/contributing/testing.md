@@ -84,10 +84,13 @@ hack/linux.sh test/envoy/run.sh -v
 The verifier and the hooks are different in each version of Linux. `test/vmtest/run.sh` starts Linux 5.15, 6.1, 6.6, and 6.12 in QEMU and runs the tests of `pkg/datapath` there. It starts each kernel four times. Two of them have no BPF LSM, because this selects a different type of program for the process hooks. Two of them have the preemption mode `full`, because the kernel can then [skip programs](../internals/datapath-flows.md#programs-that-the-kernel-can-skip).
 
 ```sh
-hack/linux.sh test/vmtest/run.sh                      # all kernels
-hack/linux.sh test/vmtest/run.sh -r TestProbe 6.12    # one test on one kernel
-hack/linux.sh test/vmtest/run.sh 6.1/amd64            # one kernel on a different architecture
+hack/linux.sh test/vmtest/run.sh                                            # all kernels
+hack/linux.sh test/vmtest/run.sh -r TestProbe 6.12                          # one test on one kernel
+hack/linux.sh test/vmtest/run.sh -p 'lsm=capability,bpf preempt=full' 6.12  # one start of one kernel
+hack/linux.sh test/vmtest/run.sh 6.1/amd64                                  # one kernel on a different architecture
 ```
+
+The CI has one job for each start.
 
 The last lines are the summary:
 
