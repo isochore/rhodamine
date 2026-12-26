@@ -607,6 +607,11 @@ func (in *FlowNodeStatus) DeepCopyInto(out *FlowNodeStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.Sandboxes != nil {
+		in, out := &in.Sandboxes, &out.Sandboxes
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Keys != nil {
 		in, out := &in.Keys, &out.Keys
 		*out = make([]NodeKey, len(*in))

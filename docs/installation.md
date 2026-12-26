@@ -142,6 +142,7 @@ The defaults are correct for a cluster with private addresses, containerd, and t
 | The directory of the kubelet is not `/var/lib/kubelet` | `agent.kubeletDir` |
 | The controller, the CNI, or SPIRE needs a pod in a namespace other than `kube-system` | `agent.bootstrapNamespaces`. See [Namespaces without governed pods](operations/security.md#namespaces-without-governed-pods). |
 | Pods with a label must send UDP to governed pods | `agent.geneve`. See [Geneve](#geneve). |
+| Pods with gVisor or Kata Containers need guards | `agent.sandboxes`. See [Sandboxes](#sandboxes). |
 | Servers have certificates from a private CA | `wire.rootsConfigMap`. See [Add a private CA](guides/tls-interception.md#add-a-private-ca). |
 | An Envoy or Istio gateway must verify labels | `enforcer.enabled`. See [Enforcer](#enforcer). |
 | Events must go to an OpenTelemetry collector | `agent.env`. See [Events and receipts](operations/observability.md#events-and-receipts). |
@@ -186,7 +187,7 @@ The installation adds no guard. A pod has a label and guards only if a [policy](
 bin/rhodaminectl status
 ```
 
-The exit status is 0 if each component is ready and each node has a connection to the controller. The columns `HOOKS`, `TASKSCOPE`, and `GENEVE` show what each node can do. [`rhodaminectl status`](reference/cli.md#rhodaminectl-status) describes the output, and [The pod `node` of Rhodamine does not start](operations/troubleshooting.md#the-pod-node-of-rhodamine-does-not-start) has the corrections.
+The exit status is 0 if each component is ready and each node has a connection to the controller. The columns `HOOKS`, `TASKSCOPE`, `GENEVE`, and `SANDBOXES` show what each node can do. [`rhodaminectl status`](reference/cli.md#rhodaminectl-status) describes the output, and [The pod `node` of Rhodamine does not start](operations/troubleshooting.md#the-pod-node-of-rhodamine-does-not-start) has the corrections.
 
 Before you write the first policy, start the pods again that it will select. A pod that started before the agent gets the labels of its Secrets and volumes, but not those of its earlier network traffic.
 
@@ -301,6 +302,23 @@ agent:
 ```
 
 The column `GENEVE` of `rhodaminectl status` must then be `true` for each node.
+
+### Sandboxes
+
+The containers of a pod with the runtime class of gVisor or Kata Containers have their own network stack. The guards apply to such a pod only with a value of Rhodamine that is off by default. It has these requirements:
+
+* Each node that runs such pods has Linux 6.6 or later, and its kernel cannot skip the [process hooks](#process-hooks). The columns `TASKSCOPE` and `TCX` of `rhodaminectl check` are then `true`.
+* `agent.unregisteredPods` is `Block`, which is the default.
+* You permit more [privileges](operations/security.md#privileges-of-the-components) for the agent and the wire proxy.
+
+Set this value:
+
+```yaml
+agent:
+  sandboxes: true
+```
+
+The column `SANDBOXES` of `rhodaminectl status` must then be `true` for each of these nodes. Start the pods with a sandbox again, because the guards apply only from the start of a pod.
 
 ### Internal addresses
 

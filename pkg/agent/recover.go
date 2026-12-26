@@ -109,10 +109,11 @@ func (a *Agent) recoverConfig(saved []*pb.Resource, entries map[uint64]datapath.
 		if err != nil {
 			return err
 		}
+		p.sandbox.border = a.hasSandboxes() && entry.Flags&datapath.Sandbox != 0
 		r.pods[p.uid] = p
 		// This also puts the new program into the pinned link.
 		if entry.Policy != 0 && !local.HostNetwork {
-			if err := a.steer(p, steering{netns: local.NetnsPath, allClients: entry.Flags&datapath.LeaseScope != 0}); err != nil {
+			if err := a.steer(p, p.steering(entry.Flags)); err != nil {
 				a.fail("steer", err, "namespace", local.Namespace, "pod", local.Name)
 			}
 		}

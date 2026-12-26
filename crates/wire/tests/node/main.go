@@ -39,6 +39,7 @@ type request struct {
 	Set                 []byte // PolicySet
 	IP                  netip.Addr
 	All                 bool // clients
+	Sandbox             bool // the containers have their own network stack
 	MaxPods             int
 	MaxSecrecy          uint8 // of the data in the volumes
 
@@ -66,6 +67,7 @@ type reply struct {
 
 type process struct {
 	pid    int
+	netns  string // of the pod
 	cgroup uint64 // of the pod
 	in     *json.Encoder
 	out    *json.Decoder
@@ -126,6 +128,10 @@ func (n *node) open() (err error) {
 		return err
 	}
 	c := &n.config
+	c.Sandboxes = n.caps.Sandboxes()
+	if c.NetnsDir, err = os.MkdirTemp("", "wire-*"); err != nil {
+		return err
+	}
 	if c.CgroupRoot, err = os.MkdirTemp("/sys/fs/cgroup", "wire-*"); err != nil {
 		return err
 	}
@@ -190,6 +196,9 @@ func (n *node) close() error {
 	if n.datapath != nil {
 		err = errors.Join(n.datapath.Close(), datapath.Cleanup(n.config.PinPath, n.config.NetnsDir))
 	}
+	if n.config.NetnsDir != "" {
+		err = errors.Join(err, os.RemoveAll(n.config.NetnsDir))
+	}
 	if n.uplink != nil {
 		// The kernel deletes it later than the processes, and then the next test has two routes.
 		err = errors.Join(err, netlink.LinkDel(n.uplink))
@@ -227,7 +236,12 @@ func (n *node) do(q request) (r reply, err error) {
 		if err := os.Mkdir(container, 0o755); err != nil {
 			return r, err
 		}
-		if r, err = n.connect(q.Name, container, q.Policy); err == nil {
+		if q.Sandbox {
+			r, err = n.sandbox(q.Name, container, q.Policy)
+		} else {
+			r, err = n.connect(q.Name, container, q.Policy)
+		}
+		if err == nil {
 			r.Cgroup, n.processes[q.Name].cgroup = id, id
 		}
 		return r, err
@@ -242,6 +256,13 @@ func (n *node) do(q request) (r reply, err error) {
 		if _, known := pods[p.cgroup]; !known {
 			n.datapath.Reset(q.Slot)
 		}
+		isGuest, err := n.datapath.SetGuest(p.netns, p.cgroup)
+		if err != nil {
+			return r, err
+		}
+		if isGuest {
+			q.Flags |= datapath.Sandbox
+		}
 		err = n.datapath.SetPod(p.cgroup, datapath.Pod{Slot: q.Slot, Policy: q.Policy, Flags: q.Flags})
 		return r, errors.Join(err, n.datapath.SetLocalPeer(q.IP, q.Slot))
 	case "limit":
@@ -253,7 +274,7 @@ func (n *node) do(q request) (r reply, err error) {
 		}
 		return r, n.datapath.SetLimits(n.processes[q.Name].cgroup, q.Slot, limits)
 	case "attach":
-		return r, n.datapath.AttachNetns(space(n.processes[q.Name].pid), q.All)
+		return r, n.datapath.AttachNetns(n.processes[q.Name].netns, q.All)
 	case "policy":
 		set := &pb.PolicySet{}
 		if err := proto.Unmarshal(q.Set, set); err != nil {
@@ -273,6 +294,128 @@ func (n *node) do(q request) (r reply, err error) {
 		err := p.out.Decode(&r)
 		return r, err
 	}
+}
+
+// sandbox starts a pod whose process has a different network stack with the address of the
+// pod, as in a virtual machine.
+func (n *node) sandbox(name, cgroup string, number uint32) (r reply, err error) {
+	runtime := name + " runtime"
+	if r, err = n.connect(runtime, cgroup, number); err != nil {
+		return r, err
+	}
+	outer := n.processes[runtime]
+	if err := os.Symlink(outer.netns, filepath.Join(n.config.NetnsDir, name)); err != nil {
+		return r, err
+	}
+	// The first call permits sandboxes. Then the kernel stops the runtime until it has a border.
+	if err := n.datapath.ReleaseRuntimes(); err != nil {
+		return r, err
+	}
+	if err := outer.in.Encode(request{Op: "tap"}); err != nil {
+		return r, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		var made reply
+		err := outer.out.Decode(&made)
+		if made.Error != "" {
+			err = errors.New(made.Error)
+		}
+		done <- err
+	}()
+	for made := false; !made; {
+		if err := n.datapath.ReleaseRuntimes(); err != nil {
+			return r, err
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				return r, err
+			}
+			made = true
+		case <-time.After(time.Millisecond):
+		}
+	}
+	inner, err := n.start(name, n.config.CgroupRoot, unix.CLONE_NEWNET)
+	if err != nil {
+		return r, err
+	}
+	inner.netns = outer.netns
+	r.PID = inner.pid
+	return r, connectStack(outer.pid, inner.pid)
+}
+
+// connectStack gives the address of a pod to a different network stack, and one interface for
+// all other hosts. The frames go between the interfaces as with Kata Containers.
+func connectStack(outer, inner int) error {
+	target, err := netns.GetFromPid(outer)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = target.Close() }()
+	pod, err := handle(outer)
+	if err != nil {
+		return err
+	}
+	defer pod.Close()
+	guest, err := handle(inner)
+	if err != nil {
+		return err
+	}
+	defer guest.Close()
+	eth0, err := pod.LinkByName("eth0")
+	if err != nil {
+		return err
+	}
+	addrs, err := pod.AddrList(eth0, netlink.FAMILY_V4)
+	if err != nil {
+		return err
+	}
+	own := &netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: "eth0", HardwareAddr: eth0.Attrs().HardwareAddr},
+		PeerName:  "guest", PeerNamespace: netlink.NsFd(target),
+	}
+	if err := guest.LinkAdd(own); err != nil {
+		return err
+	}
+	if err := guest.AddrAdd(own, &netlink.Addr{IPNet: addrs[0].IPNet}); err != nil {
+		return err
+	}
+	peer, err := pod.LinkByName("guest")
+	if err != nil {
+		return err
+	}
+	lo, err := guest.LinkByName("lo")
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(
+		mirror(pod, eth0, peer), mirror(pod, peer, eth0), pod.LinkSetUp(peer), guest.LinkSetUp(lo), guest.LinkSetUp(own),
+	); err != nil {
+		return err
+	}
+	_, everyone, err := net.ParseCIDR("0.0.0.0/0")
+	if err != nil {
+		return err
+	}
+	return guest.RouteAdd(&netlink.Route{LinkIndex: own.Index, Dst: everyone})
+}
+
+// mirror sends each frame that arrives at one interface to a different one.
+func mirror(h *netlink.Handle, from, to netlink.Link) error {
+	index := from.Attrs().Index
+	ingress := &netlink.Ingress{QdiscAttrs: netlink.QdiscAttrs{
+		LinkIndex: index, Handle: netlink.MakeHandle(0xffff, 0), Parent: netlink.HANDLE_INGRESS,
+	}}
+	if err := h.QdiscAdd(ingress); err != nil {
+		return err
+	}
+	return h.FilterAdd(&netlink.MatchAll{
+		FilterAttrs: netlink.FilterAttrs{
+			LinkIndex: index, Parent: netlink.MakeHandle(0xffff, 0), Priority: 1, Protocol: unix.ETH_P_ALL,
+		},
+		Actions: []netlink.Action{netlink.NewMirredAction(to.Attrs().Index)},
+	})
 }
 
 // connect starts a process with an address on the bridge.
@@ -314,7 +457,7 @@ func (n *node) connect(name, cgroup string, number uint32) (r reply, err error) 
 			return r, err
 		}
 	}
-	return reply{PID: p.pid, Netns: space(p.pid), IP: ip.String()}, nil
+	return reply{PID: p.pid, Netns: p.netns, IP: ip.String()}, nil
 }
 
 // hostPod starts a pod in the network namespace of the proxy, and gives that
@@ -371,6 +514,7 @@ func (n *node) start(name, path string, flags uintptr) (*process, error) {
 	}
 	defer func() { _ = cgroup.Close() }()
 	cmd := exec.Command("/proc/self/exe", "application")
+	cmd.Args[0] = "containerd-shim-test"
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &unix.SysProcAttr{
 		UseCgroupFD: true, CgroupFD: int(cgroup.Fd()), Cloneflags: flags, Pdeathsig: unix.SIGKILL,
@@ -387,11 +531,10 @@ func (n *node) start(name, path string, flags uintptr) (*process, error) {
 		return nil, err
 	}
 	p := &process{pid: cmd.Process.Pid, in: json.NewEncoder(in), out: json.NewDecoder(out)}
+	p.netns = fmt.Sprintf("/proc/%d/ns/net", p.pid)
 	n.processes[name] = p
 	return p, nil
 }
-
-func space(pid int) string { return fmt.Sprintf("/proc/%d/ns/net", pid) }
 
 func handle(pid int) (*netlink.Handle, error) {
 	target, err := netns.GetFromPid(pid)
@@ -477,6 +620,9 @@ func (q request) run() (r reply, err error) {
 		return r, err
 	case "close":
 		return r, unix.Close(q.FD)
+	case "tap":
+		r.FD, err = openTap()
+		return r, err
 	default:
 		return r, fmt.Errorf("the operation %q is not known", q.Op)
 	}
@@ -493,6 +639,19 @@ func capture() (int, error) {
 	}
 	all := binary.BigEndian.AppendUint16(nil, unix.ETH_P_ALL)
 	return fd, unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: binary.NativeEndian.Uint16(all)})
+}
+
+func openTap() (int, error) {
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, err
+	}
+	r, err := unix.NewIfreq("tap0")
+	if err != nil {
+		return 0, err
+	}
+	r.SetUint16(unix.IFF_TAP | unix.IFF_NO_PI)
+	return fd, unix.IoctlIfreq(fd, unix.TUNSETIFF, r)
 }
 
 func (q request) socket() (int, error) {

@@ -204,7 +204,7 @@ func (n *node) boot(o Options) {
 	n.registry = prometheus.NewRegistry()
 	n.Agent = &Agent{
 		opts: o, log: slog.New(slog.NewTextHandler(n.t.Output(), nil)), kubepods: filepath.Join(o.CgroupRoot, "kubepods"),
-		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), keysChanged: make(chan struct{}, 1), lost: n.start, endStream: func() {},
+		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), reportChanged: make(chan struct{}, 1), lost: n.start, endStream: func() {},
 	}
 	var err error
 	if n.Agent.runtime, err = newRuntimeClient(o.RuntimeSocket); err != nil {

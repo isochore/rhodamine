@@ -140,14 +140,19 @@ func (s *server) receive(ctx context.Context, stream grpc.BidiStreamingServer[pb
 		if err := limit.Wait(ctx); err != nil {
 			return err
 		}
-		keys := report.GetKeys()
-		if keys == nil {
+		keys, sandboxes := report.GetKeys(), report.GetSandboxes()
+		if keys == nil && sandboxes == nil {
 			continue // events and receipts are for the agent
 		}
 		if id.gateway {
-			return status.Error(codes.PermissionDenied, "a gateway cannot publish keys")
+			return status.Error(codes.PermissionDenied, "a gateway cannot report the state of a node")
 		}
-		if err := s.registry.publish(ctx, id.node, keys.GetKeys()); err != nil {
+		if keys != nil {
+			err = s.registry.publish(ctx, id.node, keys.GetKeys())
+		} else {
+			err = s.registry.setSandboxes(ctx, id.node, sandboxes.GetUids())
+		}
+		if err != nil {
 			return err
 		}
 	}

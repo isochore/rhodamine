@@ -155,7 +155,6 @@ func TestPrivileged(t *testing.T) {
 		return corev1.PodSpec{Containers: []corev1.Container{{}, {SecurityContext: s}}}
 	}
 	yes, no := true, false
-	runtimeClass := func(name string) corev1.PodSpec { return corev1.PodSpec{RuntimeClassName: &name} }
 	tests := []struct {
 		name string
 		spec corev1.PodSpec
@@ -175,12 +174,10 @@ func TestPrivileged(t *testing.T) {
 		{"host_path", corev1.PodSpec{Volumes: []corev1.Volume{{}, {VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}}, true},
 		{"init_container", corev1.PodSpec{InitContainers: []corev1.Container{{SecurityContext: add("BPF")}}}, true},
 		{"ephemeral_container", corev1.PodSpec{EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{SecurityContext: add("BPF")}}}}, true},
-		{"node_kernel_runtime", runtimeClass("nvidia"), false},
-		{"sandbox_runtime", runtimeClass("kata-qemu"), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := privileged(&corev1.Pod{Spec: tt.spec}, []string{"runc", "nvidia"}); got != tt.want {
+			if got := privileged(&corev1.Pod{Spec: tt.spec}, false); got != tt.want {
 				t.Errorf("privileged = %v, want %v", got, tt.want)
 			}
 		})

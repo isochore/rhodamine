@@ -121,18 +121,18 @@ func (f skippedRuns) Collect(ch chan<- prometheus.Metric) {
 
 // capabilities returns what the node can do now. The caller holds Agent.mu.
 func (a *Agent) capabilities() *pb.Capabilities {
-	return Capabilities(a.caps, a.registry.geneveLink != 0)
+	return Capabilities(a.caps, a.registry.geneveLink != 0, a.hasSandboxes())
 }
 
 // Capabilities returns the message form of the capabilities of a node.
-func Capabilities(c datapath.Capabilities, geneve bool) *pb.Capabilities {
+func Capabilities(c datapath.Capabilities, geneve, sandboxes bool) *pb.Capabilities {
 	hooks := map[datapath.Hooks]pb.Capabilities_Hooks{
 		datapath.HooksLSM:     pb.Capabilities_HOOKS_LSM,
 		datapath.HooksFmodRet: pb.Capabilities_HOOKS_FMOD_RET,
 	}
 	return &pb.Capabilities{
 		Kernel: c.Kernel, Hooks: hooks[c.Hooks], TaskScope: c.TaskScope && !c.SkipsHooks,
-		Geneve: geneve && c.Tcx, Architecture: runtime.GOARCH, SkipsHooks: c.SkipsHooks, SkipsTracing: c.SkipsTracing,
+		Geneve: geneve && c.Tcx, Sandboxes: sandboxes, Architecture: runtime.GOARCH, SkipsHooks: c.SkipsHooks, SkipsTracing: c.SkipsTracing,
 	}
 }
 
@@ -158,7 +158,7 @@ func (a *Agent) listPods() *pb.ListPodsResponse {
 }
 
 var (
-	protocolNames = map[uint8]string{unix.IPPROTO_TCP: "tcp", unix.IPPROTO_UDP: "udp", unix.IPPROTO_ICMP: "icmp", unix.IPPROTO_ICMPV6: "icmpv6"}
+	protocolNames = map[uint8]string{unix.IPPROTO_TCP: "tcp", unix.IPPROTO_UDP: "udp", unix.IPPROTO_ICMP: "icmp", unix.IPPROTO_ICMPV6: "icmpv6", unix.IPPROTO_FRAGMENT: "fragment"}
 
 	eventKinds = map[datapath.EventKind]pb.Event_Kind{
 		datapath.EventViolation:    pb.Event_KIND_VIOLATION,
@@ -185,6 +185,9 @@ func (a *Agent) kernelEvent(e datapath.Event) *pb.Event {
 		}
 	case datapath.EventKey:
 		out.Reason = "the pod cannot use a kernel key that a different pod or the node made"
+	}
+	if e.Protocol == unix.IPPROTO_FRAGMENT {
+		out.Reason = "a sandbox cannot send or receive the fragments of a packet"
 	}
 	if e.Protocol != 0 && out.Protocol == "" {
 		out.Protocol = strconv.Itoa(int(e.Protocol))

@@ -50,6 +50,10 @@ spec:
       serviceAccountName: agent
       priorityClassName: system-node-critical
       hostNetwork: true
+      {{- if .Values.agent.sandboxes }}
+      # The runtime of a sandbox is a process of the node.
+      hostPID: true
+      {{- end }}
       dnsPolicy: ClusterFirstWithHostNet
       enableServiceLinks: false
       # The proxy drains, then it has 3 seconds for its last events. The agent then has 5
@@ -75,6 +79,9 @@ spec:
             - --bootstrap-namespaces={{ prepend .Values.agent.bootstrapNamespaces .Release.Namespace | uniq | join "," }}
             - --geneve={{ .Values.agent.geneve }}
             - --reuse-time-wait-ports={{ .Values.agent.reuseTimeWaitPorts }}
+            {{- if .Values.agent.sandboxes }}
+            - --sandboxes
+            {{- end }}
             - --runtime-socket={{ .Values.agent.runtimeSocket }}
             - --kubelet-dir={{ .Values.agent.kubeletDir }}
             - --metrics-listen-address=:{{ .Values.agent.metricsPort }}
@@ -101,7 +108,7 @@ spec:
           securityContext:
             readOnlyRootFilesystem: true
             runAsUser: 0
-            capabilities: {drop: [ALL], add: [SYS_ADMIN, NET_ADMIN]}
+            capabilities: {drop: [ALL], add: [SYS_ADMIN, NET_ADMIN{{ if .Values.agent.sandboxes }}, SYS_PTRACE{{ end }}]}
             seccompProfile: {type: RuntimeDefault}
             # The default profile of containerd denies all writes below /sys/fs/bpf.
             {{- if $appArmorField }}
@@ -146,7 +153,7 @@ spec:
           securityContext:
             readOnlyRootFilesystem: true
             runAsUser: 0
-            capabilities: {drop: [ALL], add: [SYS_ADMIN]}
+            capabilities: {drop: [ALL], add: [SYS_ADMIN{{ if .Values.agent.sandboxes }}, NET_RAW, NET_BIND_SERVICE{{ end }}]}
             seccompProfile: {type: RuntimeDefault}
             seLinuxOptions: {type: spc_t}
           resources: {{- toYaml .Values.wire.resources | nindent 12 }}

@@ -90,6 +90,8 @@ func runCommand(stateDir, pinPath *string) *cobra.Command {
 		"namespaces with pods that get a network before the agent has a configuration")
 	f.BoolVar(&o.Geneve, "geneve", false, "add the label to the packets of the Geneve device of the CNI")
 	f.BoolVar(&o.ReuseTimeWaitPorts, "reuse-time-wait-ports", true, "set net.ipv4.tcp_tw_reuse to 1 in the network of each governed pod")
+	f.BoolVar(&o.Sandboxes, "sandboxes", false,
+		"apply the policies to pods whose containers have their own network stack; the agent must be in the PID namespace of the node")
 	f.TextVar(&logLevel, "log-level", slog.LevelInfo, "minimum level of log messages: DEBUG, INFO, WARN, or ERROR")
 	return c
 }

@@ -186,13 +186,13 @@ func (s *installation) table(w io.Writer) {
 		row(w, c.Name, fmt.Sprintf("%d/%d", c.Ready, c.Desired), c.Image)
 	}
 	_, _ = fmt.Fprintln(w)
-	row(w, "NODE", "CONNECTED", "HOOKS", "TASKSCOPE", "GENEVE", "KERNEL", "VERSION", "MESSAGE")
+	row(w, "NODE", "CONNECTED", "HOOKS", "TASKSCOPE", "GENEVE", "SANDBOXES", "KERNEL", "VERSION", "MESSAGE")
 	for _, n := range s.Nodes {
 		c := n.Capabilities
 		if c == nil {
 			c = &v1alpha1.NodeCapabilities{}
 		}
-		row(w, n.Name, n.Ready, c.Hooks, c.TaskScope, c.Geneve, c.Kernel, n.Version, n.Message)
+		row(w, n.Name, n.Ready, c.Hooks, c.TaskScope, c.Geneve, c.Sandboxes, c.Kernel, n.Version, n.Message)
 	}
 	_, _ = fmt.Fprintln(w)
 	row(w, "POLICY", "ACCEPTED", "CONFINED", "MODE", "GRANULARITY", "PODS", "MESSAGE")

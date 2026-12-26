@@ -264,7 +264,8 @@ func relevant(e event.UpdateEvent) bool {
 			!equality.Semantic.DeepEqual(old.Status.Addresses, o.Status.Addresses)
 	case *v1alpha1.FlowNode:
 		o, ok := e.ObjectNew.(*v1alpha1.FlowNode)
-		return !ok || hasGeneve(old) != hasGeneve(o) || old.Status.BootID != o.Status.BootID ||
+		return !ok || hasGeneve(old) != hasGeneve(o) || hasSandboxes(old) != hasSandboxes(o) || old.Status.BootID != o.Status.BootID ||
+			!slices.Equal(old.Status.Sandboxes, o.Status.Sandboxes) ||
 			!old.Status.EnforcedSince.Equal(o.Status.EnforcedSince) || !slices.Equal(old.Status.Addresses, o.Status.Addresses) ||
 			!equality.Semantic.DeepEqual(old.Status.Keys, o.Status.Keys)
 	default:

@@ -33,6 +33,7 @@ type sandbox struct {
 	nodeNetns                uint32 // of the node in netns; 0 = not known
 	ips                      []string
 	hostNetwork, static      bool
+	border                   bool // the containers have their own network stack
 }
 
 // runtimeClient reads pod sandboxes from the container runtime.

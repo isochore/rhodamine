@@ -23,7 +23,7 @@ It does not trust the containers of a pod, the sidecars, or the network.
 | enforcer | 65532 | None | Pod network | No access to the API. A ServiceAccount token for the audience `rhodamine-controller`. |
 | cleanup, only while you remove the release | 65532 | None | Network of the node | See [Cleanup job](#cleanup-job) |
 
-With `spiffe.enabled: true`, the agent and the enforcer have an X.509-SVID in place of the token.
+With `spiffe.enabled: true`, the agent and the enforcer have an X.509-SVID in place of the token. With `agent.sandboxes: true`, the agent and the wire proxy have the [privileges for sandboxes](#privileges-for-sandboxes) in addition.
 
 Kubernetes gives added capabilities only to a process with the user ID 0. The agent and the wire proxy thus run with this ID. They are two containers of the DaemonSet `node`. All containers have a root file system that is read-only, and the seccomp profile `RuntimeDefault`. The agent and the wire proxy have the SELinux type `spc_t`. SELinux does not permit the type of a normal container, `container_t`, to make eBPF maps or to connect to the socket of the agent.
 
@@ -52,6 +52,17 @@ The agent loads programs into the kernel and is equal to root on its node.
 | `/run/netns` and `/run/rhodamine`, read-only | Opens the network namespaces, and connects to the agent |
 
 The proxy reads traffic that an attacker can select. If an attacker controls the proxy process, the attacker controls the labels of the node. The proxy is thus written in Rust, has a memory limit for each pod, and has no Kubernetes credentials.
+
+### Privileges for sandboxes
+
+The value [`agent.sandboxes`](../installation.md#sandboxes) is `false` by default. With `true`, the DaemonSet `node` has these privileges in addition:
+
+| Privilege | Reason | Effect |
+| :--- | :--- | :--- |
+| `hostPID: true` for the pod `node` | The runtime of a sandbox is a process of the node. The agent finds it, and sends it a signal after the guards for its pod exist. | The agent and the wire proxy see all processes of the node, with their arguments. Because both have the user ID 0, they can also stop each of these processes. |
+| `CAP_SYS_PTRACE` for the agent | Takes a copy of the packet socket or the tap device from the runtime, to attach a filter or to find the network of the pod | The agent can read and change the memory and the open files of each process of the node. It is equal to root on its node also without this capability. |
+| `CAP_NET_RAW` for the wire proxy | Accepts connections in the network of a pod whose addresses belong to the sandbox (`IP_TRANSPARENT`) | An attacker who controls the proxy can also read and forge the packets of the node, for example those of a pod that no policy selects. |
+| `CAP_NET_BIND_SERVICE` for the wire proxy | Answers a DNS query of a sandbox from the port of the DNS server | The proxy can open ports below 1024. |
 
 ### Controller
 

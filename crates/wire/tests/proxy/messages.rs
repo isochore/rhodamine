@@ -1,9 +1,10 @@
 //! Labels in the messages of protocols: MCP, NATS, DNS, and declassification.
 
+use super::node::SANDBOX;
 use super::*;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use hickory_proto::op::{Message, Query, ResponseCode};
+use hickory_proto::op::{Edns, Message, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use lattice::proto::sink_guard::Action;
@@ -622,6 +623,28 @@ async fn dns_answers_give_rules_and_labels() {
         let reply = resolve(&client, &dns, name, kind).await;
         assert_eq!(reply.metadata.response_code, code, "{name} {kind}");
     }
+}
+
+// A virtual machine can lose a packet above its MTU, and no fragment passes the border of a sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs root"]
+async fn sandbox_uses_tcp_for_a_large_answer() {
+    let host = TestNode::new().await;
+    let dns = host.internal("dns");
+    resolver(&dns);
+    let client = host.pod("client", sandbox(1, vec![])).await;
+    let mut query = Message::from_vec(&query("many-150.test.", RecordType::A)).unwrap();
+    let mut edns = Edns::new();
+    edns.set_max_payload(4096);
+    query.set_edns(edns);
+    let socket = client.udp("dial", dns.at(53));
+    socket.send(&query.to_vec().unwrap()).await.unwrap();
+    let mut buffer = [0; 4096];
+    let answer = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut buffer)).await;
+    let length = answer.expect("the answer does not arrive").unwrap();
+    let reply = Message::from_vec(&buffer[..length]).unwrap();
+    assert_eq!(reply.metadata.truncation, *SANDBOX);
+    assert_eq!(reply.answers.len(), if *SANDBOX { 0 } else { 150 });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

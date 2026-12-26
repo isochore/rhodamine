@@ -14,6 +14,7 @@ import (
 // +kubebuilder:printcolumn:name="Hooks",type=string,JSONPath=`.status.capabilities.hooks`
 // +kubebuilder:printcolumn:name="TaskScope",type=boolean,JSONPath=`.status.capabilities.taskScope`
 // +kubebuilder:printcolumn:name="Geneve",type=boolean,JSONPath=`.status.capabilities.geneve`
+// +kubebuilder:printcolumn:name="Sandboxes",type=boolean,JSONPath=`.status.capabilities.sandboxes`
 // +kubebuilder:printcolumn:name="Kernel",type=string,JSONPath=`.status.capabilities.kernel`
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.agentVersion`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -68,6 +69,14 @@ type FlowNodeStatus struct {
 	// +listType=atomic
 	// +optional
 	Addresses []string `json:"addresses,omitempty"`
+
+	// Sandboxes are the UIDs of the pods that have their own network stack, and whose
+	// packets go through the guards.
+	//
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=atomic
+	// +optional
+	Sandboxes []string `json:"sandboxes,omitempty"`
 
 	// Keys are the public keys of the wire proxy.
 	//
@@ -129,6 +138,12 @@ type NodeCapabilities struct {
 	//
 	// +required
 	Geneve bool `json:"geneve"`
+
+	// Sandboxes is true if the guards apply to a pod that starts in a sandbox, such as
+	// gVisor or Kata Containers.
+	//
+	// +optional
+	Sandboxes bool `json:"sandboxes,omitempty"`
 }
 
 // KeyUsage is the purpose of a key.

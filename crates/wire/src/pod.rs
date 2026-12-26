@@ -17,10 +17,10 @@ use tokio_util::task::TaskTracker;
 
 use crate::config::Store;
 use crate::lease::{Lease, Leases};
-use crate::maps::Maps;
+use crate::maps::{Maps, TCP, UDP};
 use crate::names::Resolver;
 use crate::netns::{self, Netns};
-use crate::node::{Description, Node};
+use crate::node::{Description, Listener, Node};
 use crate::policy::{Policy, Traffic, Violation};
 use crate::relay::denied;
 use crate::sync::{lock, read};
@@ -54,6 +54,8 @@ pub struct Pod {
     pub slot: u32,
     pub cgroup_id: u64,
     netns_path: String,
+    /// The containers have their own network stack, so the node sees no process of the pod.
+    is_sandbox: bool,
     conf: watch::Sender<Arc<Conf>>,
     netns: OnceLock<Netns>,
     pub leases: Arc<Leases>,
@@ -68,8 +70,12 @@ pub struct Pod {
     pub reports: Arc<Semaphore>,
     /// The accept loops own the listeners, so that a drain closes them.
     inbound: OnceLock<Vec<Weak<TcpListener>>>,
+    outbound: OnceLock<Vec<Outbound>>,
     listening: AtomicBool,
 }
+
+/// A listener for the application, with its address and its protocol.
+type Outbound = (SocketAddr, u8, Weak<Listener>);
 
 impl Pod {
     /// Makes a pod without listeners. `memory` is the limit in bytes.
@@ -80,6 +86,7 @@ impl Pod {
             slot: pod.slot,
             cgroup_id: pod.cgroup_id,
             netns_path: pod.netns_path.clone(),
+            is_sandbox: pod.sandbox,
             conf: watch::Sender::new(Arc::new(Conf { pod, policy })),
             netns: OnceLock::new(),
             leases: Arc::default(),
@@ -90,6 +97,7 @@ impl Pod {
             memory: Arc::new(Semaphore::new(memory / KIB)),
             reports: Arc::new(Semaphore::new(MAX_REPORTS)),
             inbound: OnceLock::new(),
+            outbound: OnceLock::new(),
             listening: AtomicBool::new(false),
         }
     }
@@ -97,6 +105,7 @@ impl Pod {
     /// Reports whether the sockets and the label slot stay valid with a new configuration.
     pub fn is_same(&self, pod: &proto::Pod) -> bool {
         (self.slot, self.cgroup_id, &self.netns_path) == (pod.slot, pod.cgroup_id, &pod.netns_path)
+            && self.is_sandbox == pod.sandbox
     }
 
     /// Replaces the configuration.
@@ -136,9 +145,18 @@ impl Pod {
             .ok_or_else(|| io::Error::other("the pod has no policy set"))
     }
 
+    /// The scope of the labels with a policy set. A sandbox has no process on the node, so all its
+    /// processes have one label.
+    pub fn granularity(&self, policy: &Policy) -> Granularity {
+        match policy.granularity {
+            Granularity::Task if self.is_sandbox => Granularity::Sandbox,
+            granularity => granularity,
+        }
+    }
+
     /// Reports whether the subjects of the pod are processes.
     pub fn is_task_scope(&self) -> io::Result<bool> {
-        Ok(self.policy()?.granularity == Granularity::Task)
+        Ok(self.granularity(&*self.policy()?) == Granularity::Task)
     }
 
     /// The network namespace.
@@ -189,7 +207,8 @@ impl Pod {
         self.links.clear();
     }
 
-    /// Steers inbound connections to the listeners of the pod.
+    /// Steers inbound connections to the listeners of the pod. In a sandbox, no program can change the
+    /// destination of an outbound connection, so the kernel steers it too.
     pub fn steer(&self, maps: &Maps) -> io::Result<()> {
         for ip in &self.conf().ips {
             let ip: IpAddr = ip.parse().map_err(io::Error::other)?;
@@ -202,6 +221,14 @@ impl Pod {
             {
                 if listener.local_addr()?.is_ipv4() == ip.is_ipv4() {
                     maps.listen(ip, listener.as_fd())?;
+                }
+            }
+            let outbound = self.outbound.get().filter(|_| self.is_sandbox);
+            for (local, protocol, listener) in outbound.into_iter().flatten() {
+                if let Some(listener) = listener.upgrade()
+                    && local.is_ipv4() == ip.is_ipv4()
+                {
+                    maps.listen_to_guest(ip, *local, *protocol, listener.as_fd())?;
                 }
             }
         }
@@ -234,12 +261,12 @@ impl Pod {
         if self.netns_path.is_empty() {
             let netns = Netns::current()?;
             node.host
-                .get_or_try_init(|| async { serve(node, None, &netns) })
+                .get_or_try_init(|| async { serve(node, None, &netns).map(drop) })
                 .await?;
             let _ = self.netns.set(netns);
             return Ok(());
         }
-        let netns = Netns::open(Path::new(&self.netns_path))?;
+        let netns = Netns::open(Path::new(&self.netns_path), self.is_sandbox)?;
         let mut inbound = Vec::new();
         for ip in LOOPBACK {
             match netns.listen(SocketAddr::new(ip, 0), None) {
@@ -248,8 +275,9 @@ impl Pod {
                 Err(error) => return Err(error),
             }
         }
-        serve(node, Some(self), &netns)?;
+        let outbound = serve(node, Some(self), &netns)?;
         let _ = self.netns.set(netns);
+        let _ = self.outbound.set(outbound);
         let _ = self
             .inbound
             .set(inbound.iter().map(Arc::downgrade).collect());
@@ -318,25 +346,29 @@ pub async fn run(node: Arc<Node>, pod: Arc<Pod>, previous: Option<Arc<Pod>>) {
 }
 
 /// Serves outbound connections and DNS in a namespace. Without `owner`, the flow gives the pod.
-fn serve(node: &Arc<Node>, owner: Option<&Arc<Pod>>, netns: &Netns) -> io::Result<()> {
+fn serve(node: &Arc<Node>, owner: Option<&Arc<Pod>>, netns: &Netns) -> io::Result<Vec<Outbound>> {
     let maps = node.maps()?;
+    let mut outbound: Vec<Outbound> = Vec::new();
     let mut tcp = Vec::new();
     let mut dns = Vec::new();
     for ip in LOOPBACK {
-        match netns.listen(SocketAddr::new(ip, OUTBOUND_PORT), Some(&maps)) {
-            Ok(listener) => tcp.push(Arc::new(listener)),
+        let address = SocketAddr::new(ip, OUTBOUND_PORT);
+        let listener = match netns.listen(address, Some(&maps)) {
+            Ok(listener) => Arc::new(listener),
             Err(error) if is_absent(ip, &error) => continue,
             Err(error) => return Err(error),
-        }
+        };
+        outbound.push((address, TCP, Arc::downgrade(&listener) as Weak<_>));
+        tcp.push(listener);
         let address = SocketAddr::new(ip, DNS_PORT);
-        let udp = netns.bind_udp(address, &maps)?;
-        dns.push((Arc::new(udp), Arc::new(netns.listen(address, Some(&maps))?)));
+        let udp = Arc::new(netns.bind_udp(address, &maps)?);
+        let listener = Arc::new(netns.listen(address, Some(&maps))?);
+        outbound.push((address, UDP, Arc::downgrade(&udp) as Weak<_>));
+        outbound.push((address, TCP, Arc::downgrade(&listener) as Weak<_>));
+        dns.push((udp, listener));
     }
-    for listener in tcp.iter().chain(dns.iter().map(|(_, listener)| listener)) {
-        node.listens(Arc::downgrade(listener) as Weak<_>);
-    }
-    for (udp, _) in &dns {
-        node.listens(Arc::downgrade(udp) as Weak<_>);
+    for (_, _, listener) in &outbound {
+        node.listens(listener.clone());
     }
     // From here, new maps get the marks again.
     maps.labels.check()?;
@@ -363,7 +395,7 @@ fn serve(node: &Arc<Node>, owner: Option<&Arc<Pod>>, netns: &Netns) -> io::Resul
             }
         }));
     }
-    Ok(())
+    Ok(outbound)
 }
 
 /// Reports whether an error means that the namespace has no IPv6.
@@ -577,16 +609,16 @@ impl Subject {
     /// The label of data that the subject sends now.
     pub fn label(&self, node: &Node) -> io::Result<Label> {
         let policy = self.pod.policy()?;
+        let granularity = self.pod.granularity(&policy);
         let maps = node.maps()?;
         // The dictionary does not change between this read and the epoch of the result.
         let store = read(&node.store);
         let label = match &self.lease {
-            Some(lease) if policy.granularity == Granularity::Lease => lease
+            Some(lease) if granularity == Granularity::Lease => lease
                 .label(&store, policy.strict)?
                 .join(maps.labels.get(self.pod.slot)?.direct),
             _ => {
-                let is_task = policy.granularity == Granularity::Task;
-                let sender = if is_task {
+                let sender = if granularity == Granularity::Task {
                     self.task.label(&maps, &store)?
                 } else {
                     Label::BOTTOM
@@ -634,7 +666,7 @@ impl Subject {
         about: &Description,
         sources: Vec<String>,
     ) -> io::Result<()> {
-        let granularity = self.pod.policy()?.granularity;
+        let granularity = self.pod.granularity(&*self.pod.policy()?);
         let maps = node.maps()?;
         let (new, changed) = {
             let store = read(&node.store);

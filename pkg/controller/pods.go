@@ -168,8 +168,8 @@ var baselineCapabilities = []corev1.Capability{
 }
 
 // sandbox returns the runtime class of a pod if its containers can have their own
-// kernel or network stack. Their packets have no socket on the node, so no guard
-// applies. The names of the other classes are in nodeKernelClasses.
+// kernel or network stack. Their packets have no socket on the node, so the guards apply
+// only at a border. The names of the other classes are in nodeKernelClasses.
 func sandbox(p *corev1.Pod, nodeKernelClasses []string) string {
 	if class := value(p.Spec.RuntimeClassName, ""); !slices.Contains(nodeKernelClasses, class) {
 		return class
@@ -179,14 +179,14 @@ func sandbox(p *corev1.Pod, nodeKernelClasses []string) string {
 
 // privileged reports whether a pod has a property that can let it avoid the guards.
 // A pod in the host network namespace has different rules, so hostNetwork is not such
-// a privilege.
-func privileged(p *corev1.Pod, nodeKernelClasses []string) bool {
+// a privilege. Behind a border, the capabilities have an effect only in the sandbox.
+func privileged(p *corev1.Pod, border bool) bool {
 	has := func(s *corev1.SecurityContext) bool {
-		return s != nil && (value(s.Privileged, false) || s.Capabilities != nil && slices.ContainsFunc(s.Capabilities.Add, func(c corev1.Capability) bool {
+		return s != nil && (value(s.Privileged, false) || !border && s.Capabilities != nil && slices.ContainsFunc(s.Capabilities.Add, func(c corev1.Capability) bool {
 			return !slices.Contains(baselineCapabilities, c)
 		}))
 	}
-	return p.Spec.HostPID || p.Spec.HostIPC || sandbox(p, nodeKernelClasses) != "" ||
+	return p.Spec.HostPID || p.Spec.HostIPC ||
 		slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.HostPath != nil }) ||
 		slices.ContainsFunc(slices.Concat(p.Spec.InitContainers, p.Spec.Containers), func(c corev1.Container) bool { return has(c.SecurityContext) }) ||
 		slices.ContainsFunc(p.Spec.EphemeralContainers, func(c corev1.EphemeralContainer) bool { return has(c.SecurityContext) })
@@ -212,12 +212,16 @@ func oldestStart(p *corev1.Pod) int64 {
 	return oldest
 }
 
+func hasStarted(p *corev1.Pod) bool {
+	return oldestStart(p) != 0 || p.Status.Phase == corev1.PodRunning
+}
+
 // unenforced returns the reason why the kernel did not see all traffic of a pod that
 // runs. since is the start of the enforcement on its node, or nil.
 func unenforced(p *corev1.Pod, since *metav1.Time) string {
 	start := oldestStart(p)
 	switch {
-	case since == nil && (start != 0 || p.Status.Phase == corev1.PodRunning):
+	case since == nil && hasStarted(p):
 		return "is on a node without an agent"
 	// The start of a container has no fraction of a second.
 	case since != nil && start != 0 && start < since.Unix():

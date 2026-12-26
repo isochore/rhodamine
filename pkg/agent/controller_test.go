@@ -8,13 +8,16 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/google/go-cmp/cmp"
+
 	pb "github.com/isochore/rhodamine/api/proto/v1alpha1"
+	"github.com/isochore/rhodamine/pkg/datapath"
 )
 
 func newTestAgent() *Agent {
 	return &Agent{
 		log: slog.New(slog.DiscardHandler), events: &eventLog{},
-		wake: make(chan struct{}, 1), keysChanged: make(chan struct{}, 1),
+		wake: make(chan struct{}, 1), reportChanged: make(chan struct{}, 1),
 	}
 }
 
@@ -55,7 +58,7 @@ func TestReportKeys(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() {
-				done <- a.reportKeys(ctx, func(r *pb.NodeReport) error {
+				done <- a.report(ctx, func(r *pb.NodeReport) error {
 					last = r.GetKeys().Keys[0].Epoch
 					return nil
 				})
@@ -73,6 +76,43 @@ func TestReportKeys(t *testing.T) {
 			cancel()
 			if err := <-done; err != nil {
 				t.Errorf("%s: reportKeys() = %v, want nil after cancellation", stream.name, err)
+			}
+		}
+	})
+}
+
+// The controller removes the list when the node connects again, so each stream starts with it.
+func TestReportSandboxes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestAgent()
+		a.opts = Options{Sandboxes: true, BlockUnregistered: true}
+		a.caps = datapath.Capabilities{Hooks: datapath.HooksLSM, Tcx: true}
+		guest := &pod{uid: "guest", sandbox: sandbox{border: true}}
+		a.registry.pods = map[string]*pod{"guest": guest, "other": {uid: "other"}}
+		for _, stream := range []string{"first", "after_reconnect"} {
+			var got [][]string
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				done <- a.report(ctx, func(r *pb.NodeReport) error {
+					got = append(got, r.GetSandboxes().Uids)
+					return nil
+				})
+			}()
+			for _, border := range []bool{true, false, true} {
+				synctest.Wait()
+				a.mu.Lock()
+				guest.sandbox.border = border
+				a.mu.Unlock()
+				a.reportAgain()
+			}
+			synctest.Wait()
+			if want := [][]string{{"guest"}, nil, {"guest"}}; !cmp.Equal(got, want) {
+				t.Errorf("%s: the reports are %v, want %v", stream, got, want)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("%s: report() = %v, want nil after cancellation", stream, err)
 			}
 		}
 	})

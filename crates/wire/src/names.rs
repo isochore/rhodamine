@@ -11,10 +11,9 @@ use hickory_proto::rr::RecordType::{self, A, AAAA, HTTPS};
 use lattice::proto::Protocol;
 use lattice::{Guard, Label};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::dns::{self, Dns, Hooks, Permit};
+use crate::dns::{self, Dns, Hooks, Origin, Permit};
 use crate::maps::{
     FqdnValue, Maps, RULE_FAIL_OPEN, RULE_REDIRECT, RawRule, RuleKey, TCP, UDP, boottime_ns,
 };
@@ -555,23 +554,19 @@ impl Resolver {
 impl Hooks for Resolver {
     type Session = Session;
 
-    fn session(&self, address: SocketAddr, stream: Option<&TcpStream>) -> io::Result<Session> {
+    fn session(&self, origin: Origin<'_>) -> io::Result<Session> {
         let owner = self.owner.as_ref();
-        let (pod, flow, protocol) = match stream {
-            Some(stream) => {
-                let (pod, flow) = self.node.accepted(owner, stream)?;
-                (pod, flow, TCP)
-            }
-            None => {
-                let (pod, flow) = self.node.queried(owner, self.cookie, address)?;
-                (pod, flow, UDP)
+        let ((pod, flow), protocol) = match origin {
+            Origin::Tcp(stream) => (self.node.accepted(owner, stream)?, TCP),
+            Origin::Udp { client, resolver } => {
+                let found = self.node.queried(owner, self.cookie, client, resolver);
+                (found?, UDP)
             }
         };
         // eBPF deletes the labels of a UDP socket.
-        let task = Arc::new(Task::new(stream.is_none().then_some(flow.cookie)));
-        let connection = stream
-            .is_some()
-            .then(|| Connection::new(&self.node, &task, flow.cookie, true));
+        let is_tcp = protocol == TCP;
+        let task = Arc::new(Task::new((!is_tcp).then_some(flow.cookie)));
+        let connection = is_tcp.then(|| Connection::new(&self.node, &task, flow.cookie, true));
         let to = SocketAddr::new(flow.daddr.into(), u16::from_be_bytes(flow.dport));
         let memory = pod.admit(&self.node)?;
         let remote = Remote::new(&self.node, to, protocol, Some(&flow))?;

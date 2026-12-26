@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,8 @@ type Options struct {
 	BootstrapNamespaces []string
 	Geneve              bool
 	ReuseTimeWaitPorts  bool
+	// Sandboxes has the same effect as in datapath.Config.
+	Sandboxes bool
 }
 
 // Agent registers the pods of one node in the kernel datapath.
@@ -72,9 +75,9 @@ type Agent struct {
 	metrics  *metrics
 	kubepods string
 
-	wake        chan struct{} // the configuration or the wire proxy changed
-	changed     chan struct{} // the pod cgroups changed
-	keysChanged chan struct{}
+	wake          chan struct{} // the configuration or the wire proxy changed
+	changed       chan struct{} // the pod cgroups changed
+	reportChanged chan struct{}
 
 	mu        sync.Mutex
 	registry  registry
@@ -97,7 +100,7 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 	}
 	a := &Agent{
 		opts: opts, log: log, kubepods: kubepods,
-		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), keysChanged: make(chan struct{}, 1),
+		wake: make(chan struct{}, 1), changed: make(chan struct{}, 1), reportChanged: make(chan struct{}, 1),
 		lost: time.Now(), endStream: func() {},
 	}
 	if a.runtime, err = newRuntimeClient(opts.RuntimeSocket); err != nil {
@@ -144,6 +147,7 @@ func Run(ctx context.Context, opts Options, log *slog.Logger) error {
 	g.Go(func() error {
 		return a.datapath.Events(ctx, func(e datapath.Event) { a.events.add(ctx, a.kernelEvent(e)) })
 	})
+	g.Go(func() error { return a.datapath.WatchRuntimes(ctx, a.releaseRuntimes) })
 	g.Go(func() error { return a.followController(ctx) })
 	g.Go(func() error { return a.watchLinks(ctx) })
 	g.Go(func() error { return a.watchAddresses(ctx) })
@@ -179,6 +183,8 @@ func (a *Agent) load(ctx context.Context) error {
 		BlockUnregistered: a.opts.BlockUnregistered,
 		HostNetns:         netns,
 		MaxPods:           maxPods,
+		NetnsDir:          netnsDir,
+		Sandboxes:         a.opts.Sandboxes,
 		OlderPods:         func() ([]uint64, error) { return a.olderPods(ctx) },
 	}, caps)
 	if err != nil {
@@ -188,7 +194,24 @@ func (a *Agent) load(ctx context.Context) error {
 	if a.opts.Geneve && !caps.Tcx {
 		a.log.Warn("the kernel does not support tcx, so packets between nodes have no label")
 	}
+	if a.opts.Sandboxes && !a.hasSandboxes() {
+		a.log.Warn("the node does not support sandboxes, because this needs Linux 6.6, process hooks that the kernel does not skip, and --unregistered-pods=Block")
+	}
 	return nil
+}
+
+// hasSandboxes reports whether the runtime of a sandbox waits for a border.
+func (a *Agent) hasSandboxes() bool {
+	return a.opts.Sandboxes && a.opts.BlockUnregistered && a.caps.Sandboxes()
+}
+
+// releaseRuntimes lets the runtimes that stopped continue.
+func (a *Agent) releaseRuntimes() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.datapath.ReleaseRuntimes(); err != nil {
+		a.fail("sandbox", err)
+	}
 }
 
 // netnsCookie identifies the network namespace of the node, which is also that
@@ -220,7 +243,7 @@ func (a *Agent) followController(ctx context.Context) error {
 		}
 		a.mu.Unlock()
 		client := &configstream.Client{
-			Options: a.opts.Controller, Hello: hello, Report: a.reportKeys,
+			Options: a.opts.Controller, Hello: hello, Report: a.report,
 			Configure: a.setConfig, Disconnected: a.controllerLost, Log: a.log,
 		}
 		err := client.Run(stream)
@@ -298,6 +321,13 @@ func (a *Agent) rescan() {
 	}
 }
 
+func (a *Agent) reportAgain() {
+	select {
+	case a.reportChanged <- struct{}{}:
+	default:
+	}
+}
+
 func (a *Agent) setConfig(resources map[string]*pb.Resource) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -320,21 +350,31 @@ func (a *Agent) controllerLost() {
 	a.trigger()
 }
 
-// reportKeys sends the public keys of the wire proxy, and sends them again after each change.
-func (a *Agent) reportKeys(ctx context.Context, send func(*pb.NodeReport) error) error {
-	for {
+// report sends the public keys of the wire proxy and the list of the sandboxes, and sends
+// each of them again after a change.
+func (a *Agent) report(ctx context.Context, send func(*pb.NodeReport) error) error {
+	var sentKeys *pb.PublicKeys
+	var sentSandboxes []string
+	for first := true; ; first = false {
 		a.mu.Lock()
-		keys := a.wireKeys
+		keys, sandboxes := a.wireKeys, a.registry.sandboxes()
 		a.mu.Unlock()
-		if keys != nil {
+		if keys != nil && keys != sentKeys {
 			if err := send(&pb.NodeReport{Report: &pb.NodeReport_Keys{Keys: keys}}); err != nil {
 				return err
 			}
+			sentKeys = keys
+		}
+		if a.hasSandboxes() && (first || !slices.Equal(sandboxes, sentSandboxes)) {
+			if err := send(&pb.NodeReport{Report: &pb.NodeReport_Sandboxes{Sandboxes: &pb.Sandboxes{Uids: sandboxes}}}); err != nil {
+				return err
+			}
+			sentSandboxes = sandboxes
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-a.keysChanged:
+		case <-a.reportChanged:
 		}
 	}
 }
@@ -378,10 +418,7 @@ func (a *Agent) wireReport(ctx context.Context, r *pb.NodeReport) {
 		a.mu.Lock()
 		a.wireKeys = report.Keys
 		a.mu.Unlock()
-		select {
-		case a.keysChanged <- struct{}{}:
-		default:
-		}
+		a.reportAgain()
 	case *pb.NodeReport_Event:
 		a.events.add(ctx, report.Event)
 	case *pb.NodeReport_Receipt:

@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/expfmt"
+	"golang.org/x/sys/unix"
 
 	"github.com/isochore/rhodamine/pkg/datapath"
 )
@@ -69,15 +70,17 @@ func TestEventMetrics(t *testing.T) {
 
 func TestEventReason(t *testing.T) {
 	for want, test := range map[string]struct {
-		kind  datapath.EventKind
+		in    datapath.Event
 		skips bool
 	}{
-		"a kernel key":          {kind: datapath.EventKey},
-		"a volume with a guard": {kind: datapath.EventUnixStream},
-		"the kernel can skip":   {kind: datapath.EventUnixStream, skips: true},
+		"a kernel key":          {in: datapath.Event{Kind: datapath.EventKey}},
+		"a volume with a guard": {in: datapath.Event{Kind: datapath.EventUnixStream}},
+		"the kernel can skip":   {in: datapath.Event{Kind: datapath.EventUnixStream}, skips: true},
+		"fragments":             {in: datapath.Event{Kind: datapath.EventViolation, Protocol: unix.IPPROTO_FRAGMENT}},
 	} {
 		a := &Agent{caps: datapath.Capabilities{SkipsTracing: test.skips}}
-		e := a.kernelEvent(datapath.Event{Kind: test.kind, Blocked: true})
+		test.in.Blocked = true
+		e := a.kernelEvent(test.in)
 		if e.Kind != pb.Event_KIND_VIOLATION || !e.Blocked || !strings.Contains(e.Reason, want) {
 			t.Errorf("the event is %v, want a blocked violation with the reason %q", e, want)
 		}

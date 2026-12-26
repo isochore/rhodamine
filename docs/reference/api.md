@@ -476,6 +476,7 @@ _Appears in:_
 | `bootID` _string_ | BootID identifies the boot of the machine in which the agent started. If it is<br />different from the boot ID in the status of the Node, the node has no enforcement<br />until the agent starts again. |  | Optional: \{\} <br /> |
 | `enforcedSince` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | EnforcedSince is the start of the enforcement in this boot. A restart or an upgrade<br />of the agent does not change it. The labels of a container that started before this<br />time are not complete. |  | Optional: \{\} <br /> |
 | `addresses` _string array_ | Addresses are the addresses at which the node accepts a node port, except loopback<br />and link-local IPv6 addresses. One example is the address of the CNI bridge. |  | MaxItems: 256 <br />Optional: \{\} <br /> |
+| `sandboxes` _string array_ | Sandboxes are the UIDs of the pods that have their own network stack, and whose<br />packets go through the guards. |  | MaxItems: 1024 <br />Optional: \{\} <br /> |
 | `keys` _[NodeKey](#nodekey) array_ | Keys are the public keys of the wire proxy. |  | Optional: \{\} <br /> |
 | `stream` _string_ | Stream identifies the stream that wrote the Connected condition. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions are Connected and FunctionsAvailable. |  | Optional: \{\} <br /> |
@@ -683,6 +684,7 @@ _Appears in:_
 | `hooks` _[ProcessHooks](#processhooks)_ | Hooks is the type of the process hooks. If it is None, a Secret taints a pod at its<br />start and TaskScope is not available. |  | Enum: [None FmodRet LSM] <br />Required: \{\} <br /> |
 | `taskScope` _boolean_ | TaskScope is true if the node supports TaskScope. |  | Required: \{\} <br /> |
 | `geneve` _boolean_ | Geneve is true if the node adds the Geneve option. |  | Required: \{\} <br /> |
+| `sandboxes` _boolean_ | Sandboxes is true if the guards apply to a pod that starts in a sandbox, such as<br />gVisor or Kata Containers. |  | Optional: \{\} <br /> |
 
 
 #### NodeKey

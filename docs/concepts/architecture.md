@@ -287,6 +287,7 @@ The agent examines the kernel at its start and does not compare version numbers.
 | `TaskScope` | Reliable process hooks and Linux 6.6 | The pod uses `SandboxScope`. |
 | Unix sockets of two governed pods | A kernel that cannot preempt a program, and no [guard for a volume](../limits.md#guards-for-volumes) with `Enforce` that one of the pods can write to | [`connect` fails](../limits.md#unix-sockets-of-two-pods) for the types `SOCK_STREAM` and `SOCK_SEQPACKET`. |
 | Geneve | `tcx`, which is in Linux 6.6 | A pod with a label cannot send UDP to a governed pod. |
+| Sandboxes | Reliable process hooks, `tcx`, and `agent.sandboxes: true` | No guard applies to a pod with gVisor or Kata Containers. |
 
 All nodes need Linux 5.15 on amd64 or Linux 5.18 on arm64, cgroup v2, and BTF (the type information of the kernel). The command `rhodaminectl check` examines a cluster before the installation.
 
