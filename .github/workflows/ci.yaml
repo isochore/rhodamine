@@ -157,13 +157,14 @@ jobs:
       - run: make test-envoy
 
   e2e:
-    name: Kubernetes ${{ matrix.kubernetes }} with the CNI ${{ matrix.cni }}
+    name: Kubernetes ${{ matrix.kubernetes }} with the CNI ${{ matrix.cni }}${{ matrix.runtime_class && format(' and {0}', matrix.runtime_class) }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - {kubernetes: "1.37", cni: default}
           - {kubernetes: "1.37", cni: cilium}
+          - {kubernetes: "1.37", cni: default, runtime_class: gvisor}
           # The oldest version that the chart accepts.
           - kubernetes: "1.29"
             cni: default
@@ -185,6 +186,7 @@ jobs:
         env:
           CNI: ${{ matrix.cni }}
           NODE_IMAGE: ${{ matrix.node_image }}
+          RUNTIME_CLASS: ${{ matrix.runtime_class }}
 
   images:
     name: Images

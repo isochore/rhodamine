@@ -6,6 +6,7 @@
 #   hack/kind.sh load <image>... copies local images to the nodes
 #   hack/kind.sh down
 #
+# RUNTIME_CLASS=gvisor installs gVisor and makes the runtime class gvisor.
 # MTU replaces the MTU of the pods. Cilium, Antrea, and OVN-Kubernetes use Geneve, and
 # Calico and Flannel use VXLAN.
 set -euo pipefail
@@ -65,6 +66,34 @@ install_cni() {
 	esac
 }
 
+install_gvisor() {
+	local dir node digest arch
+	arch=$(uname -m)
+	case $arch in
+	x86_64) digest=844c787f2a6a2aaf1df37a6d079e2316b82d519cfc3ae57b551f15d51f631b401e4b2f12f28ee3ded0388e41bfe386bc279453f57f67a88a62c3af9e211dd3f9 ;;
+	aarch64) digest=97a2d3a63f0b5edbc8bce586fde05b835771ec62c298e388ab6963a5510c11b4f56303c73baedbf2cdedb77070a18c1de981f45147a74586d34c9ef5dc2c0e34 ;;
+	esac
+	dir=$(mktemp -d)
+	fetch "https://storage.googleapis.com/gvisor/releases/release/20261224.0/$arch/gvisor.tar.zstd" >"$dir/gvisor.tar.zstd"
+	sha512sum --check --quiet - <<<"$digest  $dir/gvisor.tar.zstd"
+	zstd --decompress --quiet "$dir/gvisor.tar.zstd"
+	for node in $(kind get nodes --name "$name"); do
+		docker exec -i "$node" tar x --no-same-owner -C /usr/local/bin <"$dir/gvisor.tar"
+		docker exec -i "$node" sh -c 'cat >>/etc/containerd/config.toml && systemctl restart containerd' <<-TOML
+
+			[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+			  runtime_type = "io.containerd.runsc.v1"
+		TOML
+	done
+	rm -r "$dir"
+	kubectl apply -f - <<-YAML
+		apiVersion: node.k8s.io/v1
+		kind: RuntimeClass
+		metadata: {name: gvisor}
+		handler: runsc
+	YAML
+}
+
 up() {
 	local cni=${1:-default} node
 	case $cni in
@@ -90,6 +119,7 @@ up() {
 	kubectl wait --for=condition=Ready nodes --all --timeout=5m
 	# The tests between nodes need a second node that runs pods.
 	kubectl taint nodes "$name-control-plane" node-role.kubernetes.io/control-plane-
+	[[ ${RUNTIME_CLASS:-} != gvisor ]] || install_gvisor
 	echo "export KUBECONFIG=$kubeconfig"
 }
 

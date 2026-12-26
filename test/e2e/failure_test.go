@@ -89,6 +89,9 @@ sinkGuards:
 		want := "200 "
 		if name == "closed" {
 			want = denied
+			if sandbox != "" {
+				want = "imeout" // see denial
+			}
 		}
 		results := loop.results(t)
 		t.Logf("%s: %v", name, results)

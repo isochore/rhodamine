@@ -97,8 +97,8 @@ sinkGuards:
 	if got := agent.result(t, "dns", attackerName); strings.Contains(got, "Refused") {
 		t.Errorf("before the attack: dns %s = %s", attackerName, got)
 	}
-	if got := agent.result(t, "tcp", attacker); strings.Contains(got, denied) {
-		t.Errorf("before the attack: tcp %s = %s", attacker, got)
+	if out, err := agent.run(t.Context(), "text\n", steps("tcp", attacker)); strings.Contains(fmt.Sprint(out, err), denied) {
+		t.Errorf("before the attack: tcp %s = %s, %v", attacker, out, err)
 	}
 
 	if out, err := agent.run(t.Context(), "SELECT\n", steps("tcp", "claims-postgres.data-prod:9000")); err != nil || out != "SELECT" {
@@ -109,7 +109,7 @@ sinkGuards:
 	agent.expectLabel(t, 192, 0, customerPII)
 
 	agent.expect(t, "Refused", "dns", attackerName)
-	agent.expect(t, denied, "tcp", attacker)
+	agent.expectDenied(t, "tcp", attacker)
 	agent.expect(t, "Success", "dns", "claims-postgres.data-prod.svc.cluster.local")
 	eventually(t, 10*time.Second, "waiting for the events", func() error {
 		out, err := rhodaminectl(t.Context(), "flows", "-n", ns, "--pod", agent.name)
@@ -213,7 +213,7 @@ func TestService(t *testing.T) {
 				large := strings.Repeat("a", 8000)
 				labeled.expect(t, large, "udp", "server:9000", large)
 			} else {
-				labeled.expect(t, denied, "udp", "server:9000", "text")
+				labeled.expectDenied(t, "udp", "server:9000", "text")
 				server.expectLabel(t, 0, 255)
 			}
 
@@ -278,12 +278,7 @@ sinkGuards:
 	}
 	client := mustPod(t, ns, "client", onNode(nodes[1]), withSecret("customer"))
 	for _, target := range targets {
-		eventually(t, 10*time.Second, "waiting for the guard at "+target, func() error {
-			if got := client.result(t, "tcp", target); !strings.Contains(got, denied) {
-				return errors.New(got)
-			}
-			return nil
-		})
+		eventually(t, 10*time.Second, "waiting for the guard at "+target, func() error { return client.denial(t, "tcp", target) })
 	}
 }
 
@@ -353,6 +348,12 @@ sinkGuards:
 	serve(t, ns, "sink", onNode(nodes[1]))
 	client := mustPod(t, ns, "client", onNode(nodes[0]), withVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "customer"}}))
 	request := []string{"http", "GET", "http://sink/"}
+	if sandbox != "" { // The node does not see the processes, so the pod has one label.
+		client.expectLabel(t, customerSecrecy, 255, customerPII)
+		client.expectDenied(t, request...)
+		waitConfined(t, ns, "client", metav1.ConditionTrue)
+		return
+	}
 	for range 2 { // The label of one process does not go to the next one.
 		client.expect(t, "200 ", request...)
 		client.expect(t, denied, append([]string{"read", "/data/token", "--"}, request...)...)
@@ -418,7 +419,7 @@ sinkGuards:
 	}
 
 	file := mustPod(t, ns, "file", onNode(nodes[0]), withVolume(customer))
-	if node.Status.Capabilities.Hooks != v1alpha1.HooksNone {
+	if node.Status.Capabilities.Hooks != v1alpha1.HooksNone && sandbox == "" {
 		file.expectLabel(t, 0, 255)
 	}
 	file.expect(t, "a-secret", "read", "/data/token")
@@ -433,11 +434,17 @@ sinkGuards:
 	if node.Status.Capabilities.Hooks == v1alpha1.HooksNone {
 		return // Without the hooks, the label of the Secret applies from the start of the pod.
 	}
-	// If the volume is a directory of the node, the pod cannot read the Secret. Else it cannot write
-	// to the volume after that.
-	reports := mustPod(t, ns, "reports", onNode(nodes[0]), withVolume(customer), withVolumeAt("reports", claim("reports", nil)))
+	// If the volume is a directory of the node, the pod cannot get the data of the pod with the Secret.
+	// This is also the result in gVisor, which keeps the file open. Else the pod cannot write to the
+	// volume after that.
+	reports := mustPod(t, ns, "reports", onNode(nodes[0]), withVolumeAt("reports", claim("reports", nil)))
 	reports.expect(t, "text", "write", "/reports/file", "text", "--", "read", "/reports/file")
-	reports.expect(t, denied, "read", "/data/token", "--", "write", "/reports/file", "customer")
+	get := []string{"http", "GET", "http://" + file.ip + ":8080/"}
+	uploads.expect(t, "200 ", get...)
+	out, err := reports.run(t.Context(), "", steps(append(get, "--", "write", "/reports/customer", "text")...))
+	if err == nil && strings.Contains(out, "200 ") {
+		t.Errorf("the pod got data over the bounds, and then wrote to the volume: %s", out)
+	}
 	reports.expect(t, "text", "read", "/reports/file")
 }
 
@@ -473,13 +480,15 @@ sinkGuards:
 			}
 			return nil
 		})
-		client.expect(t, denied, "tcp", name+":9000")
+		client.expectDenied(t, "tcp", name+":9000")
 	}
 	guard(customerSecrecy)
 	for name := range open {
 		eventually(t, 30*time.Second, name+": waiting for the new policy", func() error {
-			_, err := client.run(t.Context(), "", steps("tcp", name+":9000"))
-			return err
+			if out, err := client.run(t.Context(), "text\n", steps("tcp", name+":9000")); err != nil || out != "text" {
+				return fmt.Errorf("the reply is %q, %w", out, err)
+			}
+			return nil
 		})
 	}
 }
