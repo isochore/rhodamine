@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rhodamine-sdk"
-version = "0.4.0b1"
+version = "0.5.0"
 description = "Carries the Rhodamine lease of an inbound request to outbound requests"
 readme = "README.md"
 license = "Apache-2.0"

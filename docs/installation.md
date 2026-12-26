@@ -88,7 +88,7 @@ There are two sources of the images and the chart: the repository and a release.
 Build the images, and push them to a registry that your nodes can read. Use the version of the chart as the tag. `docker-bake.hcl` selects the names of the images:
 
 ```sh
-export REGISTRY=registry.example/rhodamine VERSION=0.4.0-beta.1
+export REGISTRY=registry.example/rhodamine VERSION=0.5.0
 docker buildx bake --push --set '*.platform=linux/amd64,linux/arm64'
 ```
 
@@ -117,13 +117,13 @@ The images, the chart, and the files have signatures of [cosign](https://docs.si
 
 ```sh
 gh attestation verify bin/rhodaminectl --repo isochore/rhodamine
-gh attestation verify oci://ghcr.io/isochore/rhodamine/agent:0.4.0-beta.1 --repo isochore/rhodamine
+gh attestation verify oci://ghcr.io/isochore/rhodamine/agent:0.5.0 --repo isochore/rhodamine
 ```
 
 ## Step 2: Examine the nodes
 
 ```sh
-bin/rhodaminectl check --image registry.example/rhodamine/agent:0.4.0-beta.1
+bin/rhodaminectl check --image registry.example/rhodamine/agent:0.5.0
 ```
 
 The command runs one pod without privileges on each type of node, and deletes it. It shows a tier for each node pool, and the exit status is 1 if a tier is `Unsupported`. If a kernel can change its preemption mode, the agent can find a higher tier than this command. [`rhodaminectl check`](reference/cli.md#rhodaminectl-check) describes the output.
@@ -167,7 +167,7 @@ The defaults are correct for a cluster with private addresses, containerd, and t
    For a published release, use its version:
 
    ```sh
-   helm install rhodamine oci://ghcr.io/isochore/rhodamine/charts/rhodamine --version 0.4.0-beta.1 \
+   helm install rhodamine oci://ghcr.io/isochore/rhodamine/charts/rhodamine --version 0.5.0 \
      --namespace rhodamine-system --values values.yaml --wait --timeout 10m
    ```
 

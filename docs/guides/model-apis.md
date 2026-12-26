@@ -14,7 +14,7 @@ You need these items:
 * a [dictionary](../concepts/labels.md#compartments) with the compartments of your data
 * an application that permits a different URL for the API, because the wire proxy must read the requests
 * a [source](../concepts/policies.md#sources) for the sensitive data, so that the pod gets a label
-* a version after 0.4.0-beta.1 on each node and in each gateway, because an older one [does not apply these guards correctly](../operations/upgrade.md#different-versions-at-the-same-time)
+* version 0.5.0 or later on each node and in each gateway, because an older one [does not apply these guards correctly](../operations/upgrade.md#different-versions-at-the-same-time)
 
 Then make an API key only for this application:
 
