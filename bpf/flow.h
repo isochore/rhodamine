@@ -119,11 +119,20 @@ static __always_inline bool make_flow_label(__u64 cookie, __u32 direction, __u64
 	return find_flow_label(cookie, direction) != NULL;
 }
 
-static __always_inline void delete_flow_label(__u64 cookie, __u32 direction)
+/* Returns false if the label stays. See delete_flow. */
+static __always_inline bool delete_flow_label(__u64 cookie, __u32 direction)
 {
 	struct flow_label_key key = {.cookie = cookie, .direction = direction};
 
-	bpf_map_delete_elem(&flow_labels, &key);
+	return !bpf_map_delete_elem(&flow_labels, &key) || !bpf_map_lookup_elem(&flow_labels, &key);
+}
+
+/* Deletes the labels that only the programs delete. The proxy deletes the label of the data that it reads. */
+static __always_inline bool delete_flow_labels(__u64 cookie, bool accepted)
+{
+	bool deleted = delete_flow_label(cookie, FLOW_TO_PROCESS);
+
+	return (accepted || delete_flow_label(cookie, FLOW_FROM_PROCESS)) && deleted;
 }
 
 static __always_inline bool join_sent(const struct task_sock *t, __u64 cookie)
@@ -145,25 +154,72 @@ static __always_inline bool start_labels(struct task_sock *t, __u64 cookie, __u6
 	return join_sent(t, cookie);
 }
 
+/* The kernel counts the cookies up or down from 0, so their two highest bits are equal until this mark. */
+#define FLOW_ENDED (1ULL << 62)
+
+static __always_inline bool has_ended(__u64 cookie)
+{
+	return (cookie ^ (cookie << 1)) >> 63;
+}
+
+#define ENOENT 2
+
 /*
- * Deletes the entry of a socket in flows, and the labels that only the programs
- * delete. The proxy deletes the label of the data that it reads.
+ * Before Linux 6.7, the kernel refuses a delete if the program interrupted a change of the map
+ * on this CPU. This occurs in a softirq, and in some versions before Linux 6.1 also in a process
+ * that preempted a different one. The entry then stays with a mark until the next flow with the
+ * same key. The mark comes after the delete, because this flow can replace the entry immediately.
+ * After -ENOENT, the memory can already have a new entry of the same socket.
  */
+static __always_inline void delete_flow(const struct flow_key *key, __u64 cookie, bool keep)
+{
+	struct flow *f = bpf_map_lookup_elem(&flows, key);
+	int err; /* Before Linux 6.4, the high bits of the result are not correct. */
+
+	if (!f || f->cookie != cookie)
+		return;
+	err = keep ? -1 : bpf_map_delete_elem(&flows, key);
+	if (err && err != -ENOENT)
+		__sync_val_compare_and_swap(&f->cookie, cookie, cookie ^ FLOW_ENDED);
+}
+
+/*
+ * Does not run in a softirq. Returns false if a different socket has the entry, if the map is
+ * full, or if the kernel refuses the change. A socket that connects again keeps its cookie. If
+ * its first entry has a mark, this function can delete its labels, and it then gets no data.
+ */
+static __always_inline bool add_flow(const struct flow_key *key, const struct flow *flow)
+{
+	struct flow *old;
+	__u64 ended;
+
+	if (!bpf_map_update_elem(&flows, key, flow, BPF_NOEXIST))
+		return true;
+	old = bpf_map_lookup_elem(&flows, key);
+	if (!old)
+		return false;
+	ended = READ_ONCE(old->cookie);
+	/* Only one socket gets the entry. The cookie is 0 until the update, because the destination is old. */
+	if (!has_ended(ended) || __sync_val_compare_and_swap(&old->cookie, ended, 0) != ended)
+		return false;
+	delete_flow_labels(ended ^ FLOW_ENDED, old->accepted);
+	if (!bpf_map_update_elem(&flows, key, flow, BPF_EXIST))
+		return true;
+	__sync_val_compare_and_swap(&old->cookie, 0, ended);
+	return false;
+}
+
+/* Deletes the entry of a socket in flows, and its labels. */
 static __always_inline void end_flow(struct sock_state *state, __u64 cookie)
 {
 	struct flow_key key = state->key;
-	bool accepted = false;
 	struct flow *f;
+	bool deleted;
 
 	if (!key.protocol)
 		return;
 	f = bpf_map_lookup_elem(&flows, &key);
-	if (f && f->cookie == cookie) {
-		accepted = f->accepted;
-		bpf_map_delete_elem(&flows, &key);
-	}
+	deleted = delete_flow_labels(cookie, f && f->cookie == cookie && f->accepted);
+	delete_flow(&key, cookie, !deleted);
 	state->key.protocol = 0;
-	delete_flow_label(cookie, FLOW_TO_PROCESS);
-	if (!accepted)
-		delete_flow_label(cookie, FLOW_FROM_PROCESS);
 }

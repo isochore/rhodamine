@@ -143,7 +143,7 @@ struct flow {
 	__u8 pad;
 	__u32 policy;
 	__u64 cgroup_id;
-	__u64 cookie;		   /* socket cookie of the initiator; 0 = no flow */
+	__u64 cookie;		   /* socket cookie of the initiator; 0 = no flow; see also FLOW_ENDED */
 	__u32 rules[RULE_MATCHES]; /* rule indexes; 0 = no match */
 };
 

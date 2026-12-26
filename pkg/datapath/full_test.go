@@ -90,13 +90,16 @@ func TestFullTaskSocks(t *testing.T) {
 // An accepted socket without space for its entry can get a new one later, which does not
 // have the label of the data and does not lead to the proxy.
 func TestFullTaskSocksOnAccept(t *testing.T) {
+	top := lattice.Label{Secrecy: math.MaxUint8, Compartments: math.MaxUint64}
 	for _, tt := range []struct {
-		name string
-		lost bool // the label of the data, before the socket gets it
-		want lattice.Label
+		name  string
+		lost  bool // the label of the data, before the socket gets it
+		stays bool // the label of the answer, because the kernel does not delete it
+		want  lattice.Label
 	}{
-		{"with the label of the data", false, secret},
-		{"without the label of the data", true, lattice.Label{Secrecy: math.MaxUint8, Compartments: math.MaxUint64}},
+		{"with the label of the data", false, false, secret},
+		{"without the label of the data", true, false, top},
+		{"with a label of the answer that stays", false, true, secret},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n, p, _, _ := taskNode(t)
@@ -108,6 +111,13 @@ func TestFullTaskSocksOnAccept(t *testing.T) {
 			upstream := n.dial(t, w, p, listener.addr(t), secret)
 			if tt.lost {
 				n.deleteInHandshake(t, coreMapFlowLabels, coreFlowLabelKey{Cookie: upstream.cookie(t), Direction: uint32(toProcess)})
+			}
+			if tt.stays {
+				answer := coreFlowLabelKey{Cookie: upstream.cookie(t), Direction: uint32(fromProcess)}
+				if err := n.core.Maps[coreMapFlowLabels].Delete(answer); err != nil {
+					t.Fatal(err)
+				}
+				n.replaceInDelete(t, ebpf.AttachTraceFExit, coreMapFlowLabels, answer, answer, coreFlowLabel{})
 			}
 			if err := upstream.send("secret"); err != nil {
 				t.Fatal(err)
@@ -124,8 +134,8 @@ func TestFullTaskSocksOnAccept(t *testing.T) {
 			if err := conn.send("answer"); err != nil {
 				t.Fatal(err)
 			}
-			if l, ok := n.flowLabel(t, upstream.cookie(t), fromProcess); ok {
-				t.Errorf("the proxy finds the label %+v for the answer, want none", l)
+			if l, ok := n.flowLabel(t, upstream.cookie(t), fromProcess); ok != tt.stays || ok && l != top {
+				t.Errorf("the proxy finds the label %+v for the answer, %t", l, ok)
 			}
 		})
 	}
