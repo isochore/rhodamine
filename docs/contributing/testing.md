@@ -130,6 +130,8 @@ KUBECONFIG=$PWD/_output/kubeconfig go test -count=1 -tags e2e -v -run TestServic
 
 `TestModelAPIs` applies the policies from the guide [APIs of language models](../guides/model-apis.md), so run it after each change of this guide. A server in the cluster has the name and an address of each provider, through `externalIPs` of a Service. The test sends no request to a provider.
 
+`TestAgentSandbox` does the same with the guide [Agent Sandbox](../guides/agent-sandbox.md), and installs the release that the guide names. It needs the internet and a `RUNTIME_CLASS`.
+
 To use a different version of Kubernetes, set `NODE_IMAGE` for `hack/kind.sh up`. The CI also runs the tests on 1.29, the oldest version that the chart accepts:
 
 ```sh

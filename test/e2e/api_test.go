@@ -62,7 +62,7 @@ func TestModelAPIs(t *testing.T) {
 		t.Run(api.name, func(t *testing.T) {
 			t.Parallel()
 			ns, host := namespace(t, "e2e-"+api.name, "baseline"), apiNames[i]
-			applyGuide(t, ns, api.name)
+			applyGuide(t, "model-apis.md", api.name, "claims-prod", ns, "data-prod", ns)
 			database := serve(t, ns, "claims-postgres", onNode(nodes[1]))
 			server := serveAPI(t, ns, host, api.address)
 			agent := mustPod(t, ns, "claims-agent", onNode(nodes[0]), func(p *corev1.Pod) {
@@ -129,15 +129,15 @@ func TestModelAPIs(t *testing.T) {
 	}
 }
 
-// applyGuide makes the objects with this name from the guide in the namespace of a test.
-func applyGuide(t *testing.T, ns, name string) {
+// applyGuide makes the objects with this name from a guide, after it changes the text. It waits
+// until the controller accepts a policy.
+func applyGuide(t *testing.T, guide, name string, oldnew ...string) {
 	t.Helper()
-	text, err := os.ReadFile("../../docs/guides/model-apis.md")
+	text, err := os.ReadFile("../../docs/guides/" + guide)
 	if err != nil {
 		t.Fatal(err)
 	}
-	guide := strings.NewReplacer("claims-prod", ns, "data-prod", ns).Replace(string(text))
-	for _, block := range strings.Split(guide, "```yaml\n")[1:] {
+	for _, block := range strings.Split(strings.NewReplacer(oldnew...).Replace(string(text)), "```yaml\n")[1:] {
 		block, _, _ = strings.Cut(block, "```")
 		for doc := range strings.SplitSeq(block, "---\n") {
 			if !strings.Contains(doc, "\n  name: "+name+"\n") {
@@ -147,10 +147,12 @@ func applyGuide(t *testing.T, ns, name string) {
 			if err := errors.Join(yaml.Unmarshal([]byte(doc), &o.Object), kube.Create(t.Context(), o)); err != nil {
 				t.Fatal(err)
 			}
+			if o.GetKind() == "FlowLatticePolicy" {
+				p := &v1alpha1.FlowLatticePolicy{ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: name}}
+				waitAccepted(t, p, func() []metav1.Condition { return p.Status.Conditions })
+			}
 		}
 	}
-	p := &v1alpha1.FlowLatticePolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-	waitAccepted(t, p, func() []metav1.Condition { return p.Status.Conditions })
 }
 
 // serveAPI makes an HTTPS server with the name and the address, which is also the DNS server

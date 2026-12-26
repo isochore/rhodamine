@@ -111,21 +111,9 @@ sinkGuards:
 	agent.expect(t, "Refused", "dns", attackerName)
 	agent.expectDenied(t, "tcp", attacker)
 	agent.expect(t, "Success", "dns", "claims-postgres.data-prod.svc.cluster.local")
-	eventually(t, 10*time.Second, "waiting for the events", func() error {
-		out, err := rhodaminectl(t.Context(), "flows", "-n", ns, "--pod", agent.name)
-		if err != nil {
-			return err
-		}
-		for _, want := range []string{"*.attacker-cdn.example", attacker, ns + "/claims-agent-protection/sever-pii-internet-egress"} {
-			if !strings.Contains(out, want) {
-				return fmt.Errorf("the events do not have %q:\n%s", want, out)
-			}
-		}
-		if strings.Contains(out, "a-secret") {
-			t.Errorf("the events have data of the pod:\n%s", out)
-		}
-		return nil
-	})
+	if out := agent.waitEvents(t, "*.attacker-cdn.example", attacker, ns+"/claims-agent-protection/sever-pii-internet-egress"); strings.Contains(out, "a-secret") {
+		t.Errorf("the events have data of the pod:\n%s", out)
+	}
 
 	for _, args := range [][]string{{"status"}, {"flows", "-n", ns}, {"flows", "-n", ns, "--labels"}} {
 		out, err := rhodaminectl(t.Context(), args...)
