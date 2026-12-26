@@ -31,6 +31,7 @@ Start with [Getting started](getting-started.md) if you want to see Rhodamine st
 | :--- | :--- |
 | [APIs of language models](guides/model-apis.md) | Let an agent send sensitive data only to your account at Anthropic or OpenAI |
 | [Secrets and volumes](guides/secrets-and-volumes.md) | Give a label to a Secret or a PersistentVolumeClaim |
+| [Agent Sandbox](guides/agent-sandbox.md) | Give each task of an agent its own pod in gVisor, with guards from its start |
 | [Context leases](guides/context-leases.md) | Keep the labels of parallel requests in one server apart |
 | [Declassification](guides/declassification.md) | Lower a label with a declassifier, and verify its receipts |
 | [Events and storage](guides/events-and-storage.md) | Keep labels in Kafka, NATS, and CloudEvents |

@@ -326,6 +326,8 @@ The end-to-end tests passed with these runtimes:
 * gVisor `release-20261225.0` and Kata Containers 4.5.0, with QEMU and with Cloud Hypervisor, on k3s
 * GKE Sandbox, on GKE 1.36.6 with Dataplane V2
 
+The guide [Agent Sandbox](guides/agent-sandbox.md) has an example in which each task of an agent gets its own pod.
+
 If you set the value to `false` later, the agent removes its programs from the sandboxes. Then delete the pods with a sandbox that a policy selects. The network of such a pod has no guards with Kata Containers, and does not operate with gVisor.
 
 ### Internal addresses
