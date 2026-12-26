@@ -197,7 +197,7 @@ The wire proxy must find the original destination of each connection that it acc
 ```text
 connect hook:        socks[socket] = {destination, rules, redirected}
 sockops, connect:    key = (network namespace, source address and port, proxy port)
-                     add flows[key] = socks[socket] + socket cookie; fail if key exists
+                     add flows[key] = socks[socket] + socket cookie; fail if an open socket has key
 egress, loopback:    if the packet goes to a proxy port and flows has no entry: drop
                      write the stamp "to the proxy"
 sockops, accepted:   proxied[accepted socket] = copy of flows[key]
@@ -208,6 +208,8 @@ sockops, close:      delete flows[key]
 The copy is in the storage of the accepted socket. The wire proxy reads it with the file descriptor of the socket, and not with an address. The application can close its socket, and a different process can then get the same source port. The wire proxy still sees the first pod and the first destination.
 
 The entry in `flows` ends when the socket enters `TIME_WAIT`. A later connection with the same addresses and ports thus does not get the label or the destination of the earlier one.
+
+Before Linux 6.7, the kernel refuses to delete an entry if the program interrupted a change of the same map on this CPU. Linux 6.1.63, 6.5.12, 6.6.2, and the later versions of these series have a correction. This occurs if a connection ends in a softirq. In Linux 5.15 before 5.15.75, and in some versions from 5.16 to 6.0, it also occurs if a process preempts a different one. The program then inverts bit 62 of the cookie in the entry. No socket has such a cookie, because the kernel counts the cookies up or down from 0. The next flow with the same key deletes the labels of the earlier flow and replaces the entry. If the kernel refuses this change too, the result is the same as for a full map.
 
 The entry also has the policy set, the cgroup ID of the pod, and the cookie of the initiator. It has the numbers of the rules that matched. The wire proxy uses the numbers to apply the same rules for a DNS name, also if the entry in `fqdn_rules` ended.
 

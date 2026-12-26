@@ -67,7 +67,7 @@ static __always_inline int unregistered(struct __sk_buff *skb, const struct subj
  * can send from one socket at the same time. Each entry must exist before this step, so
  * that the thread that replaces its key also deletes it.
  */
-static __always_inline void replace_key(struct sock_state *state, const struct flow_key *key)
+static __always_inline void replace_key(struct sock_state *state, const struct flow_key *key, __u64 cookie)
 {
 	struct bpf_spin_lock *lock = &((struct locked_state *)state)->lock;
 	struct flow_key last;
@@ -77,7 +77,7 @@ static __always_inline void replace_key(struct sock_state *state, const struct f
 	state->key = *key;
 	bpf_spin_unlock(lock);
 	if (last.protocol && (last.sport != key->sport || !is_equal(&last.saddr, &key->saddr)))
-		bpf_map_delete_elem(&flows, &last);
+		delete_flow(&last, cookie, false);
 }
 
 /*
@@ -92,10 +92,10 @@ static __always_inline bool record_dns(struct __sk_buff *skb, const struct subje
 	__u64 cookie = bpf_get_socket_cookie(skb);
 	struct task_sock *t;
 	struct flow *f;
-	long exists;
+	bool added;
 
 	state->flow.cookie = cookie;
-	exists = bpf_map_update_elem(&flows, key, &state->flow, BPF_NOEXIST);
+	added = add_flow(key, &state->flow);
 	f = bpf_map_lookup_elem(&flows, key);
 	if (!f) {
 		report_full(s, &bottom, &to);
@@ -103,9 +103,9 @@ static __always_inline bool record_dns(struct __sk_buff *skb, const struct subje
 	}
 	if (f->cookie != cookie)
 		return false;
-	replace_key(state, key);
+	replace_key(state, key, cookie);
 	/* The socket can have a new destination. */
-	if (exists && bpf_map_update_elem(&flows, key, &state->flow, BPF_EXIST))
+	if (!added && bpf_map_update_elem(&flows, key, &state->flow, BPF_EXIST))
 		return false;
 	if (!(s->pod.flags & POD_TASK_SCOPE))
 		return true;
@@ -819,6 +819,7 @@ static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct f
 	struct pod_label *pod = slot_label(slot);
 	__u64 cookie = bpf_get_socket_cookie(ctx);
 	struct remote from = {};
+	struct label *answer;
 
 	if (merge_label_to(flow->cookie, &t.received) && has_data)
 		t.initiator = INITIATOR_LOST;
@@ -826,11 +827,16 @@ static __always_inline bool accept_task(struct bpf_sock_ops *ctx, const struct f
 		return true;
 	/*
 	 * The socket can get a new entry later. It has no label for the data and no initiator,
-	 * so the pod gets the label, and the proxy must find none for the answer. The pod can
-	 * read the data now, so a limit cannot stop this join.
+	 * so the pod gets the label, and the proxy must find none for the answer. If the delete
+	 * fails, the proxy finds the highest label. The pod can read the data now, so a limit
+	 * cannot stop this join.
 	 */
 	report_full(&s, &t.received, &from);
-	delete_flow_label(flow->cookie, FLOW_FROM_PROCESS);
+	if (!delete_flow_label(flow->cookie, FLOW_FROM_PROCESS)) {
+		answer = find_flow_label(flow->cookie, FLOW_FROM_PROCESS);
+		if (answer)
+			join(answer, &top);
+	}
 	if (pod)
 		raise_pod(&s, pod, t.initiator == INITIATOR_LOST ? &top : &t.received, &from, 0, 0);
 	return false;
@@ -851,7 +857,7 @@ static __always_inline void accept_flow(struct bpf_sock_ops *ctx, __u32 slot)
 	key.sport = bpf_ntohl(ctx->remote_port);
 	key.dport = ctx->local_port;
 	read_remote(ctx, &key.saddr);
-	if (read_entry(&flows, &key, (__u64 *)&flow, sizeof(flow) / 8) != 1) {
+	if (read_entry(&flows, &key, (__u64 *)&flow, sizeof(flow) / 8) != 1 || !flow.cookie || has_ended(flow.cookie)) {
 		if (copy || !has_data)
 			return;
 		flow = (struct flow){.cookie = INITIATOR_LOST};
@@ -901,7 +907,7 @@ static __always_inline void start_flow(struct bpf_sock_ops *ctx)
 	read_local(ctx, &key.saddr);
 	end_flow(state, cookie);
 	flow->cookie = cookie;
-	if (!bpf_map_update_elem(&flows, &key, flow, BPF_NOEXIST)) {
+	if (add_flow(&key, flow)) {
 		state->key = key;
 		bpf_sock_ops_cb_flags_set(ctx, ctx->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
 		if (from_proxy ? make_flow_label(cookie, FLOW_FROM_PROCESS, flow->cgroup_id)

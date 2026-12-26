@@ -60,12 +60,31 @@ func (n *node) dial(t *testing.T, w *process, p *pod, to netip.AddrPort, l latti
 	return s
 }
 
-func (n *node) mustHaveNoFlow(t *testing.T, when string) {
+// flowEnded is FLOW_ENDED of flow.h, for a cookie that counts up.
+const flowEnded = 1 << 62
+
+// flows returns the entries of the flows that are open, or of those that ended and have a mark.
+func (n *node) flows(t *testing.T, ended bool) map[coreFlowKey]coreFlow {
 	t.Helper()
+	found := map[coreFlowKey]coreFlow{}
 	var k coreFlowKey
 	var f coreFlow
-	if n.core.Maps[coreMapFlows].Iterate().Next(&k, &f) {
-		t.Errorf("%s: the flow %+v of %+v stays", when, f, k)
+	entries := n.core.Maps[coreMapFlows].Iterate()
+	for entries.Next(&k, &f) {
+		if (f.Cookie>>63 != f.Cookie>>62&1) == ended {
+			found[k] = f
+		}
+	}
+	if err := entries.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func (n *node) mustHaveNoFlow(t *testing.T, when string) {
+	t.Helper()
+	if open := n.flows(t, false); len(open) != 0 {
+		t.Errorf("%s: the flows %+v stay", when, open)
 	}
 }
 
@@ -426,11 +445,19 @@ func TestDNSFromTwoThreads(t *testing.T) {
 }
 
 func TestManyFlows(t *testing.T) {
+	t.Run("usual", func(t *testing.T) { testManyFlows(t, func() {}) })
+	// The kernel sends a delayed ACK from the interrupt of the timer. On some kernels, the end of a
+	// flow then comes while this CPU is in a change of the map.
+	t.Run("slow changes", func(t *testing.T) { testManyFlows(t, func() { slowInserts(t) }) })
+}
+
+func testManyFlows(t *testing.T, prepare func()) {
 	n, p, w := redirectNode(t)
 	proxy := n.proxy(t, w, unix.SOCK_STREAM, loopback4, wirePort)
 	const clients, rounds = 16, 32
 	// The clients do not wait for accept(), and a full queue of the listener loses packets.
 	proxy.listen(t, clients*rounds)
+	prepare()
 	var group sync.WaitGroup
 	for client := range clients {
 		group.Go(func() {
@@ -444,18 +471,164 @@ func TestManyFlows(t *testing.T) {
 			}
 		})
 	}
+	var accepted []*sock
 	for range clients * rounds {
 		conn, _ := proxy.accept(t)
 		f := n.accepted(t, conn)
 		if got, _, err := conn.receive(); err != nil || f.Cookie == 0 || f.Daddr.netip().String() != got {
 			t.Errorf("the flow %+v of a connection to %q, %v", f, got, err)
 		}
-		conn.close(t)
+		accepted = append(accepted, conn)
 	}
 	group.Wait()
-	eventually(t, "the end of the flows", func() bool {
-		return !n.core.Maps[coreMapFlows].Iterate().Next(&coreFlowKey{}, &coreFlow{})
+	for _, conn := range accepted {
+		conn.close(t)
+	}
+	eventually(t, "the end of the flows", func() bool { return len(n.flows(t, false)) == 0 })
+	t.Logf("%d of %d flows have a mark", len(n.flows(t, true)), clients*rounds)
+}
+
+// slowInserts makes the kernel need about a millisecond to add an entry to a hash map, while it
+// blocks the interrupts of the CPU. Since Linux 6.1, the kernel uses a different allocator.
+func slowInserts(t *testing.T) {
+	t.Helper()
+	trace(t, "bpf_map_kmalloc_node", ebpf.AttachTraceFEntry, asm.Instructions{
+		asm.Mov.Imm(asm.R6, 40000),
+		asm.FnKtimeGetNs.Call().WithSymbol("again"),
+		asm.Sub.Imm(asm.R6, 1),
+		asm.JNE.Imm(asm.R6, 0, "again"),
+		asm.Mov.Imm(asm.R0, 0),
+		asm.Return(),
 	})
+}
+
+// A program that cannot delete the entry of a flow changes its cookie. A new flow then replaces
+// the entry, and deletes the labels of the earlier one.
+func TestFlowAfterMark(t *testing.T) {
+	n, p, w := redirectNode(t)
+	const cookie = 1 << 40
+	for _, tt := range []struct {
+		name        string
+		typ         int
+		protocol    uint8
+		port, proxy uint16
+		accepted    uint8
+	}{
+		{"TCP", unix.SOCK_STREAM, unix.IPPROTO_TCP, 80, wirePort, 0},
+		{"accepted TCP", unix.SOCK_STREAM, unix.IPPROTO_TCP, 81, wirePort, 1},
+		{"UDP", unix.SOCK_DGRAM, unix.IPPROTO_UDP, 53, wireDNSPort, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := n.proxy(t, w, tt.typ, loopback4, tt.proxy)
+			defer proxy.close(t)
+			client := p.socket(t, unix.AF_INET, tt.typ, 0)
+			client.bind(t, netip.AddrPortFrom(loopback4, 0))
+			from, to := client.addr(t), netip.AddrPortFrom(netip.MustParseAddr("10.0.9.9"), tt.port)
+			old := coreFlow{Cookie: cookie | flowEnded, Accepted: tt.accepted, CgroupId: p.id}
+			if err := n.core.Maps[coreMapFlows].Put(flowKey(t, w, from, tt.proxy, tt.protocol), old); err != nil {
+				t.Fatal(err)
+			}
+			for _, direction := range []coreFlowDirection{fromProcess, toProcess} {
+				if err := n.core.Maps[coreMapFlowLabels].Put(coreFlowLabelKey{Cookie: cookie, Direction: uint32(direction)}, coreFlowLabel{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := errors.Join(client.connect(to), client.send("data")); err != nil {
+				t.Fatal(err)
+			}
+			if f, _ := n.flow(t, w, from, tt.proxy, tt.protocol); f.Cookie != client.cookie(t) || f.Daddr != newAddr(to.Addr()) {
+				t.Errorf("the flow = %+v, want the cookie %d and the destination %s", f, client.cookie(t), to)
+			}
+			// The proxy can still read the label of a connection that it accepted.
+			if _, ok := n.flowLabel(t, cookie, fromProcess); ok != (tt.accepted == 1) {
+				t.Errorf("the label from the earlier process exists = %t", ok)
+			}
+			if _, ok := n.flowLabel(t, cookie, toProcess); ok {
+				t.Error("the label to the earlier process stays")
+			}
+			client.close(t)
+		})
+	}
+}
+
+// A different thread of the socket can delete the entry first. Its memory can then have the new
+// entry of this socket, which must not get a mark.
+func TestNoMarkAfterDelete(t *testing.T) {
+	n, p, w := redirectNode(t)
+	client := p.socket(t, unix.AF_INET6, unix.SOCK_DGRAM, 0)
+	send := func(to string) {
+		t.Helper()
+		if err := client.sendTo("query", netip.MustParseAddrPort(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolver := n.proxy(t, w, unix.SOCK_DGRAM, loopback4, wireDNSPort)
+	send("[::ffff:10.0.9.9]:53")
+	first := resolver.mustReceive(t, "query")
+	second := netip.AddrPortFrom(loopback6, first.Port())
+	key := func(from netip.AddrPort) coreFlowKey { return flowKey(t, w, from, wireDNSPort, unix.IPPROTO_UDP) }
+	n.replaceInDelete(t, ebpf.AttachTraceFEntry, coreMapFlows, key(first), key(second), coreFlow{Cookie: client.cookie(t), CgroupId: p.id})
+	n.proxy(t, w, unix.SOCK_DGRAM, loopback6, wireDNSPort)
+	send("[fd00::9:9]:53")
+	if f, _ := n.flow(t, w, second, wireDNSPort, unix.IPPROTO_UDP); f.Cookie != client.cookie(t) {
+		t.Errorf("the flow of the open socket = %+v, want the cookie %d", f, client.cookie(t))
+	}
+}
+
+// replaceInDelete adds a program that runs before or after the function of the kernel that deletes
+// the key from a hash map. The program deletes the key and then adds a different entry.
+func (n *node) replaceInDelete(t *testing.T, when ebpf.AttachType, name string, deleted, added, value any) {
+	t.Helper()
+	m := n.core.Maps[name]
+	stack := int16(0)
+	put := func(v any) (int16, asm.Instructions) {
+		data, err := binary.Append(nil, binary.NativeEndian, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stack -= int16(len(data)+7) &^ 7
+		var code asm.Instructions
+		for i := 0; i < len(data); i += 4 {
+			word := int64(int32(binary.NativeEndian.Uint32(data[i:])))
+			code = append(code, asm.StoreImm(asm.R10, stack+int16(i), word, asm.Word))
+		}
+		return stack, code
+	}
+	at := func(r asm.Register, offset int16) asm.Instructions {
+		return asm.Instructions{asm.Mov.Reg(r, asm.R10), asm.Add.Imm(r, int32(offset))}
+	}
+	want, code := put(deleted)
+	key, more := put(added)
+	code = append(code, more...)
+	entry, more := put(value)
+	code = append(code, more...)
+	size := int16(m.KeySize())
+	got := stack - (size+7)&^7
+	code = append(code, asm.LoadMem(asm.R3, asm.R1, 8, asm.DWord)) // the key of the kernel
+	code = append(code, at(asm.R1, got)...)
+	code = append(code, asm.Mov.Imm(asm.R2, int32(size)), asm.FnProbeReadKernel.Call())
+	for i := int16(0); i < size; i += 4 {
+		code = append(code, asm.LoadMem(asm.R1, asm.R10, got+i, asm.Word), asm.LoadMem(asm.R2, asm.R10, want+i, asm.Word), asm.JNE.Reg(asm.R1, asm.R2, "end"))
+	}
+	code = append(append(code, asm.LoadMapPtr(asm.R1, m.FD())), at(asm.R2, want)...)
+	code = append(append(code, asm.FnMapDeleteElem.Call(), asm.LoadMapPtr(asm.R1, m.FD())), at(asm.R2, key)...)
+	code = append(append(code, at(asm.R3, entry)...), asm.Mov.Imm(asm.R4, 0), asm.FnMapUpdateElem.Call())
+	trace(t, "htab_map_delete_elem", when, append(code, asm.Mov.Imm(asm.R0, 0).WithSymbol("end"), asm.Return()))
+}
+
+// trace adds a program to a function of the kernel.
+func trace(t *testing.T, function string, when ebpf.AttachType, code asm.Instructions) {
+	t.Helper()
+	program, err := ebpf.NewProgram(&ebpf.ProgramSpec{Type: ebpf.Tracing, AttachType: when, AttachTo: function, License: "GPL", Instructions: code})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer func() { _ = program.Close() }()
+	l, err := link.AttachTracing(link.TracingOptions{Program: program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
 }
 
 // The client ends before the proxy accepts its connection.
@@ -477,9 +650,7 @@ func TestFlowOfClosedClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.close(t)
-	eventually(t, "the end of the flow", func() bool {
-		return !n.core.Maps[coreMapFlows].Iterate().Next(&coreFlowKey{}, &coreFlow{})
-	})
+	eventually(t, "the end of the flow", func() bool { return len(n.flows(t, false)) == 0 })
 	conn, _ := proxy.accept(t)
 	if f := n.accepted(t, conn); f.Cookie != cookie || f.CgroupId != p.id {
 		t.Errorf("the flow = %+v, want the cookie %d", f, cookie)
