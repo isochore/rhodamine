@@ -417,6 +417,22 @@ func (p pod) expectLabel(t *testing.T, secrecy, integrity int, compartments ...s
 	}
 }
 
+// waitEvents waits until the events of the pod have each text, and returns the events.
+func (p pod) waitEvents(t *testing.T, wants ...string) string {
+	t.Helper()
+	var out string
+	eventually(t, 10*time.Second, "waiting for the events of "+p.name, func() (err error) {
+		out, err = rhodaminectl(t.Context(), "flows", "-n", p.namespace, "--pod", p.name)
+		for _, want := range wants {
+			if err == nil && !strings.Contains(out, want) {
+				err = fmt.Errorf("the events do not have %q:\n%s", want, out)
+			}
+		}
+		return err
+	})
+	return out
+}
+
 // remove deletes an object, and returns when it is gone.
 func remove(t *testing.T, o client.Object) {
 	t.Helper()
