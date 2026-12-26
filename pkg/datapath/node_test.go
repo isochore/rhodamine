@@ -53,6 +53,8 @@ type node struct {
 	next     int
 	mu       sync.Mutex
 	received []Event
+
+	stopEvents func()
 }
 
 type nodeOption func(*Config, *Capabilities)
@@ -109,6 +111,9 @@ func (n *node) load(t testing.TB) {
 	if withoutTracing {
 		detachTracing(t, d)
 	}
+	if n.stopEvents != nil {
+		n.stopEvents() // Two readers of one ring buffer damage its position.
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -119,14 +124,17 @@ func (n *node) load(t testing.TB) {
 		})
 	}()
 	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Events() = %v", err)
-		}
 		if err := d.Close(); err != nil {
 			t.Errorf("Close() = %v", err)
 		}
 	})
+	n.stopEvents = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Events() = %v", err)
+		}
+	})
+	t.Cleanup(n.stopEvents)
 	n.Datapath = d
 }
 

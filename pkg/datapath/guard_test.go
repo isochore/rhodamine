@@ -194,7 +194,8 @@ func TestAnswerToForgedSource(t *testing.T) {
 			if own.Is6() {
 				address, level, recvErr = victim.v6, unix.IPPROTO_IPV6, unix.IPV6_RECVERR
 			}
-			receiver := victim.listen(t, unix.SOCK_DGRAM, address, 0)
+			// The pod binds the same port, so it must not be one that the kernel selects for a socket.
+			receiver := victim.listen(t, unix.SOCK_DGRAM, address, 7000)
 			receiver.set(t, level, recvErr, 1)
 			source, closed := receiver.addr(t), netip.AddrPortFrom(own, 9)
 			var send func(data string) error
